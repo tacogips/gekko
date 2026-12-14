@@ -100,7 +100,20 @@ encode_composite :: proc(
 	if !finite(clear.red) || !finite(clear.green) || !finite(clear.blue) || !finite(clear.alpha) {
 		return .Bad_Input
 	}
-	visible_sprites, perr := preflight_draws(device, tex, lw, lh, w, h, scale, draws)
+	consts_buf: [SPRITE_BATCH_CAP]Sprite_Constants = ---
+	binds_buf: [SPRITE_BATCH_CAP]Draw_Bind = ---
+	visible_sprites, saved_count, tail_start, perr := preflight_draws(
+		device,
+		tex,
+		lw,
+		lh,
+		w,
+		h,
+		scale,
+		draws,
+		consts_buf[:],
+		binds_buf[:],
+	)
 	if perr != .None {
 		return perr
 	}
@@ -125,7 +138,8 @@ encode_composite :: proc(
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
 	metal.emit_quads(r, enc, logical_size, {w, h}, quads, nil)
 	if visible_sprites > 0 {
-		emit_sprites(p, enc, logical_size, {w, h}, scale, draws)
+		tail := draws[tail_start:] if visible_sprites > saved_count else nil
+		emit_sprites(p, enc, logical_size, {w, h}, scale, &consts_buf, &binds_buf, saved_count, tail)
 	}
 	return .None
 }

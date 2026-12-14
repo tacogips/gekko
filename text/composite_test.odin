@@ -755,3 +755,358 @@ composite_rejects_without_touching_target :: proc(t: ^testing.T) {
 		if ok {image_destroy(&img)}
 	}
 }
+
+@(test)
+composite_clip_pixel_box_matches_quad_pixel_box :: proc(t: ^testing.T) {
+	clips := [?]metal.Rect {
+		FULL_CLIP,
+		{0, 0, LW, LH},
+		{-10, -10, LW + 20, LH + 20},
+		{0, 0, 0, 10},
+		{0, 0, 10, 0},
+		{10, 10, -5, 10},
+		{0.25, 0.25, 0.5, 0.5},
+		{0.25, 0.25, 0.25, 0.25},
+		{0.1, 0.1, 0.1, 0.1},
+		{10.5, 12.25, 1.0, 1.0},
+		{10.5, 12.25, 0.5, 0.5},
+		{-5.25, 3.75, 20.5, 15.25},
+		{LW - 0.5, LH - 0.5, 10, 10},
+		{LW, 0, 10, 10},
+		{0, LH, 10, 10},
+		{14.3333333333, 9.6666666667, 27.125, 11.875},
+	}
+	for factor in 1 ..= 2 {
+		W, H := int(LW) * factor, int(LH) * factor
+		for c in clips {
+			got, got_ok := clip_pixel_box(c, LW, LH, W, H)
+			want, want_ok := metal.quad_pixel_box(
+				metal.Quad{bounds = {0, 0, LW, LH}, clip = c, rgba = {1, 1, 1, 1}},
+				LW,
+				LH,
+				W,
+				H,
+			)
+			testing.expectf(t, got_ok == want_ok, "factor=%d clip=%v ok: got %v want %v", factor, c, got_ok, want_ok)
+			if got_ok && want_ok {
+				testing.expectf(t, got == want, "factor=%d clip=%v box: got %v want %v", factor, c, got, want)
+			}
+		}
+	}
+	// Invalid target extents must return ok=false, matching quad_pixel_box.
+	nan := f64(0h7FF8000000000000)
+	_, ok1 := clip_pixel_box(FULL_CLIP, 0, LH, 160, 64)
+	_, ok2 := clip_pixel_box(FULL_CLIP, LW, nan, 160, 64)
+	_, ok3 := clip_pixel_box(FULL_CLIP, LW, LH, 0, 64)
+	testing.expect(t, !ok1 && !ok2 && !ok3)
+}
+
+@(test)
+composite_batch_boundaries_and_overflow :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+
+	W, H := 320, 128
+	lsize := [2]f64{LW, LH}
+	scale, _ := scale_for_target(LW, LH, W, H)
+	fx: [FIXTURE_COUNT]Fixture
+	made, fok := fixtures_init(t, &g, &fx, scale)
+	defer for i in 0 ..< made {fixture_destroy(&fx[i])}
+	if !fok {return}
+	ta, tb: Target
+	if !target_init(t, &g, &ta, W, H) {return}
+	defer target_destroy(&ta)
+	if !target_init(t, &g, &tb, W, H) {return}
+	defer target_destroy(&tb)
+
+	clear := MTL.ClearColor{0.15, 0.25, 0.35, 1}
+	quads := build_quads(8)
+	defer delete(quads)
+
+	// Build `target_vis` visible draws with interleaved empty sprites and clipped-out draws,
+	// including texture runs and scissor transitions crossing the 64 and 127 boundaries.
+	make_boundary_draws :: proc(
+		fx: ^[FIXTURE_COUNT]Fixture,
+		target_vis: int,
+		same_tex_across_cap: bool,
+	) -> (
+		draws: [dynamic]Draw,
+		bitmaps: [dynamic]^Bitmap,
+	) {
+		clips := [3]metal.Rect{FULL_CLIP, {10, 6, 120, 48}, {24, 12, 90, 36}}
+		for v in 0 ..< target_vis {
+			if v % 9 == 4 {
+				append(&draws, Draw{sprite = &fx[3].sprite, baseline = {20, 30}, clip = FULL_CLIP})
+				append(&bitmaps, &fx[3].bitmap)
+			}
+			if v % 11 == 7 {
+				append(&draws, Draw{sprite = &fx[0].sprite, baseline = {20, 30}, clip = {500, 500, 10, 10}})
+				append(&bitmaps, &fx[0].bitmap)
+			}
+			fi := v % 3
+			if same_tex_across_cap && (v >= 62 && v <= 66 || v >= 125 && v <= 129) {
+				fi = 1
+			}
+			ci := 0
+			if v % 5 == 2 || v == 126 || v == 128 {
+				ci = 1
+			} else if v == 127 {
+				ci = 2
+			}
+			d := Draw {
+				sprite   = &fx[fi].sprite,
+				baseline = {12.25 + f64(v * 17 % 100), 22.5 + f64(v * 13 % 30)},
+				clip     = clips[ci],
+			}
+			append(&draws, d)
+			append(&bitmaps, &fx[fi].bitmap)
+		}
+		// Trailing invisible draws after the last visible draw.
+		append(&draws, Draw{sprite = &fx[3].sprite, baseline = {10, 20}, clip = FULL_CLIP})
+		append(&bitmaps, &fx[3].bitmap)
+		append(&draws, Draw{sprite = &fx[2].sprite, baseline = {10, 20}, clip = {900, 900, 10, 10}})
+		append(&bitmaps, &fx[2].bitmap)
+		return
+	}
+
+	counts := [?]int{0, 1, 63, 64, 65, 126, 127, 128, 254, 255, 257}
+	for n in counts {
+		for same_run in ([?]bool{false, true}) {
+			draws, bitmaps := make_boundary_draws(&fx, n, same_run)
+			defer delete(draws)
+			defer delete(bitmaps)
+
+			// Verify exact visible count.
+			vis := 0
+			for d in draws {
+				_, ok, err := plan_draw(d, LW, LH, W, H, scale)
+				testing.expect_value(t, err, Error.None)
+				if ok {vis += 1}
+			}
+			testing.expectf(t, vis == n, "n=%d same_run=%v: expected %d visible, got %d", n, same_run, n, vis)
+
+			name := fmt.tprintf("boundary vis=%d same_run=%v", n, same_run)
+			img, ok := check_pair(t, &g, &ta, &tb, name, lsize, clear, quads, draws[:])
+			if ok {image_destroy(&img)}
+
+			// Also verify against the independent CPU model (no quads) at key capacity edges.
+			if !same_run && (n == 65 || n == 127 || n == 128 || n == 257) {
+				fimg, fok2 := render_fused(t, &g, &tb, lsize, clear, nil, draws[:])
+				if fok2 {
+					defer image_destroy(&fimg)
+					model := cpu_model(clear, LW, LH, W, H, draws[:], bitmaps[:])
+					defer delete(model)
+					expect_matches_model(t, name, fimg, model, 2)
+				}
+			}
+		}
+	}
+}
+
+@(test)
+composite_overflow_preflight_rejection_and_zero_allocs :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+
+	W, H := 320, 128
+	lsize := [2]f64{LW, LH}
+	scale, _ := scale_for_target(LW, LH, W, H)
+	fx: [FIXTURE_COUNT]Fixture
+	made, fok := fixtures_init(t, &g, &fx, scale)
+	defer for i in 0 ..< made {fixture_destroy(&fx[i])}
+	if !fok {return}
+	scale1, _ := scale_for_target(LW, LH, int(LW), int(LH))
+	stale: Fixture
+	if !fixture_init(t, &g, &stale, "Fg", 28, FG, scale1) {return}
+	defer fixture_destroy(&stale)
+
+	tg: Target
+	if !target_init(t, &g, &tg, W, H) {return}
+	defer target_destroy(&tg)
+	sentinel, sok := seed_sentinel(t, &g, &tg)
+	if !sok {return}
+	defer image_destroy(&sentinel)
+
+	quads := build_quads(16)
+	defer delete(quads)
+	clear := MTL.ClearColor{0.8, 0.7, 0.6, 1}
+	q := g.renderer.queue
+	p := &g.painter
+
+	// 130 visible draws (past SPRITE_BATCH_CAP = 127) plus one invalid final draw.
+	prefix := make([dynamic]Draw, 0, 132)
+	defer delete(prefix)
+	for i in 0 ..< 130 {
+		append(&prefix, Draw{
+			sprite   = &fx[i % 3].sprite,
+			baseline = {12.25 + f64(i * 11 % 100), 26.5 + f64(i * 7 % 25)},
+			clip     = FULL_CLIP,
+		})
+	}
+	// Make the 130th draw use fx[0] so the bad same-texture case hits prev_tex!
+	prefix[129].sprite = &fx[0].sprite
+
+	wrong_size_same_tex := fx[0].sprite
+	wrong_size_same_tex.width += 1
+	wrong_device_same_tex := fx[0].sprite
+	wrong_device_same_tex.device = (^MTL.Device)(uintptr(0x20))
+	self_sample := Sprite {
+		texture = tg.tex,
+		device  = g.renderer.device,
+		width   = W,
+		height  = H,
+		scale   = scale,
+		ready   = true,
+	}
+	nan := f64(0h7FF8000000000000)
+
+	Bad_Case :: struct {
+		name: string,
+		draw: Draw,
+		want: Error,
+	}
+	bad_cases := [?]Bad_Case {
+		{"overflow nan baseline", {sprite = &fx[0].sprite, baseline = {nan, 20}, clip = FULL_CLIP}, .Bad_Input},
+		{"overflow stale scale", {sprite = &stale.sprite, baseline = {10, 20}, clip = FULL_CLIP}, .Stale_Scale},
+		{"overflow same-tex wrong size", {sprite = &wrong_size_same_tex, baseline = {10, 20}, clip = FULL_CLIP}, .Bad_Input},
+		{"overflow same-tex wrong device", {sprite = &wrong_device_same_tex, baseline = {10, 20}, clip = FULL_CLIP}, .Metal},
+		{"overflow samples target", {sprite = &self_sample, baseline = {10, 20}, clip = FULL_CLIP}, .Bad_Input},
+	}
+	for bc in bad_cases {
+		ds := make([dynamic]Draw, len(prefix) + 1)
+		defer delete(ds)
+		copy(ds[:len(prefix)], prefix[:])
+		ds[len(prefix)] = bc.draw
+		expect_rejected(t, &tg, &sentinel, bc.name, p, lsize, quads, ds[:], clear, bc.want, q)
+	}
+
+	// Standalone encode also rejects an invalid final draw past capacity.
+	{
+		pool := NS.AutoreleasePool.alloc()->init()
+		defer pool->drain()
+		ds := make([dynamic]Draw, len(prefix) + 1)
+		defer delete(ds)
+		copy(ds[:len(prefix)], prefix[:])
+		ds[len(prefix)] = Draw{sprite = &stale.sprite, baseline = {10, 20}, clip = FULL_CLIP}
+		cmd := q->commandBuffer()
+		testing.expect_value(t, encode(p, cmd, tg.tex, lsize, ds[:]), Error.Stale_Scale)
+	}
+
+	// Zero Odin heap allocations on both sides of capacity (60 and 257 visible draws),
+	// for both encode_composite and standalone encode.
+	for count in ([?]int{60, 257}) {
+		ds := make([dynamic]Draw, 0, count + 20)
+		defer delete(ds)
+		for i in 0 ..< count {
+			if i % 15 == 5 {
+				append(&ds, Draw{sprite = &fx[3].sprite, baseline = {10, 20}, clip = FULL_CLIP})
+			}
+			append(&ds, Draw{
+				sprite   = &fx[i % 3].sprite,
+				baseline = {12.25 + f64(i * 17 % 100), 26.5 + f64(i * 13 % 25)},
+				clip     = i % 4 == 3 ? metal.Rect{10, 8, 120, 48} : FULL_CLIP,
+			})
+		}
+
+		pool := NS.AutoreleasePool.alloc()->init()
+		defer pool->drain()
+		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+		rpd->colorAttachments()->object(0)->setTexture(tg.tex)
+		cmd := q->commandBuffer()
+		if !testing.expect(t, cmd != nil) {return}
+
+		c := Counting{backing = context.allocator}
+		err1, err2: Error
+		{
+			context.allocator = runtime.Allocator{procedure = counting_proc, data = &c}
+			context.temp_allocator = context.allocator
+			err1 = encode_composite(p, cmd, rpd, lsize, quads, ds[:], clear)
+			err2 = encode(p, cmd, tg.tex, lsize, ds[:])
+		}
+		testing.expectf(t, err1 == .None, "count=%d encode_composite: %v", count, err1)
+		testing.expectf(t, err2 == .None, "count=%d encode: %v", count, err2)
+		testing.expectf(t, c.calls == 0, "count=%d expected 0 Odin allocations, got %d", count, c.calls)
+		img, ok := blit_and_read(t, cmd, tg.tex, tg.buffer, W, H, tg.stride)
+		if ok {image_destroy(&img)}
+	}
+}
+
+@(test)
+composite_flat_shader_and_scissor_edge_cases :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+
+	clear := MTL.ClearColor{0.18, 0.28, 0.38, 1}
+	for factor in 1 ..= 2 {
+		W, H := int(LW) * factor, int(LH) * factor
+		lsize := [2]f64{LW, LH}
+		scale, _ := scale_for_target(LW, LH, W, H)
+		fx: [FIXTURE_COUNT]Fixture
+		made, fok := fixtures_init(t, &g, &fx, scale)
+		defer for i in 0 ..< made {fixture_destroy(&fx[i])}
+		if !fok {return}
+		ta, tb: Target
+		if !target_init(t, &g, &ta, W, H) {return}
+		defer target_destroy(&ta)
+		if !target_init(t, &g, &tb, W, H) {return}
+		defer target_destroy(&tb)
+
+		one_px := 1.0 / f64(factor)
+		s0, s1, s2 := &fx[0].sprite, &fx[1].sprite, &fx[2].sprite
+		draws := [?]Draw {
+			// Negative origin with full clip and with fractional clip.
+			{sprite = s0, baseline = {-6.5, 10.25}, clip = FULL_CLIP},
+			{sprite = s0, baseline = {-4.25, 14.5}, clip = {1.25, 2.75, 18.5, 22.5}},
+			// Half-pixel snapping ties.
+			{sprite = s1, baseline = {20.25, 30.25}, clip = FULL_CLIP},
+			{sprite = s1, baseline = {20.5, 30.5}, clip = FULL_CLIP},
+			// 1-device-pixel wide and 1-device-pixel tall clips through ink.
+			{sprite = s0, baseline = {50, 36}, clip = {56, 10, one_px, 40}},
+			{sprite = s0, baseline = {50, 36}, clip = {45, 26, 40, one_px}},
+			// Clipped on all 4 sides simultaneously inside the sprite bounds.
+			{sprite = s1, baseline = {80, 42}, clip = {84.25, 24.75, 14.5, 12.25}},
+			// Repeated texture with different clips, then restored full clip.
+			{sprite = s2, baseline = {105, 38}, clip = {108, 22, 16, 18}},
+			{sprite = s2, baseline = {108, 40}, clip = FULL_CLIP},
+			// Sub-pixel clip and transparent overlap.
+			{sprite = s0, baseline = {110.75, 41.25}, clip = {112.25, 24.25, 0.5, 0.5}},
+		}
+		bms := [?]^Bitmap{
+			&fx[0].bitmap, &fx[0].bitmap,
+			&fx[1].bitmap, &fx[1].bitmap,
+			&fx[0].bitmap, &fx[0].bitmap,
+			&fx[1].bitmap,
+			&fx[2].bitmap, &fx[2].bitmap,
+			&fx[0].bitmap,
+		}
+
+		name := fmt.tprintf("flat+scissor edge cases %dx", factor)
+		fused, ok := check_pair(t, &g, &ta, &tb, name, lsize, clear, nil, draws[:])
+		if !ok {return}
+		defer image_destroy(&fused)
+
+		model := cpu_model(clear, LW, LH, W, H, draws[:], bms[:])
+		defer delete(model)
+		expect_matches_model(t, name, fused, model, 2)
+
+		// Reversed order must also match both two-pass and CPU model.
+		rd := reversed_draws(draws[:])
+		defer delete(rd)
+		rb := make([]^Bitmap, len(bms))
+		defer delete(rb)
+		for b, i in bms {
+			rb[len(bms) - 1 - i] = b
+		}
+		rname := fmt.tprintf("flat+scissor edge cases reversed %dx", factor)
+		rfused, rok := check_pair(t, &g, &ta, &tb, rname, lsize, clear, nil, rd)
+		if !rok {return}
+		defer image_destroy(&rfused)
+		rmodel := cpu_model(clear, LW, LH, W, H, rd, rb)
+		defer delete(rmodel)
+		expect_matches_model(t, rname, rfused, rmodel, 2)
+		testing.expectf(t, images_differ(fused, rfused), "%dx: reversed edge-case draws must differ", factor)
+	}
+}

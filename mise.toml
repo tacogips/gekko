@@ -44,7 +44,7 @@ depends = ["build:raven"]
 run = [
   "odin test ui -out:.raven/ui-test",
   ".raven/raven quint check ui/scene.qnt",
-  "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
+  "python scripts/quint-test.py ui/replay ui/scene.qnt safe 100 60 12345",
   ".raven/raven lean prove ui/Geometry.lean",
 ]
 
@@ -82,6 +82,7 @@ run = [
   "odin test text -out:.raven/text-test",
   ".raven/raven lean prove text/Index.lean",
   ".raven/raven lean prove text/Composite.lean",
+  ".raven/raven lean prove text/Placement.lean",
 ]
 
 [tasks."bench:quads"]
@@ -96,7 +97,7 @@ run = [
   ".raven/raven quint check ime/composition.qnt",
   "odin build ime/replay -out:.raven/ime-replay",
   ".raven/ime-replay tests/ime-mark-four.itf.json",
-  "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
+  "python scripts/quint-test.py ime/replay ime/composition.qnt safe 100 60 12345",
 ]
 
 [tasks."test:window"]
@@ -106,7 +107,8 @@ run = [
   "odin build window/demo -vet -out:.raven/window-demo",
   ".raven/raven lean prove window/Coordinates.lean",
   ".raven/raven quint check window/lifecycle.qnt",
-  "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",
+  "sh window/check-deferral.sh",
+  "python scripts/quint-test.py window/replay window/lifecycle.qnt safe 100 60 12345",
 ]
 
 [tasks."smoke:window"]

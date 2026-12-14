@@ -65,6 +65,17 @@ request_display :: proc(w: ^Window) {
 	window_request_display(w)
 }
 
+// Requests a transient skip for the active draw callback on the main thread.
+// Must be called inside this window's draw hook before reserving completion-dependent
+// resources, attaching completion handlers, creating an encoder or encoding GPU work.
+// Returns true when accepted (including repeats in the same draw); a true draw return
+// then abandons the acquired frame once, retains dirty and waits for a later
+// request_display(w) without busy looping or incrementing submission counters.
+// Rejects nil, inactive, stopped and wrong-callback calls with false and no mutation.
+defer_frame :: proc(w: ^Window) -> bool {
+	return window_defer_frame(w)
+}
+
 request_close :: proc(w: ^Window) {
 	window_request_close(w)
 }

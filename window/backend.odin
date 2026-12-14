@@ -410,7 +410,7 @@ ak_drawable_size_will_change :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MT
 }
 
 // Checks asynchronous failure even while clean and retries pending drawable misses at
-// bounded frequency. Never requests clean frames.
+// bounded frequency. Never requests clean or host-deferred frames.
 ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	context = runtime.default_context()
 	w := (^Window)(user_data)
@@ -419,16 +419,7 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	window_poll(w)
-	if deliverable(w) && w.dirty && !w.in_draw && w.depth == 0 {
-		w.native_state.retry_ticks += 1
-		if w.native_state.retry_ticks >= RETRY_TICKS {
-			w.native_state.retry_ticks = 0
-			ak_display(w.b, w)
-		}
-	} else {
-		w.native_state.retry_ticks = 0
-	}
+	window_health_tick(w)
 }
 
 // ---- frame ---------------------------------------------------------------------

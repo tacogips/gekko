@@ -218,6 +218,13 @@ Frame_Decision :: enum u8 {
 	Fail, // contract violation
 }
 
+// Host-initiated frame deferral state, separate from `deferred_display` coalescing.
+Frame_Deferral :: enum u8 {
+	None, // ordinary drawing enabled
+	Requested, // active draw hook requested a transient skip for this acquired frame
+	Waiting, // dirty work exists, but drawing waits for the next request_display
+}
+
 // Native operations. The AppKit backend is production; the fake used by tests and
 // replay implements the same procedures and records an ordered ledger.
 Backend :: struct {
@@ -272,11 +279,13 @@ Window :: struct {
 	native_closed: bool,
 	stopped:       bool,
 	// Dispatch.
-	callbacks:     bool,
-	depth:         int,
-	in_draw:       bool,
-	dirty:         bool,
+	callbacks:        bool,
+	depth:            int,
+	draw_depth:       int, // nonzero only while call_draw is on the stack
+	in_draw:          bool,
+	dirty:            bool,
 	deferred_display: bool,
+	frame_deferral:   Frame_Deferral,
 	// Metrics.
 	metrics:       Metrics,
 	metrics_valid: bool,

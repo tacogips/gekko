@@ -19,13 +19,13 @@
 //
 // Operations (arg): init 0 | begin 0 | acquire 0 | acquire_fail 0 | init_ok 0 |
 // init_reject 0 | init_close 0 | loop_start 0 or 1 (1: wake creation fails) |
-// invalidate 0 | input 0 | skip 0 | draw_ok 0 | draw_fail 0 | draw_close 0 |
-// request_close 0 or 1 (1: from inside a pointer callback) | native_close 0 |
-// loop_return 0 | finish 0 or 1 (1: GPU error) | poll 0 | unwind 0 |
-// drain_timeout 0 | cleanup 0.
+// invalidate 0 | input 0 | skip 0 | draw_ok 0 | draw_defer 0 | draw_fail 0 |
+// draw_close 0 | request_close 0 or 1 (1: from inside a pointer callback) |
+// native_close 0 | loop_return 0 | finish 0 or 1 (1: GPU error) | poll 0 |
+// unwind 0 | drain_timeout 0 | cleanup 0.
 module lifecycle {
   type S = {
-    phase: int, initE: int, closes: int, dirty: int, loop: int, ever: int,
+    phase: int, initE: int, closes: int, dirty: int, waiting: int, loop: int, ever: int,
     wake: int, stops: int, failedFlag: int, acq: int, rel: int, sub: int, fin: int,
     comp: int, gf: int, nclosed: int, ncl: int
   }
@@ -36,6 +36,7 @@ module lifecycle {
   var initE: int
   var closes: int
   var dirty: int
+  var waiting: int
   var depth: int
   var loop: int
   var ever: int
@@ -59,7 +60,7 @@ module lifecycle {
   var pwake: int
 
   val cur: S = {
-    phase: phase, initE: initE, closes: closes, dirty: dirty, loop: loop, ever: ever,
+    phase: phase, initE: initE, closes: closes, dirty: dirty, waiting: waiting, loop: loop, ever: ever,
     wake: wake, stops: stops, failedFlag: failedFlag, acq: acq, rel: rel, sub: sub, fin: fin,
     comp: comp, gf: gf, nclosed: nclosed, ncl: ncl
   }
@@ -81,6 +82,8 @@ module lifecycle {
 
   pure def live(s: S): bool = s.phase == 2
 
+  pure def canDraw(s: S): bool = live(s) and s.dirty == 1 and s.waiting == 0
+
   // ---- transitions ---------------------------------------------------------------------
   action pub(o: str, a: int, n: S, f: int): bool = all {
     op' = o,
@@ -89,6 +92,7 @@ module lifecycle {
     initE' = n.initE,
     closes' = n.closes,
     dirty' = n.dirty,
+    waiting' = n.waiting,
     depth' = 0,
     loop' = n.loop,
     ever' = n.ever,
@@ -119,6 +123,7 @@ module lifecycle {
     initE' = 0,
     closes' = 0,
     dirty' = 0,
+    waiting' = 0,
     depth' = 0,
     loop' = 0,
     ever' = 0,
@@ -191,33 +196,41 @@ module lifecycle {
   }
 
   // Late input and invalidation are observable no-ops outside Live.
+  // Live invalidation clears Waiting even when already dirty.
   action doInvalidate = pub(
     "invalidate", 0,
-    if (live(cur)) { ...cur, dirty: 1 } else cur,
+    if (live(cur)) { ...cur, dirty: 1, waiting: 0 } else cur,
     if (live(cur)) 32 else 0
   )
 
   action doInput = pub("input", 0, cur, if (live(cur)) 256 else 0)
 
   // A frame cycle that skips retains the dirty request and never submits.
-  action doSkip = pub("skip", 0, cur, if (live(cur) and dirty == 1) 2048 else 0)
+  action doSkip = pub("skip", 0, cur, if (canDraw(cur)) 2048 else 0)
 
   action doDrawOk = all {
-    (live(cur) and dirty == 1) implies sub < 2,
-    if (live(cur) and dirty == 1)
+    canDraw(cur) implies sub < 2,
+    if (canDraw(cur))
       pub("draw_ok", 0, { ...cur, dirty: 0, sub: sub + 1 }, 2048 + 4 + 64)
     else pub("draw_ok", 0, cur, 0)
   }
 
+  // The host defers the frame inside draw: enters Waiting, retains dirty, never commits
+  // or requests display. Finish alone never clears Waiting.
+  action doDrawDefer =
+    if (canDraw(cur))
+      pub("draw_defer", 0, { ...cur, dirty: 1, waiting: 1 }, 2048 + 4)
+    else pub("draw_defer", 0, cur, 0)
+
   // The host rejects the frame: failure, no submission, the request is consumed.
   action doDrawFail =
-    if (live(cur) and dirty == 1)
+    if (canDraw(cur))
       pub("draw_fail", 0, failS({ ...cur, dirty: 0 }), 2048 + 4 + stopFx(cur))
     else pub("draw_fail", 0, cur, 0)
 
   // Close requested inside draw: the frame is abandoned before commit.
   action doDrawClose =
-    if (live(cur) and dirty == 1)
+    if (canDraw(cur))
       pub("draw_close", 0, stopS({ ...cur, dirty: 0 }), 2048 + 4 + stopFx(cur))
     else pub("draw_close", 0, cur, 0)
 
@@ -276,6 +289,7 @@ module lifecycle {
           phase: 5,
           closes: initE,
           dirty: 0,
+          waiting: 0,
           rel: acq,
           failedFlag: if (gf > 0) 1 else failedFlag,
           nclosed: if (viewOpen) 1 else nclosed,
@@ -300,6 +314,7 @@ module lifecycle {
       doInput,
       doSkip,
       doDrawOk,
+      doDrawDefer,
       doDrawFail,
       doDrawClose,
       doRequestClose(k),
@@ -354,8 +369,11 @@ module lifecycle {
     // Native closure is recorded once.
     ncl <= 1,
     ncl == 1 implies nclosed == 1,
+    // Waiting requires dirty and clears by cleanup.
+    waiting == 0 or waiting == 1,
+    waiting == 1 implies dirty == 1,
     // Closed has no live resources, timer, dirty request or outstanding work.
-    phase == 5 implies (rel == acq and dirty == 0 and fin == sub and loop == 0 and closes == initE),
+    phase == 5 implies (rel == acq and dirty == 0 and waiting == 0 and fin == sub and loop == 0 and closes == initE),
     // Successful closure excludes any failure.
     (phase == 5 and failedFlag == 0) implies gf == 0,
     // Recorded GPU failure from a finished buffer is eventually sticky by cleanup.
@@ -373,8 +391,64 @@ module lifecycle {
     // Completion only retires outstanding work.
     isInit or (fin == pfin or fin == pfin + 1),
     // Ordinary submission requires Live.
-    (not(isInit) and sub > psub) implies (pphase == 2)
+    (not(isInit) and sub > psub) implies (pphase == 2),
+    // Host deferral never submits, finishes, changes phase/failure, commits or requests display.
+    (op == "draw_defer") implies (
+      sub == psub and fin == pfin and phase == pphase and failedFlag == pfail and
+      not(has(fx, 64)) and not(has(fx, 32))
+    ),
+    (op == "draw_defer" and has(fx, 2048)) implies (waiting == 1 and dirty == 1 and has(fx, 4)),
+    (op == "draw_defer" and not(has(fx, 2048))) implies (fx == 0)
   }
 
   val safe: bool = and { resources, lifecycle, gpu }
+
+  // Targeted witnesses for replay coverage: random traces rarely survive startup
+  // acquisition + init without a stop, so these runs exercise the full deferral cycle.
+  run deferRetryTest =
+    init
+      .expect(safe)
+      .then(doBegin).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doInitOk).expect(safe and phase == 2 and dirty == 1 and waiting == 0)
+      .then(doDrawDefer).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 0 and fx == 2052)
+      .then(doDrawOk).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 0 and fx == 0)
+      .then(doSkip).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 0 and fx == 0)
+      .then(doDrawDefer).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 0 and fx == 0)
+      .then(doInvalidate).expect(safe and phase == 2 and dirty == 1 and waiting == 0 and fx == 32)
+      .then(doDrawOk).expect(safe and phase == 2 and dirty == 0 and waiting == 0 and sub == 1 and fx == 2116)
+      .then(doInvalidate).expect(safe and phase == 2 and dirty == 1 and waiting == 0 and fx == 32)
+      .then(doDrawDefer).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 1 and fx == 2052)
+      .then(doFinish(0)).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 1 and fin == 1)
+      .then(doDrawOk).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 1 and fx == 0)
+      .then(doInvalidate).expect(safe and phase == 2 and dirty == 1 and waiting == 0 and fx == 32)
+      .then(doDrawOk).expect(safe and phase == 2 and dirty == 0 and waiting == 0 and sub == 2 and fx == 2116)
+      .then(doFinish(0)).expect(safe and sub == 2 and fin == 2)
+      .then(doRequestClose(0)).expect(safe and phase == 3)
+      .then(doUnwind).expect(safe and phase == 4)
+      .then(doCleanup).expect(safe and phase == 5 and waiting == 0 and dirty == 0 and rel == 31 and fin == sub)
+
+  run deferCloseDrainTest =
+    init
+      .expect(safe)
+      .then(doBegin).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doAcquire).expect(safe)
+      .then(doInitOk).expect(safe and phase == 2 and dirty == 1 and waiting == 0)
+      .then(doDrawOk).expect(safe and phase == 2 and dirty == 0 and waiting == 0 and sub == 1 and fx == 2116)
+      .then(doInvalidate).expect(safe and phase == 2 and dirty == 1 and waiting == 0 and fx == 32)
+      .then(doDrawDefer).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 1 and fx == 2052)
+      .then(doRequestClose(0)).expect(safe and phase == 3 and waiting == 1 and dirty == 1)
+      .then(doInvalidate).expect(safe and phase == 3 and waiting == 1 and dirty == 1 and fx == 0)
+      .then(doUnwind).expect(safe and phase == 4 and waiting == 1 and dirty == 1)
+      .then(doCleanup).expect(safe and phase == 4 and waiting == 1 and sub == 1 and fin == 0)
+      .then(doFinish(0)).expect(safe and phase == 4 and waiting == 1 and sub == 1 and fin == 1)
+      .then(doCleanup).expect(safe and phase == 5 and waiting == 0 and dirty == 0 and rel == 31 and fin == sub)
 }

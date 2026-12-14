@@ -32,6 +32,8 @@ Probe :: struct {
 	close_in_draw:                  bool,
 	close_in_pointer:               bool,
 	draw_fails:                     bool,
+	defer_in_draw:                  bool,
+	defer_ok:                       bool,
 }
 
 Sut :: struct {
@@ -79,6 +81,10 @@ h_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 h_draw :: proc(w: ^win.Window, user: rawptr, f: win.Frame) -> bool {
 	p := probe_of(user)
 	p.draws += 1
+	if p.defer_in_draw {
+		p.defer_ok = win.defer_frame(w)
+		return true
+	}
 	if p.close_in_draw {
 		win.request_close(w)
 	}
@@ -133,6 +139,8 @@ begin_step :: proc(s: ^Sut, op: string, row: q.Row, hi: i64) -> bool {
 	s.p.close_in_draw = false
 	s.p.close_in_pointer = false
 	s.p.draw_fails = false
+	s.p.defer_in_draw = false
+	s.p.defer_ok = false
 	s.f.fail_acquire = false
 	s.f.fail_prepare = false
 	s.f.decision = .Draw
@@ -290,6 +298,36 @@ act_draw_ok :: proc(s: ^Sut, row: q.Row) -> bool {
 	return true
 }
 
+act_draw_defer :: proc(s: ^Sut, row: q.Row) -> bool {
+	if !begin_step(s, "draw_defer", row, 0) {return false}
+	eligible := s.w.callbacks && s.w.phase == .Live && !s.w.stopped && s.w.dirty && s.w.frame_deferral != .Waiting
+	s.p.defer_in_draw = true
+	outcome := win.window_frame_cycle(&s.w)
+	end_step(s)
+	begins := s.f.counts[.Frame_Begin] - s.c0[.Frame_Begin]
+	abandons := s.f.counts[.Frame_Abandon] - s.c0[.Frame_Abandon]
+	attaches := s.f.counts[.Frame_Attach] - s.c0[.Frame_Attach]
+	commits := s.f.counts[.Frame_Commit] - s.c0[.Frame_Commit]
+	if eligible {
+		if !s.p.defer_ok || outcome != .Skipped || begins != 1 || abandons != 1 || attaches != 0 || commits != 0 {
+			fmt.eprintfln(
+				"  draw_defer (eligible): defer_ok=%v outcome=%v begins=%d abandons=%d attaches=%d commits=%d",
+				s.p.defer_ok, outcome, begins, abandons, attaches, commits,
+			)
+			return false
+		}
+	} else {
+		if s.p.defer_ok || outcome != .Idle || begins != 0 || abandons != 0 || attaches != 0 || commits != 0 {
+			fmt.eprintfln(
+				"  draw_defer (ineligible): defer_ok=%v outcome=%v begins=%d abandons=%d attaches=%d commits=%d",
+				s.p.defer_ok, outcome, begins, abandons, attaches, commits,
+			)
+			return false
+		}
+	}
+	return true
+}
+
 act_draw_fail :: proc(s: ^Sut, row: q.Row) -> bool {
 	if !begin_step(s, "draw_fail", row, 0) {return false}
 	s.p.draw_fails = true
@@ -397,6 +435,7 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	compare(&ok, row, "initE", b2i(s.w.init_entered))
 	compare(&ok, row, "closes", i64(s.w.close_calls))
 	compare(&ok, row, "dirty", b2i(s.w.dirty))
+	compare(&ok, row, "waiting", b2i(s.w.frame_deferral == .Waiting))
 	compare(&ok, row, "depth", i64(s.w.depth))
 	compare(&ok, row, "loop", b2i(s.w.loop_active))
 	compare(&ok, row, "ever", b2i(s.w.loop_ever))
@@ -422,6 +461,10 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 		fmt.eprintln("  a slot was released twice")
 		ok = false
 	}
+	if s.w.frame_deferral == .Requested || s.w.draw_depth != 0 {
+		fmt.eprintfln("  leaked transient deferral state: deferral=%v draw_depth=%d", s.w.frame_deferral, s.w.draw_depth)
+		ok = false
+	}
 	return ok
 }
 
@@ -441,6 +484,7 @@ make_model :: proc() -> q.Model(Sut) {
 			"input"         = act_input,
 			"skip"          = act_skip,
 			"draw_ok"       = act_draw_ok,
+			"draw_defer"    = act_draw_defer,
 			"draw_fail"     = act_draw_fail,
 			"draw_close"    = act_draw_close,
 			"request_close" = act_request_close,
@@ -477,7 +521,7 @@ negative :: proc(model: q.Model(Sut)) -> int {
 		return 1
 	}
 	names := [?]string{
-		"phase", "initE", "closes", "dirty", "depth", "loop", "ever", "wake", "stops", "failedFlag", "acq", "rel",
+		"phase", "initE", "closes", "dirty", "waiting", "depth", "loop", "ever", "wake", "stops", "failedFlag", "acq", "rel",
 		"sub", "fin", "comp", "gf", "nclosed", "ncl", "fx", "pphase", "psub", "pfin", "pfail", "pstops", "pwake",
 	}
 	for n in names {

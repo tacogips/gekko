@@ -1,0 +1,8 @@
+{
+  "agentSandbox": "workspace-write",
+  "id": "optimize",
+  "executionBackend": "antigravity-agent",
+  "model": "gemini-4-neon",
+  "promptTemplateFile": "prompts/optimize.md",
+  "variables": {}
+}

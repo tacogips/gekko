@@ -244,10 +244,45 @@ window_poll :: proc(w: ^Window) {
 	}
 }
 
+// Periodic health check shared by ak_health_tick and windowless tests.
+// Always polls asynchronous GPU failures, retries ordinary dirty drawable misses at
+// bounded frequency, and never retries while host deferral is Waiting.
+window_health_tick :: proc(w: ^Window) {
+	if w == nil || w.phase == .Closed || w.phase == .New {
+		return
+	}
+	window_poll(w)
+	if dirty_draw_eligible(w) && !w.in_draw && w.depth == 0 {
+		w.native_state.retry_ticks += 1
+		if w.native_state.retry_ticks >= RETRY_TICKS {
+			w.native_state.retry_ticks = 0
+			w.b.display(w.b, w)
+		}
+	} else {
+		w.native_state.retry_ticks = 0
+	}
+}
+
 // ---- dispatch ---------------------------------------------------------------
 
 deliverable :: proc(w: ^Window) -> bool {
 	return w.callbacks && w.phase == .Live && !w.stopped
+}
+
+// Dirty work is eligible for drawing or bounded health retries only while Live and not
+// waiting on a host-initiated deferral wakeup.
+dirty_draw_eligible :: proc(w: ^Window) -> bool {
+	return deliverable(w) && w.dirty && w.frame_deferral != .Waiting
+}
+
+// Requests a transient skip for the active draw callback. Accepts only when deliverable,
+// in draw and at the exact dispatch depth recorded around call_draw.
+window_defer_frame :: proc(w: ^Window) -> bool {
+	if w == nil || !deliverable(w) || !w.in_draw || w.draw_depth <= 0 || w.depth != w.draw_depth {
+		return false
+	}
+	w.frame_deferral = .Requested
+	return true
 }
 
 dispatch_begin :: proc(w: ^Window) -> bool {
@@ -269,9 +304,14 @@ dispatch_end :: proc(w: ^Window) {
 }
 
 // Coalesced display request. Nested requests are deferred until dispatch returns.
+// A deliverable request clears Waiting even when already dirty so host-deferred frames
+// resume on the next display cycle.
 window_request_display :: proc(w: ^Window) {
 	if !deliverable(w) {
 		return
+	}
+	if w.frame_deferral == .Waiting {
+		w.frame_deferral = .None
 	}
 	w.dirty = true
 	if w.in_draw || w.depth > 0 {
@@ -386,8 +426,8 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 		w.deferred_display = true
 		return .Idle
 	}
-	if !w.dirty {
-		return .Idle // never redraw clean
+	if !dirty_draw_eligible(w) {
+		return .Idle // never redraw clean or while host-deferred
 	}
 	w.in_draw = true
 	w.depth += 1
@@ -447,7 +487,11 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 	w.dirty = false // consumed before calling out
 	f.metrics = w.metrics
 	f.sequence = sync.atomic_load(&w.gpu.submitted) + 1
+	w.draw_depth = w.depth
 	ok := call_draw(w, w.ctx, f)
+	w.draw_depth = 0
+	requested := w.frame_deferral == .Requested
+	w.frame_deferral = .None
 	if !ok {
 		w.b.frame_abandon(w.b, w)
 		window_fail(w, .Draw_Rejected, "draw hook rejected the frame")
@@ -456,6 +500,15 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 	if w.stopped {
 		w.b.frame_abandon(w.b, w)
 		return .Abandoned
+	}
+	if requested {
+		// Fold any same-cycle invalidation into dirty and drop the queued display bit
+		// so dispatch_end does not immediately reschedule the deferred attempt.
+		w.dirty = true
+		w.deferred_display = false
+		w.frame_deferral = .Waiting
+		w.b.frame_abandon(w.b, w)
+		return .Skipped
 	}
 	if !w.b.frame_attach(w.b, w) {
 		w.b.frame_abandon(w.b, w)
@@ -539,6 +592,8 @@ window_cleanup :: proc(w: ^Window) -> bool {
 	}
 	w.dirty = false
 	w.deferred_display = false
+	w.draw_depth = 0
+	w.frame_deferral = .None
 	w.callbacks = false
 	w.phase = .Closed
 	return true

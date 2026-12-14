@@ -13,8 +13,7 @@ import MTL "vendor:darwin/Metal"
 
 SPRITE_SOURCE :: #load("sprite.metal", string)
 
-// Per-draw constants copied with setVertexBytes and setFragmentBytes. Mirrors MSL
-// `SpriteConstants`.
+// Per-draw constants copied in batches with setVertexBytes. Mirrors MSL `SpriteConstants`.
 Sprite_Constants :: struct #align (16) {
 	rect:   [4]f32, // left, top, right, bottom of the full sprite in NDC
 	origin: [2]i32, // sprite top-left in target pixels
@@ -356,47 +355,87 @@ plan_draw :: proc(
 	visible: bool,
 	err: Error,
 ) {
+	pl, _, visible, err = plan_draw_with_clip(d, lw, lh, w, h, scale)
+	return
+}
+
+// Maps a finite logical clip rectangle to its half-open target pixel box using the
+// exact same rounding as `metal.quad_pixel_box` for bounds `{0, 0, lw, lh}`, avoiding
+// redundant struct packing, repeated finiteness checks and divisions on clamped edges.
+@(private)
+clip_pixel_box :: proc(c: metal.Rect, lw, lh: f64, w, h: int) -> (box: metal.Pixel_Box, ok: bool) {
+	if !finite(lw) || !finite(lh) || !(lw > 0) || !(lh > 0) || w <= 0 || h <= 0 {
+		return {}, false
+	}
+	if !(c.width > 0) || !(c.height > 0) {
+		return {}, false
+	}
+	left := max(c.x, 0.0)
+	top := max(c.y, 0.0)
+	right := min(c.x + c.width, lw)
+	bottom := min(c.y + c.height, lh)
+	if left >= right || top >= bottom {
+		return {}, false
+	}
+	box = metal.Pixel_Box {
+		left   = 0 if left == 0 else metal.edge_to_pixel(left, lw, w),
+		top    = 0 if top == 0 else metal.edge_to_pixel(top, lh, h),
+		right  = w if right == lw else metal.edge_to_pixel(right, lw, w),
+		bottom = h if bottom == lh else metal.edge_to_pixel(bottom, lh, h),
+	}
+	if box.left >= box.right || box.top >= box.bottom {
+		return {}, false
+	}
+	return box, true
+}
+
+@(private)
+plan_draw_with_clip :: proc(
+	d: Draw,
+	lw, lh: f64,
+	w, h: int,
+	scale: [2]f64,
+) -> (
+	pl: Placement,
+	clip_box: metal.Pixel_Box,
+	visible: bool,
+	err: Error,
+) {
 	sp := d.sprite
 	if sp == nil || !sp.ready {
-		return {}, false, .Not_Ready
+		return {}, {}, false, .Not_Ready
 	}
 	if !finite(d.baseline.x) || !finite(d.baseline.y) {
-		return {}, false, .Bad_Input
+		return {}, {}, false, .Bad_Input
 	}
 	c := d.clip
 	if !finite(c.x) || !finite(c.y) || !finite(c.width) || !finite(c.height) || !finite(c.x + c.width) || !finite(c.y + c.height) {
-		return {}, false, .Bad_Input
+		return {}, {}, false, .Bad_Input
 	}
 	px := d.baseline.x * scale.x
 	py := d.baseline.y * scale.y
 	LIMIT :: 1.0e9
 	if !(abs(px) < LIMIT) || !(abs(py) < LIMIT) {
-		return {}, false, .Bad_Input
+		return {}, {}, false, .Bad_Input
 	}
 	if sp.texture == nil {
-		return {}, false, .None
+		return {}, {}, false, .None
 	}
 	// Snap the baseline once per axis; keep glyph advances fractional inside the sprite.
 	ox := int(math.floor(px + 0.5)) + sp.left
 	oy := int(math.floor(py + 0.5)) + sp.top
-	box, ok := metal.quad_pixel_box(
-		metal.Quad{bounds = {0, 0, lw, lh}, clip = c, rgba = {1, 1, 1, 1}},
-		lw,
-		lh,
-		w,
-		h,
-	)
+	box, ok := clip_pixel_box(c, lw, lh, w, h)
 	if !ok {
-		return {}, false, .None
+		return {}, {}, false, .None
 	}
 	l := max(box.left, ox, 0)
 	t := max(box.top, oy, 0)
 	r := min(box.right, ox + sp.width, w)
 	b := min(box.bottom, oy + sp.height, h)
 	if l >= r || t >= b {
-		return {}, false, .None
+		return {}, {}, false, .None
 	}
-	return Placement{origin = {ox, oy}, scissor = {l, t, r, b}}, true, .None
+	return Placement{origin = {ox, oy}, scissor = {l, t, r, b}}, box, true, .None
 }
 
 // Appends one Load/Store pass to `cmd` that draws `draws` in slice order over the
@@ -438,7 +477,20 @@ encode :: proc(
 		return .Bad_Input
 	}
 
-	visible_count, perr := preflight_draws(device, nil, lw, lh, w, h, scale, draws)
+	consts_buf: [SPRITE_BATCH_CAP]Sprite_Constants = ---
+	binds_buf: [SPRITE_BATCH_CAP]Draw_Bind = ---
+	visible_count, saved_count, tail_start, perr := preflight_draws(
+		device,
+		nil,
+		lw,
+		lh,
+		w,
+		h,
+		scale,
+		draws,
+		consts_buf[:],
+		binds_buf[:],
+	)
 	if perr != .None {
 		return perr
 	}
@@ -459,16 +511,54 @@ encode :: proc(
 		return .Metal
 	}
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	emit_sprites(p, enc, {lw, lh}, {w, h}, scale, draws)
+	tail := draws[tail_start:] if visible_count > saved_count else nil
+	emit_sprites(p, enc, {lw, lh}, {w, h}, scale, &consts_buf, &binds_buf, saved_count, tail)
 	enc->endEncoding()
 	return .None
 }
 
+// Capacity of the stack buffers used for both preflight placement reuse and batched
+// inline vertex constant uploads. 127 * 32 = 4064 bytes stays strictly below Metal's
+// 4096-byte setVertexBytes limit.
+@(private)
+SPRITE_BATCH_CAP :: 127
+#assert(size_of([SPRITE_BATCH_CAP]Sprite_Constants) == 4064)
+#assert(size_of([SPRITE_BATCH_CAP]Sprite_Constants) < 4096)
+
+@(private)
+Scissor_Box :: [4]u32 // left, top, right, bottom in target pixels
+
+@(private)
+Draw_Bind :: struct {
+	texture: ^MTL.Texture,
+	scissor: Scissor_Box,
+}
+
+@(private)
+make_sprite_constants :: proc(ox, oy, sw, sh, w, h: int) -> Sprite_Constants {
+	return Sprite_Constants {
+		rect   = {
+			metal.ndc_x(ox, w),
+			metal.ndc_y(oy, h),
+			metal.ndc_x(ox + sw, w),
+			metal.ndc_y(oy + sh, h),
+		},
+		origin = {i32(ox), i32(oy)},
+		size   = {i32(sw), i32(sh)},
+	}
+}
+
+@(private)
+to_scissor_box :: proc(b: metal.Pixel_Box) -> Scissor_Box {
+	return {u32(b.left), u32(b.top), u32(b.right), u32(b.bottom)}
+}
+
 // Read-only validation of every draw, in slice order, before any pass is touched.
-// Returns how many draws are visible. With `strict_target` non-nil (the fused composite)
-// each sprite is additionally checked to be internally consistent and a texture that
-// can be sampled while `strict_target` is rendered to. The standalone `encode` passes
-// nil and keeps its original, narrower checks.
+// Returns how many draws are visible, how many were saved into `consts`/`binds`, and the
+// slice index immediately after the last saved draw (used only when visible_count > saved_count).
+// With `strict_target` non-nil (the fused composite) each sprite is additionally checked
+// to be internally consistent and a texture that can be sampled while `strict_target` is
+// rendered to. The standalone `encode` passes nil and keeps its original, narrower checks.
 @(private)
 preflight_draws :: proc(
 	device: ^MTL.Device,
@@ -477,68 +567,138 @@ preflight_draws :: proc(
 	w, h: int,
 	scale: [2]f64,
 	draws: []Draw,
+	consts: []Sprite_Constants,
+	binds: []Draw_Bind,
 ) -> (
 	visible_count: int,
+	saved_count: int,
+	tail_start: int,
 	err: Error,
 ) {
-	for d in draws {
+	tail_start = len(draws)
+	prev_tex: ^MTL.Texture = nil
+	prev_tex_w, prev_tex_h: int
+	for d, idx in draws {
 		sp := d.sprite
 		if sp == nil || !sp.ready {
-			return 0, .Not_Ready
+			return 0, 0, 0, .Not_Ready
 		}
 		if sp.device != device {
-			return 0, .Metal
+			return 0, 0, 0, .Metal
 		}
 		if !scale_matches(sp.scale, scale) {
-			return 0, .Stale_Scale
+			return 0, 0, 0, .Stale_Scale
 		}
-		if sp.texture != nil && sp.texture->device() != device {
-			return 0, .Metal
+		tex := sp.texture
+		if tex != nil && tex != prev_tex && tex->device() != device {
+			return 0, 0, 0, .Metal
 		}
 		if strict_target != nil {
 			// Bounds first so placement arithmetic cannot overflow.
 			if sp.left < -MAX_BITMAP_OFFSET || sp.left > MAX_BITMAP_OFFSET ||
 			   sp.top < -MAX_BITMAP_OFFSET || sp.top > MAX_BITMAP_OFFSET ||
 			   sp.width < 0 || sp.height < 0 || sp.width > MAX_BITMAP_DIM || sp.height > MAX_BITMAP_DIM {
-				return 0, .Bad_Input
+				return 0, 0, 0, .Bad_Input
 			}
-			if sp.texture == nil {
+			if tex == nil {
 				// Only the empty form produced by upload has no texture.
 				if sp.width != 0 || sp.height != 0 {
-					return 0, .Bad_Input
+					return 0, 0, 0, .Bad_Input
+				}
+			} else if tex == prev_tex {
+				// Immutable MTLTexture properties were already verified for this pointer in
+				// this call; still check this Sprite record's own dimensions.
+				if sp.width == 0 || sp.height == 0 || prev_tex_w != sp.width || prev_tex_h != sp.height {
+					return 0, 0, 0, .Bad_Input
 				}
 			} else {
-				tex := sp.texture
 				if tex == strict_target {
-					return 0, .Bad_Input
+					return 0, 0, 0, .Bad_Input
 				}
-				if sp.width == 0 || sp.height == 0 ||
-				   int(tex->width()) != sp.width || int(tex->height()) != sp.height {
-					return 0, .Bad_Input
+				tw := int(tex->width())
+				th := int(tex->height())
+				if sp.width == 0 || sp.height == 0 || tw != sp.width || th != sp.height {
+					return 0, 0, 0, .Bad_Input
 				}
 				if tex->pixelFormat() != metal.PIXEL_FORMAT || tex->sampleCount() != 1 ||
 				   tex->textureType() != ._2D || .ShaderRead not_in tex->usage() {
-					return 0, .Metal
+					return 0, 0, 0, .Metal
 				}
+				prev_tex = tex
+				prev_tex_w = tw
+				prev_tex_h = th
 			}
+		} else if tex != nil && tex != prev_tex {
+			prev_tex = tex
 		}
-		_, visible, perr := plan_draw(d, lw, lh, w, h, scale)
+		pl, clip_box, visible, perr := plan_draw_with_clip(d, lw, lh, w, h, scale)
 		if perr != .None {
-			return 0, perr
+			return 0, 0, 0, perr
 		}
 		if visible {
 			visible_count += 1
+			if saved_count < len(consts) {
+				consts[saved_count] = make_sprite_constants(pl.origin.x, pl.origin.y, sp.width, sp.height, w, h)
+				binds[saved_count] = Draw_Bind{texture = tex, scissor = to_scissor_box(clip_box)}
+				saved_count += 1
+				if saved_count == len(consts) {
+					tail_start = idx + 1
+				}
+			}
 		}
 	}
-	return visible_count, .None
+	return visible_count, saved_count, tail_start, .None
+}
+
+// Uploads constants for `consts[:len(binds)]` in one setVertexBytes call and emits one
+// TriangleStrip per entry with vertexStart = i * 4. Hardware scissor is set to `scissor`
+// (`clip ∩ target`) only on change, while vertex bounds and fragment bounds check enforce
+// sprite extents.
+@(private)
+flush_sprite_batch :: proc(
+	enc: ^MTL.RenderCommandEncoder,
+	consts: []Sprite_Constants,
+	binds: []Draw_Bind,
+	bound_tex: ^^MTL.Texture,
+	bound_scissor: ^Scissor_Box,
+) {
+	n := len(binds)
+	if n == 0 {
+		return
+	}
+	nbytes := n * size_of(Sprite_Constants)
+	enc->setVertexBytes(([^]byte)(raw_data(consts))[:nbytes], 0)
+	cur_tex := bound_tex^
+	cur_scissor := bound_scissor^
+	for b, i in binds {
+		sc := b.scissor
+		if sc != cur_scissor {
+			enc->setScissorRect(
+				MTL.ScissorRect {
+					x = NS.UInteger(sc[0]),
+					y = NS.UInteger(sc[1]),
+					width = NS.UInteger(sc[2] - sc[0]),
+					height = NS.UInteger(sc[3] - sc[1]),
+				},
+			)
+			cur_scissor = sc
+		}
+		tex := b.texture
+		if tex != cur_tex {
+			enc->setFragmentTexture(tex, 0)
+			cur_tex = tex
+		}
+		enc->drawPrimitives(.TriangleStrip, NS.UInteger(i * 4), 4)
+	}
+	bound_tex^ = cur_tex
+	bound_scissor^ = cur_scissor
 }
 
 // Borrowed-encoder loop shared by `encode` and `encode_composite`. `enc` is a fresh,
-// active encoder over a `pixels`-sized target with the full-target viewport set. It
-// binds the sprite pipeline, then for each visible draw (recomputed from the same
-// immutable snapshot that `preflight_draws` validated) sets that draw's own scissor,
-// replaces vertex and fragment slot zero and texture zero, and draws. Never opens,
-// ends or releases `enc`; cannot fail. Makes no heap allocation.
+// active encoder over a `pixels`-sized target with the full-target viewport and default
+// full scissor set. It binds the sprite pipeline, emits every preflight-saved visible
+// draw in order, and on overflow replans and emits the remaining suffix in batches.
+// Never opens, ends or releases `enc`; cannot fail. Makes no heap allocation.
 @(private)
 emit_sprites :: proc(
 	p: ^Painter,
@@ -546,42 +706,37 @@ emit_sprites :: proc(
 	logical_size: [2]f64,
 	pixels: [2]int,
 	scale: [2]f64,
-	draws: []Draw,
+	consts_buf: ^[SPRITE_BATCH_CAP]Sprite_Constants,
+	binds_buf: ^[SPRITE_BATCH_CAP]Draw_Bind,
+	saved_count: int,
+	tail: []Draw,
 ) {
 	lw, lh := logical_size.x, logical_size.y
 	w, h := pixels.x, pixels.y
 	enc->setRenderPipelineState(p.pipeline)
-	for d in draws {
-		pl, visible, _ := plan_draw(d, lw, lh, w, h, scale)
+	bound_tex: ^MTL.Texture = nil
+	bound_scissor := Scissor_Box{0, 0, u32(w), u32(h)}
+	flush_sprite_batch(enc, consts_buf[:saved_count], binds_buf[:saved_count], &bound_tex, &bound_scissor)
+	if len(tail) == 0 {
+		return
+	}
+	count := 0
+	for d in tail {
+		pl, clip_box, visible, _ := plan_draw_with_clip(d, lw, lh, w, h, scale)
 		if !visible {
 			continue
 		}
 		sp := d.sprite
-		ox, oy := pl.origin.x, pl.origin.y
-		c := Sprite_Constants {
-			rect   = {
-				metal.ndc_x(ox, w),
-				metal.ndc_y(oy, h),
-				metal.ndc_x(ox + sp.width, w),
-				metal.ndc_y(oy + sp.height, h),
-			},
-			origin = {i32(ox), i32(oy)},
-			size   = {i32(sp.width), i32(sp.height)},
+		consts_buf[count] = make_sprite_constants(pl.origin.x, pl.origin.y, sp.width, sp.height, w, h)
+		binds_buf[count] = Draw_Bind{texture = sp.texture, scissor = to_scissor_box(clip_box)}
+		count += 1
+		if count == SPRITE_BATCH_CAP {
+			flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor)
+			count = 0
 		}
-		sc := pl.scissor
-		enc->setScissorRect(
-			MTL.ScissorRect {
-				x = NS.UInteger(sc.left),
-				y = NS.UInteger(sc.top),
-				width = NS.UInteger(sc.right - sc.left),
-				height = NS.UInteger(sc.bottom - sc.top),
-			},
-		)
-		bytes := ([^]byte)(&c)[:size_of(Sprite_Constants)]
-		enc->setVertexBytes(bytes, 0)
-		enc->setFragmentBytes(bytes, 0)
-		enc->setFragmentTexture(sp.texture, 0)
-		enc->drawPrimitives(.TriangleStrip, 0, 4)
+	}
+	if count > 0 {
+		flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor)
 	}
 }
 

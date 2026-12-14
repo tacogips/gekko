@@ -1,0 +1,50 @@
+{
+  "workflowId": "window-backpressure",
+  "description": "Avoid main-thread stalls when Metal frame slots are occupied. Astra design and Neon optimization, tests and review.",
+  "defaults": {
+    "nodeTimeoutMs": 1800000,
+    "maxLoopIterations": 3
+  },
+  "entryStepId": "design",
+  "nodes": [
+    {
+      "id": "design",
+      "nodeFile": "nodes/node-design.json"
+    },
+    {
+      "id": "optimize",
+      "nodeFile": "nodes/node-optimize.json"
+    },
+    {
+      "id": "verify",
+      "nodeFile": "nodes/node-verify.json"
+    }
+  ],
+  "steps": [
+    {
+      "id": "design",
+      "nodeId": "design",
+      "role": "worker",
+      "transitions": [
+        {
+          "toStepId": "optimize"
+        }
+      ]
+    },
+    {
+      "id": "optimize",
+      "nodeId": "optimize",
+      "role": "worker",
+      "transitions": [
+        {
+          "toStepId": "verify"
+        }
+      ]
+    },
+    {
+      "id": "verify",
+      "nodeId": "verify",
+      "role": "worker"
+    }
+  ]
+}

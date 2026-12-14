@@ -7,6 +7,8 @@ package main
 //
 //   odin build text/bench -o:speed -out:.raven/composite-bench
 //   .raven/composite-bench [--scale 1|2] [--quads N] [--draws N] [--pairs N] [--warmup N]
+//                          [--pattern default|unique|repeated|alternating|clipped]
+//                          [--clip default|uniform|mixed]
 //
 // Setup, readback and blits are excluded. Each sample is one command buffer: CPU encode
 // time is measured around encoding only, then the buffer is committed and awaited (the
@@ -37,12 +39,28 @@ Sample :: struct {
 	timed:    bool, // GPU timestamps were present and ordered
 }
 
+Pattern :: enum {
+	Default,
+	Unique,
+	Repeated,
+	Alternating,
+	Clipped,
+}
+
+Clip_Mode :: enum {
+	Default,
+	Uniform,
+	Mixed,
+}
+
 Config :: struct {
-	scale:  int,
-	quads:  int,
-	draws:  int,
-	pairs:  int,
-	warmup: int,
+	scale:   int,
+	quads:   int,
+	draws:   int,
+	pairs:   int,
+	warmup:  int,
+	pattern: Pattern,
+	clip:    Clip_Mode,
 }
 
 LW :: 800.0
@@ -131,6 +149,40 @@ parse_args :: proc(c: ^Config) -> bool {
 			fmt.eprintfln("missing value for %s", args[i])
 			return false
 		}
+		switch args[i] {
+		case "--pattern":
+			switch args[i + 1] {
+			case "default":
+				c.pattern = .Default
+			case "unique":
+				c.pattern = .Unique
+			case "repeated":
+				c.pattern = .Repeated
+			case "alternating":
+				c.pattern = .Alternating
+			case "clipped":
+				c.pattern = .Clipped
+			case:
+				fmt.eprintfln("bad value for --pattern: %s", args[i + 1])
+				return false
+			}
+			i += 1
+			continue
+		case "--clip":
+			switch args[i + 1] {
+			case "default":
+				c.clip = .Default
+			case "uniform":
+				c.clip = .Uniform
+			case "mixed":
+				c.clip = .Mixed
+			case:
+				fmt.eprintfln("bad value for --clip: %s", args[i + 1])
+				return false
+			}
+			i += 1
+			continue
+		}
 		v, ok := strconv.parse_int(args[i + 1])
 		if !ok || v < 0 || (v == 0 && args[i] == "--pairs") {
 			fmt.eprintfln("bad value for %s: %s", args[i], args[i + 1])
@@ -208,14 +260,26 @@ run :: proc() -> int {
 	}
 	defer tex->release()
 
-	// Prebuilt sprites: three rasterized strings.
+	// Prebuilt sprites.
 	Fixture :: struct {
 		line:   text.Line,
 		bitmap: text.Bitmap,
 		sprite: text.Sprite,
 	}
-	fx: [3]Fixture
-	specs := [3]struct {
+	num_fixtures := 3
+	switch cfg.pattern {
+	case .Default:
+		num_fixtures = 3
+	case .Unique, .Clipped:
+		num_fixtures = max(cfg.draws, 1)
+	case .Repeated:
+		num_fixtures = 1
+	case .Alternating:
+		num_fixtures = 2
+	}
+	fx := make([]Fixture, num_fixtures)
+	defer delete(fx)
+	default_specs := [3]struct {
 		s:    string,
 		size: f64,
 		rgba: [4]f32,
@@ -226,13 +290,30 @@ run :: proc() -> int {
 		text.bitmap_destroy(&fx[i].bitmap)
 		text.line_destroy(&fx[i].line)
 	}
-	for sp, i in specs {
+	for i in 0 ..< num_fixtures {
 		f := &fx[i]
-		if err := text.line_init(&f.line, sp.s, "", sp.size); err != .None {
+		s: string
+		size: f64
+		rgba: [4]f32
+		if cfg.pattern == .Default {
+			sp := default_specs[i]
+			s, size, rgba = sp.s, sp.size, sp.rgba
+		} else {
+			s = fmt.tprintf("Line %03d: metal sprite label %d", i, i * 17 % 97)
+			sizes := [4]f64{16, 18, 20, 22}
+			size = sizes[i % 4]
+			rgba = {
+				0.2 + 0.7 * f32(i % 5) / 4,
+				0.2 + 0.7 * f32(i % 3) / 2,
+				0.2 + 0.7 * f32(i % 7) / 6,
+				0.75 + 0.2 * f32(i % 2),
+			}
+		}
+		if err := text.line_init(&f.line, s, "", size); err != .None {
 			fmt.eprintfln("line_init: %v", err)
 			return 1
 		}
-		if err := text.rasterize(&f.bitmap, &f.line, sp.rgba, scale); err != .None {
+		if err := text.rasterize(&f.bitmap, &f.line, rgba, scale); err != .None {
 			text.line_destroy(&f.line)
 			fmt.eprintfln("rasterize: %v", err)
 			return 1
@@ -247,6 +328,8 @@ run :: proc() -> int {
 	}
 
 	full := metal.Rect{-1000, -1000, 4000, 4000}
+	pane := metal.Rect{40, 40, 600, 480}
+	offscreen := metal.Rect{900, 700, 100, 50}
 	quads := make([]metal.Quad, cfg.quads)
 	defer delete(quads)
 	for &q, i in quads {
@@ -259,10 +342,31 @@ run :: proc() -> int {
 	draws := make([]text.Draw, cfg.draws)
 	defer delete(draws)
 	for &d, i in draws {
-		d = text.Draw {
-			sprite   = &fx[i % 3].sprite,
-			baseline = {f64(i * 41 % 620) + 0.25, f64(i * 29 % 540) + 40.5},
-			clip     = i % 4 == 3 ? metal.Rect{40, 40, 600, 480} : full,
+		if cfg.pattern == .Default {
+			c := i % 4 == 3 ? pane : full
+			if cfg.clip == .Uniform {
+				c = full
+			}
+			d = text.Draw {
+				sprite   = &fx[i % 3].sprite,
+				baseline = {f64(i * 41 % 620) + 0.25, f64(i * 29 % 540) + 40.5},
+				clip     = c,
+			}
+		} else {
+			sp_idx := i % num_fixtures
+			c := full
+			if cfg.pattern == .Clipped && i % 10 != 0 {
+				c = offscreen
+			} else if cfg.clip == .Mixed && i % 4 == 3 {
+				c = pane
+			} else if cfg.clip == .Default && i % 4 == 3 {
+				c = pane
+			}
+			d = text.Draw {
+				sprite   = &fx[sp_idx].sprite,
+				baseline = {50.25 + f64(i * 47 % 360), 64.5 + f64(i * 19 % 400)},
+				clip     = c,
+			}
 		}
 	}
 
@@ -274,7 +378,7 @@ run :: proc() -> int {
 	}
 	fmt.printfln("device: %s", name)
 	fmt.printfln("target: %dx%d pixels, logical %.0fx%.0f, scale %dx", W, H, LW, LH, cfg.scale)
-	fmt.printfln("inputs: %d quads, %d sprite draws; warmup %d pairs, measured %d pairs (AB/BA alternating)", len(quads), len(draws), cfg.warmup, cfg.pairs)
+	fmt.printfln("inputs: %d quads, %d sprite draws (pattern=%v clip=%v textures=%d); warmup %d pairs, measured %d pairs (AB/BA alternating)", len(quads), len(draws), cfg.pattern, cfg.clip, num_fixtures, cfg.warmup, cfg.pairs)
 
 	visible_q, visible_d := 0, 0
 	for quad in quads {
@@ -286,6 +390,10 @@ run :: proc() -> int {
 		if visible {visible_d += 1}
 	}
 	fmt.printfln("visible: %d quads, %d sprite draws", visible_q, visible_d)
+	if (cfg.pattern == .Unique || cfg.pattern == .Repeated || cfg.pattern == .Alternating) && visible_d != cfg.draws {
+		fmt.eprintfln("expected all %d draws visible, got %d", cfg.draws, visible_d)
+		return 1
+	}
 	total := cfg.warmup + cfg.pairs
 	cpu: [Mode][dynamic]f64
 	gpu: [Mode][dynamic]f64
