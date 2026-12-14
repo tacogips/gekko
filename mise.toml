@@ -83,6 +83,7 @@ run = [
   ".raven/raven lean prove text/Index.lean",
   ".raven/raven lean prove text/Composite.lean",
   ".raven/raven lean prove text/Placement.lean",
+  ".raven/raven lean prove text/Interleave.lean",
   ".raven/raven lean prove text/Styled.lean",
 ]
 
@@ -130,4 +131,12 @@ depends = ["build:raven"]
 run = [
   ".raven/raven lean prove paths/Geometry.lean",
   "odin test paths -vet -out:.raven/paths-tests",
+]
+
+[tasks."bench:interleave"]
+description = "Compare Metal pass boundaries and verify exact BGRA output at both scales"
+run = [
+  "mkdir -p .raven",
+  "odin build text/bench_interleave -vet -o:speed -out:.raven/interleave-coordinator",
+  "env MTL_DEBUG_LAYER=0 .raven/interleave-coordinator",
 ]

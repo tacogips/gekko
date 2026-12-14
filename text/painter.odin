@@ -31,12 +31,13 @@ DETAIL_CAP :: 256
 // is kept inline (truncated to DETAIL_CAP bytes), so a failed painter_init owns no heap
 // memory and painter_destroy after it is optional. Read it with painter_detail.
 Painter :: struct {
-	allocator:  runtime.Allocator,
-	renderer:   ^metal.Renderer,
-	pipeline:   ^MTL.RenderPipelineState,
-	detail_buf: [DETAIL_CAP]u8,
-	detail_len: int,
-	ready:      bool,
+	allocator:     runtime.Allocator,
+	renderer:      ^metal.Renderer,
+	pipeline:      ^MTL.RenderPipelineState,
+	encode_passes: u64, // actual render encoders created by `encode`
+	detail_buf:    [DETAIL_CAP]u8,
+	detail_len:    int,
+	ready:         bool,
 }
 
 // The native error text recorded by a failed painter_init. Borrowed from `p`; empty
@@ -510,6 +511,7 @@ encode :: proc(
 	if enc == nil {
 		return .Metal
 	}
+	p.encode_passes += 1
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
 	tail := draws[tail_start:] if visible_count > saved_count else nil
 	emit_sprites(p, enc, {lw, lh}, {w, h}, scale, &consts_buf, &binds_buf, saved_count, tail)
@@ -661,6 +663,7 @@ flush_sprite_batch :: proc(
 	binds: []Draw_Bind,
 	bound_tex: ^^MTL.Texture,
 	bound_scissor: ^Scissor_Box,
+	stats: ^Sprite_Stats = nil,
 ) {
 	n := len(binds)
 	if n == 0 {
@@ -692,13 +695,20 @@ flush_sprite_batch :: proc(
 	}
 	bound_tex^ = cur_tex
 	bound_scissor^ = cur_scissor
+	if stats != nil {
+		stats.uploads += 1
+		stats.draws += u64(n)
+		stats.bytes += u64(nbytes)
+	}
 }
 
-// Borrowed-encoder loop shared by `encode` and `encode_composite`. `enc` is a fresh,
-// active encoder over a `pixels`-sized target with the full-target viewport and default
-// full scissor set. It binds the sprite pipeline, emits every preflight-saved visible
-// draw in order, and on overflow replans and emits the remaining suffix in batches.
-// Never opens, ends or releases `enc`; cannot fail. Makes no heap allocation.
+// Borrowed-encoder loop shared by `encode`, `encode_composite` and `emit_draws`. `enc` is
+// an active encoder over a `pixels`-sized target with the full-target viewport and full
+// pixel scissor set. It binds the sprite pipeline, emits every preflight-saved visible
+// draw in order, and on overflow replans and emits the remaining suffix in batches. When
+// `restore_scissor` is true, any narrow scissor left by the last draw is restored to the
+// full target before returning. Never opens, ends or releases `enc`; cannot fail. Makes
+// no heap allocation.
 @(private)
 emit_sprites :: proc(
 	p: ^Painter,
@@ -710,33 +720,38 @@ emit_sprites :: proc(
 	binds_buf: ^[SPRITE_BATCH_CAP]Draw_Bind,
 	saved_count: int,
 	tail: []Draw,
+	stats: ^Sprite_Stats = nil,
+	restore_scissor := false,
 ) {
 	lw, lh := logical_size.x, logical_size.y
 	w, h := pixels.x, pixels.y
 	enc->setRenderPipelineState(p.pipeline)
 	bound_tex: ^MTL.Texture = nil
-	bound_scissor := Scissor_Box{0, 0, u32(w), u32(h)}
-	flush_sprite_batch(enc, consts_buf[:saved_count], binds_buf[:saved_count], &bound_tex, &bound_scissor)
-	if len(tail) == 0 {
-		return
-	}
-	count := 0
-	for d in tail {
-		pl, clip_box, visible, _ := plan_draw_with_clip(d, lw, lh, w, h, scale)
-		if !visible {
-			continue
+	full_scissor := Scissor_Box{0, 0, u32(w), u32(h)}
+	bound_scissor := full_scissor
+	flush_sprite_batch(enc, consts_buf[:saved_count], binds_buf[:saved_count], &bound_tex, &bound_scissor, stats)
+	if len(tail) > 0 {
+		count := 0
+		for d in tail {
+			pl, clip_box, visible, _ := plan_draw_with_clip(d, lw, lh, w, h, scale)
+			if !visible {
+				continue
+			}
+			sp := d.sprite
+			consts_buf[count] = make_sprite_constants(pl.origin.x, pl.origin.y, sp.width, sp.height, w, h)
+			binds_buf[count] = Draw_Bind{texture = sp.texture, scissor = to_scissor_box(clip_box)}
+			count += 1
+			if count == SPRITE_BATCH_CAP {
+				flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor, stats)
+				count = 0
+			}
 		}
-		sp := d.sprite
-		consts_buf[count] = make_sprite_constants(pl.origin.x, pl.origin.y, sp.width, sp.height, w, h)
-		binds_buf[count] = Draw_Bind{texture = sp.texture, scissor = to_scissor_box(clip_box)}
-		count += 1
-		if count == SPRITE_BATCH_CAP {
-			flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor)
-			count = 0
+		if count > 0 {
+			flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor, stats)
 		}
 	}
-	if count > 0 {
-		flush_sprite_batch(enc, consts_buf[:count], binds_buf[:count], &bound_tex, &bound_scissor)
+	if restore_scissor && bound_scissor != full_scissor {
+		enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)})
 	}
 }
 
