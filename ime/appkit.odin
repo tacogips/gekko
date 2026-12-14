@@ -1,0 +1,457 @@
+package gekko_ime
+
+// Native NSTextInputClient adapter for custom NSView / MTKView subclasses.
+// See ime/design.md. A host allocates its view subclass with objc_allocateClassPair,
+// calls `install` on the fresh unregistered pair, then registers it. Every attached
+// view instance binds one Session through a private pointer ivar. The adapter creates
+// no window, app or event loop and never posts an event.
+//
+// Main thread only. All entry points are typed `proc "c"` functions that restore the
+// Odin context first. Odin has no exceptions, so no failure unwinds across the ABI;
+// failures are recorded in Session.last or reported through the documented missing
+// values (NSNotFound ranges, zero rects, nil objects).
+
+import "base:intrinsics"
+import "base:runtime"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+import text "../text"
+
+IVAR_NAME: cstring : "gekko_ime_session"
+PROTOCOL_NAME: cstring : "NSTextInputClient"
+
+Install_Error :: enum {
+	None,
+	Nil_Class,
+	No_Protocol, // NSTextInputClient is not known to the runtime
+	Ivar_Failed, // class already registered, or the ivar name collides
+	Protocol_Failed,
+	Method_Failed, // a local method already exists, or the runtime refused it
+}
+
+Attach_Error :: enum {
+	None,
+	Bad_View, // nil view or nil session
+	Not_Installed, // the view's class was not prepared by `install`
+	Not_Ready, // session not initialized
+	Session_Bound, // the session is already attached to a view
+	View_Bound, // the view already has a session
+}
+
+// ---------------------------------------------------------------------------------
+// Installation
+
+// Installs the ivar, the NSTextInputClient protocol and all methods on a fresh,
+// unregistered class pair. Never replaces an existing local method. On any failure the
+// host must discard the pair with objc_disposeClassPair and start over.
+install :: proc(cls: NS.Class) -> Install_Error {
+	if cls == nil {
+		return .Nil_Class
+	}
+	proto := ObjC.objc_getProtocol(PROTOCOL_NAME)
+	if proto == nil {
+		return .No_Protocol
+	}
+	if !ObjC.class_addIvar(cls, IVAR_NAME, size_of(rawptr), 3, "^v") {
+		return .Ivar_Failed
+	}
+	if !ObjC.class_conformsToProtocol(cls, proto) && !ObjC.class_addProtocol(cls, proto) {
+		return .Protocol_Failed
+	}
+	ok := true
+	// NSTextInputClient
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("insertText:replacementRange:"), auto_cast imp_insert_text, "v@:@{_NSRange=QQ}")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("doCommandBySelector:"), auto_cast imp_do_command, "v@::")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("setMarkedText:selectedRange:replacementRange:"), auto_cast imp_set_marked_text, "v@:@{_NSRange=QQ}{_NSRange=QQ}")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("unmarkText"), auto_cast imp_unmark_text, "v@:")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("selectedRange"), auto_cast imp_selected_range, "{_NSRange=QQ}@:")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("markedRange"), auto_cast imp_marked_range, "{_NSRange=QQ}@:")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("hasMarkedText"), auto_cast imp_has_marked_text, "B@:")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("attributedSubstringForProposedRange:actualRange:"), auto_cast imp_attributed_substring, "@@:{_NSRange=QQ}^{_NSRange=QQ}")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("validAttributesForMarkedText"), auto_cast imp_valid_attributes, "@@:")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("firstRectForCharacterRange:actualRange:"), auto_cast imp_first_rect, "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("characterIndexForPoint:"), auto_cast imp_character_index, "Q@:{CGPoint=dd}")) && ok
+	// NSResponder
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("keyDown:"), auto_cast imp_key_down, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("cancelOperation:"), auto_cast imp_cancel_operation, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("acceptsFirstResponder"), auto_cast imp_accepts_first_responder, "B@:")) && ok
+	if !ok {
+		return .Method_Failed
+	}
+	return .None
+}
+
+// Allocates `name` below `super`, installs the adapter and registers the class. A
+// failed pair is disposed here, so nothing partial is ever registered.
+install_new_class :: proc(super: NS.Class, name: cstring) -> (cls: NS.Class, err: Install_Error) {
+	if super == nil {
+		return nil, .Nil_Class
+	}
+	c := ObjC.objc_allocateClassPair(super, name, 0)
+	if c == nil {
+		return nil, .Nil_Class
+	}
+	if e := install(c); e != .None {
+		ObjC.objc_disposeClassPair(c)
+		return nil, e
+	}
+	ObjC.objc_registerClassPair(c)
+	return c, .None
+}
+
+// ---------------------------------------------------------------------------------
+// Binding
+
+@(private)
+slot_ptr :: proc "contextless" (view: rawptr) -> (slot: ^^Session, ok: bool) {
+	if view == nil {
+		return nil, false
+	}
+	cls := ObjC.object_getClass((ObjC.id)(view))
+	if cls == nil {
+		return nil, false
+	}
+	iv := ObjC.class_getInstanceVariable(cls, IVAR_NAME)
+	if iv == nil {
+		return nil, false
+	}
+	off := ObjC.ivar_getOffset(iv)
+	if off < 0 || uint(off) + size_of(rawptr) > uint(ObjC.class_getInstanceSize(cls)) {
+		return nil, false
+	}
+	proto := ObjC.objc_getProtocol(PROTOCOL_NAME)
+	if proto == nil || !ObjC.class_conformsToProtocol(cls, proto) {
+		return nil, false
+	}
+	return (^^Session)(rawptr(uintptr(view) + uintptr(off))), true
+}
+
+// The session bound to `view`, or nil (detached, unbound, or not an installed class).
+bound_session :: proc "contextless" (view: rawptr) -> ^Session {
+	slot, ok := slot_ptr(view)
+	if !ok {
+		return nil
+	}
+	return slot^
+}
+
+// Binds `s` to `view` one to one. The caller keeps the view alive and the session
+// address, allocator and hook context stable until `detach`.
+attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
+	if view == nil || s == nil {
+		return .Bad_View
+	}
+	slot, ok := slot_ptr(view)
+	if !ok {
+		return .Not_Installed
+	}
+	if !s.inited {
+		return .Not_Ready
+	}
+	if s.bound {
+		return .Session_Bound
+	}
+	if slot^ != nil {
+		return .View_Bound
+	}
+	slot^ = s
+	s.bound = true
+	s.view = view
+	return .None
+}
+
+// Clears the slot and backlink before any storage is released; emits no edit.
+// Refused while the session is delivering a change or dispatching a key event.
+// Detaching an unbound view is a no-op. Resolve a composition first.
+detach :: proc(view: rawptr) -> Error {
+	slot, ok := slot_ptr(view)
+	if !ok {
+		return .None
+	}
+	s := slot^
+	if s == nil {
+		return .None
+	}
+	if s.busy > 0 || s.pins > 0 {
+		return .Busy
+	}
+	slot^ = nil
+	s.bound = false
+	s.view = nil
+	return .None
+}
+
+// ---------------------------------------------------------------------------------
+// String conversion
+
+@(private)
+to_range :: proc "contextless" (r: NS._NSRange) -> Range {
+	return Range{uint(r.location), uint(r.length)}
+}
+
+@(private)
+from_range :: proc "contextless" (r: Range) -> NS._NSRange {
+	return NS._NSRange{NS.UInteger(r.location), NS.UInteger(r.length)}
+}
+
+@(private)
+missing_ns :: proc "contextless" () -> NS._NSRange {
+	return from_range(MISSING)
+}
+
+// Copies an NSString or NSAttributedString (including subclasses) to validated UTF-8.
+// Nil and unrelated objects are rejected. The object is only borrowed for the call.
+// Free the result with `delete(out, allocator)`.
+ns_to_utf8 :: proc(obj: rawptr, allocator: runtime.Allocator) -> (out: []u8, err: Error) {
+	if obj == nil {
+		return nil, .Bad_Input
+	}
+	o := (^NS.Object)(obj)
+	str := o
+	if intrinsics.objc_send(bool, o, "isKindOfClass:", intrinsics.objc_find_class("NSAttributedString")) {
+		str = intrinsics.objc_send(^NS.Object, o, "string")
+		if str == nil {
+			return nil, .Bad_Input
+		}
+	} else if !intrinsics.objc_send(bool, o, "isKindOfClass:", intrinsics.objc_find_class("NSString")) {
+		return nil, .Bad_Input
+	}
+	n := uint(intrinsics.objc_send(NS.UInteger, str, "length"))
+	if n > uint(text.MAX_TEXT_BYTES) {
+		return nil, .Too_Large
+	}
+	if n == 0 {
+		return nil, .None
+	}
+	units, aerr := make([]u16, int(n), allocator)
+	if aerr != nil {
+		return nil, .Allocation
+	}
+	defer delete(units, allocator)
+	intrinsics.objc_send(nil, str, "getCharacters:range:", raw_data(units), NS._NSRange{0, NS.UInteger(n)})
+	return utf16_to_utf8(units, allocator)
+}
+
+// Creates an autoreleased, unstyled NSAttributedString from UTF-8 bytes with an
+// explicit length. Nil on failure.
+@(private)
+make_attributed :: proc(str: string) -> rawptr {
+	nsstr := NS.String.alloc()->initWithBytes(raw_data(str), NS.UInteger(len(str)), NS.UTF8StringEncoding)
+	if nsstr == nil {
+		return nil
+	}
+	astr := NS.AttributedString.alloc()->initWithString(nsstr)
+	(^NS.Object)(nsstr)->release()
+	if astr == nil {
+		return nil
+	}
+	return rawptr((^NS.Object)(astr)->autorelease())
+}
+
+// Name of a selector forwarded to the command hook.
+selector_name :: proc(sel: rawptr) -> string {
+	if sel == nil {
+		return ""
+	}
+	return string(ObjC.sel_getName(NS.SEL(sel)))
+}
+
+// ---------------------------------------------------------------------------------
+// Entry points (typed proc "c", self and SEL first)
+
+@(private)
+imp_accepts_first_responder :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
+	return bound_session(self) != nil
+}
+
+@(private)
+imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil || !s.inited || event == nil || s.busy > 0 || s.in_key_down {
+		return
+	}
+	s.in_key_down = true
+	s.pins += 1
+	defer {
+		s.pins -= 1
+		s.in_key_down = false
+	}
+	// One interpretation of one event. No parallel insertion, no second dispatch to
+	// super. The mutation guard is not held, so the client callbacks can run.
+	events := NS.Array.arrayWithObject(NS.id(event))
+	if events == nil {
+		return
+	}
+	intrinsics.objc_send(nil, (^NS.Object)(self), "interpretKeyEvents:", events)
+}
+
+@(private)
+imp_cancel_operation :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return
+	}
+	command(s, rawptr(sel), true)
+}
+
+@(private)
+imp_do_command :: proc "c" (self: rawptr, _: NS.SEL, sel: NS.SEL) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil || sel == nil {
+		return
+	}
+	is_cancel := sel == intrinsics.objc_find_selector("cancelOperation:")
+	command(s, rawptr(sel), is_cancel)
+}
+
+// Rejects before any native allocation or conversion when the session cannot take
+// an edit, recording the same error the session transition would.
+@(private)
+native_edit_ready :: proc(s: ^Session) -> bool {
+	if !s.inited {
+		s.last = .Not_Ready
+		return false
+	}
+	if s.busy > 0 {
+		s.last = .Busy
+		return false
+	}
+	return true
+}
+
+@(private)
+imp_insert_text ::proc "c" (self: rawptr, _: NS.SEL, str: rawptr, repl: NS._NSRange) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return
+	}
+	if !native_edit_ready(s) {
+		return
+	}
+	utf8, err := ns_to_utf8(str, s.allocator)
+	if err != .None {
+		s.last = err
+		return
+	}
+	defer delete(utf8, s.allocator)
+	insert_text(s, string(utf8), to_range(repl))
+}
+
+@(private)
+imp_set_marked_text :: proc "c" (self: rawptr, _: NS.SEL, str: rawptr, sel_range: NS._NSRange, repl: NS._NSRange) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return
+	}
+	if !native_edit_ready(s) {
+		return
+	}
+	utf8, err := ns_to_utf8(str, s.allocator)
+	if err != .None {
+		s.last = err
+		return
+	}
+	defer delete(utf8, s.allocator)
+	mark_text(s, string(utf8), to_range(sel_range), to_range(repl))
+}
+
+@(private)
+imp_unmark_text :: proc "c" (self: rawptr, _: NS.SEL) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return
+	}
+	unmark(s)
+}
+
+@(private)
+imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return missing_ns()
+	}
+	return from_range(selected_range(s))
+}
+
+@(private)
+imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return missing_ns()
+	}
+	return from_range(marked_range(s))
+}
+
+@(private)
+imp_has_marked_text :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
+	context = runtime.default_context()
+	return has_marked_text(bound_session(self))
+}
+
+@(private)
+imp_attributed_substring :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> rawptr {
+	context = runtime.default_context()
+	if actual != nil {
+		actual^ = missing_ns()
+	}
+	s := bound_session(self)
+	if s == nil {
+		return nil
+	}
+	str, act, ok := substring(s, to_range(r))
+	if !ok {
+		return nil
+	}
+	obj := make_attributed(str)
+	if obj == nil {
+		return nil
+	}
+	if actual != nil {
+		actual^ = from_range(act)
+	}
+	return obj
+}
+
+@(private)
+imp_valid_attributes :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
+	context = runtime.default_context()
+	return rawptr(NS.Array.array())
+}
+
+@(private)
+imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> NS.Rect {
+	context = runtime.default_context()
+	if actual != nil {
+		actual^ = missing_ns()
+	}
+	s := bound_session(self)
+	if s == nil {
+		return {}
+	}
+	rc, act, ok := first_rect(s, to_range(r))
+	if !ok {
+		return {}
+	}
+	if actual != nil {
+		actual^ = from_range(act)
+	}
+	return NS.Rect{{NS.Float(rc.x), NS.Float(rc.y)}, {NS.Float(rc.w), NS.Float(rc.h)}}
+}
+
+@(private)
+imp_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) -> NS.UInteger {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil {
+		return NS.UInteger(NOT_FOUND)
+	}
+	return NS.UInteger(index_for_point(s, Point{f64(p.x), f64(p.y)}))
+}

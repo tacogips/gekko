@@ -56,3 +56,9 @@ with `mise run bench:quads`.
 Use [text.encode_composite](text/composite-design.md) for background quads
 followed by text in one render pass. Run `mise run bench:composite` for the
 paired workloads and see the [device checks](text/composite-tests.md).
+
+## AppKit text input
+
+The [IME adapter](ime/design.md) installs NSTextInputClient on a native
+view subclass. Run `mise run test:ime` to exercise composition, native
+selectors, UTF-16 conversion and model replay.

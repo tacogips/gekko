@@ -37,7 +37,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:ui", "test:bridge", "test:text"]
+depends = ["test:metal", "test:ui", "test:bridge", "test:text", "test:ime"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -87,6 +87,17 @@ run = [
 [tasks."bench:quads"]
 description = "Compare two Metal pipelines on the same device and check every output byte"
 run = "sh bench/quads/compare.sh"
+
+[tasks."test:ime"]
+depends = ["build:raven"]
+run = [
+  "odin test ime -vet -define:ODIN_TEST_THREADS=1 -out:.raven/ime-test",
+  ".raven/raven lean prove ime/Range.lean",
+  ".raven/raven quint check ime/composition.qnt",
+  "odin build ime/replay -out:.raven/ime-replay",
+  ".raven/ime-replay tests/ime-mark-four.itf.json",
+  "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
+]
 
 [tasks."bench:composite"]
 description = "Time separate and fused background and text encoders on Metal"
