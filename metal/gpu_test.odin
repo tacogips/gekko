@@ -16,14 +16,14 @@ Readback :: struct {
 	buffer: ^MTL.Buffer,
 }
 
-@(private = "file")
+@(private)
 align_up :: proc(v, a: int) -> int {
 	return (v + a - 1) / a * a
 }
 
 // Renders `quads` into a fresh w x h target and returns the bytes. Caller releases
 // `rb.buffer` after comparison.
-@(private = "file")
+@(private)
 render_offscreen :: proc(
 	t: ^testing.T,
 	r: ^Renderer,
@@ -31,6 +31,7 @@ render_offscreen :: proc(
 	w, h: int,
 	quads: []Quad,
 	clear: MTL.ClearColor,
+	stats: ^Encode_Stats = nil,
 ) -> (
 	rb: Readback,
 	ok: bool,
@@ -68,7 +69,13 @@ render_offscreen :: proc(
 		buffer->release()
 		return
 	}
-	enc_ok, err := encode_quads(r, cmd, rpd, lw, lh, quads, clear)
+	enc_ok: bool
+	err: string
+	if stats == nil {
+		enc_ok, err = encode_quads(r, cmd, rpd, lw, lh, quads, clear)
+	} else {
+		enc_ok, err = encode_quads_stats(r, cmd, rpd, lw, lh, quads, stats, clear)
+	}
 	if !testing.expectf(t, enc_ok, "encode_quads: %s", err) {
 		buffer->release()
 		return
@@ -109,13 +116,13 @@ render_offscreen :: proc(
 }
 
 // RGBA at pixel (x, y); the texture stores BGRA.
-@(private = "file")
+@(private)
 pixel :: proc(rb: Readback, x, y: int) -> [4]int {
 	o := y * rb.stride + 4 * x
 	return {int(rb.bytes[o + 2]), int(rb.bytes[o + 1]), int(rb.bytes[o + 0]), int(rb.bytes[o + 3])}
 }
 
-@(private = "file")
+@(private)
 near :: proc(t: ^testing.T, got: [4]int, want: [4]int, what: string, tol := 1) {
 	for i in 0 ..< 4 {
 		d := got[i] - want[i]

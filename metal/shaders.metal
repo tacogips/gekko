@@ -12,9 +12,13 @@ struct VertexOut {
     float4 color;
 };
 
+// One instanced strip per record: records[0..n) arrive via setVertexBytes (n <= 127,
+// under 4 KiB) and every draw has base instance 0, so instance_id restarts per batch.
 // Triangle strip corners in TL, TR, BL, BR order.
 vertex VertexOut quad_vertex(uint vid [[vertex_id]],
-                             constant QuadConstants &q [[buffer(0)]]) {
+                             uint iid [[instance_id]],
+                             constant QuadConstants *records [[buffer(0)]]) {
+    constant QuadConstants &q = records[iid];
     float2 corners[4] = {
         float2(q.rect.x, q.rect.y),
         float2(q.rect.z, q.rect.y),

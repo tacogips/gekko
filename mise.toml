@@ -33,6 +33,7 @@ run = [
   "odin test metal -out:.raven/metal-test",
   "odin build metal/demo -out:.raven/metal-demo",
   ".raven/raven lean prove metal/Geometry.lean",
+  ".raven/raven lean prove metal/Batch.lean",
 ]
 
 [tasks.test]
@@ -81,3 +82,7 @@ run = [
   "odin test text -out:.raven/text-test",
   ".raven/raven lean prove text/Index.lean",
 ]
+
+[tasks."bench:quads"]
+description = "Compare two Metal pipelines on the same device and check every output byte"
+run = "sh bench/quads/compare.sh"

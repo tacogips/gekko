@@ -44,3 +44,11 @@ The demo sends events only to its own view and closes after GPU completion.
 The [text package](text/design.md) shapes single lines with CoreText and
 composites premultiplied glyph textures through Metal. Run `mise run test:text`
 for layout, Unicode indexing and GPU readback checks.
+
+## GPU design
+
+Gekko targets the interactions and visual behavior needed by its clients.
+Its Odin API and data layout can evolve independently of GPUI. The
+[instanced Metal pass](metal/batching.md) streams visible quads in paint
+order from a bounded array. [Run the paired benchmark](metal/batch-tests.md)
+with `mise run bench:quads`.

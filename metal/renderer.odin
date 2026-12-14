@@ -159,12 +159,49 @@ ns_error_text :: proc(e: ^NS.Error) -> string {
 	return e->localizedDescription()->odinString()
 }
 
+// Instances per inline draw. 127 * 32 = 4064 bytes stays strictly below Metal's 4096-byte
+// setVertexBytes limit (a 128th record would reach it).
+QUAD_BATCH_CAPACITY :: 127
+#assert(size_of([QUAD_BATCH_CAPACITY]Quad_Constants) == 4064)
+#assert(size_of([QUAD_BATCH_CAPACITY]Quad_Constants) < 4096)
+#assert(size_of([QUAD_BATCH_CAPACITY + 1]Quad_Constants) == 4096)
+
+// Deterministic counts of what one encode call actually issued to the encoder
+// (independent of GPU completion). Owned by the caller; no global state.
+Encode_Stats :: struct {
+	draws:   u64, // drawPrimitives calls
+	visible: u64, // instances submitted (sum of per-draw counts)
+	bytes:   u64, // bytes passed to setVertexBytes
+}
+
+// One inline upload plus one instanced strip draw for the live prefix batch[:n].
+// Metal copies the bytes during the call, so the caller may reuse `batch` immediately.
+@(private)
+flush_quad_batch :: proc(
+	enc: ^MTL.RenderCommandEncoder,
+	batch: ^[QUAD_BATCH_CAPACITY]Quad_Constants,
+	n: int,
+	stats: ^Encode_Stats,
+) {
+	nbytes := n * size_of(Quad_Constants)
+	enc->setVertexBytes(([^]byte)(&batch[0])[:nbytes], 0)
+	enc->drawPrimitives(.TriangleStrip, 0, 4, NS.UInteger(n))
+	if stats != nil {
+		stats.draws += 1
+		stats.visible += u64(n)
+		stats.bytes += u64(nbytes)
+	}
+}
+
 // Encodes one render pass of `quads` into `cmd` using the color attachment already set
 // on `rpd`. Returns false (nothing encoded, or encoder ended) on invalid input.
 // `lw`/`lh` are the logical extent in points; pixel extent comes from the attachment.
 // The caller owns submission, presentation and any blit appended afterwards.
 // Error strings returned here are static literals: never free them. A zero pixel extent is
 // reported as an error; window callers should skip such frames before encoding.
+// Visible quads are appended in paint order to a stack batch of QUAD_BATCH_CAPACITY
+// records; each full batch (and the final partial one) is one setVertexBytes plus one
+// instanced draw.
 encode_quads :: proc(
 	r: ^Renderer,
 	cmd: ^MTL.CommandBuffer,
@@ -173,6 +210,24 @@ encode_quads :: proc(
 	quads: []Quad,
 	clear := MTL.ClearColor{0, 0, 0, 1},
 ) -> (ok: bool, err: string) {
+	return encode_quads_stats(r, cmd, rpd, lw, lh, quads, nil, clear)
+}
+
+// Same as `encode_quads`, additionally reporting actual encoded counts into `stats`
+// (nil disables accounting). `stats` is zeroed first, so it stays all zero when
+// validation fails before the encoder is created.
+encode_quads_stats :: proc(
+	r: ^Renderer,
+	cmd: ^MTL.CommandBuffer,
+	rpd: ^MTL.RenderPassDescriptor,
+	lw, lh: f64,
+	quads: []Quad,
+	stats: ^Encode_Stats,
+	clear := MTL.ClearColor{0, 0, 0, 1},
+) -> (ok: bool, err: string) {
+	if stats != nil {
+		stats^ = {}
+	}
 	if r == nil || r.state != .Ready {
 		return false, "renderer not ready"
 	}
@@ -215,12 +270,15 @@ encode_quads :: proc(
 	enc->setRenderPipelineState(r.pipeline)
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
 
+	// Live prefix is batch[:count]; entries past `count` are never uploaded.
+	batch: [QUAD_BATCH_CAPACITY]Quad_Constants = ---
+	count := 0
 	for q in quads {
 		box, visible := quad_pixel_box(q, lw, lh, w, h)
 		if !visible {
-			continue
+			continue // consumes no slot and never flushes
 		}
-		c := Quad_Constants {
+		batch[count] = Quad_Constants {
 			rect  = {
 				ndc_x(box.left, w),
 				ndc_y(box.top, h),
@@ -229,9 +287,14 @@ encode_quads :: proc(
 			},
 			color = q.rgba,
 		}
-		bytes := ([^]byte)(&c)[:size_of(Quad_Constants)]
-		enc->setVertexBytes(bytes, 0)
-		enc->drawPrimitives(.TriangleStrip, 0, 4)
+		count += 1
+		if count == QUAD_BATCH_CAPACITY {
+			flush_quad_batch(enc, &batch, count, stats)
+			count = 0
+		}
+	}
+	if count > 0 {
+		flush_quad_batch(enc, &batch, count, stats)
 	}
 	enc->endEncoding()
 	return true, ""
