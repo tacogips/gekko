@@ -69,3 +69,21 @@ The [window package](window/design.md) hosts a MetalKit view with
 on-demand drawing and GPU completion tracking. Run `mise run test:window`
 for windowless checks and `mise run smoke:window` to open, exercise and
 close the demo in an interactive macOS session.
+
+## Metal vector paths
+
+The [paths package](paths/design.md) fills and strokes line segments,
+quadratic and cubic curves. It supports nonzero and even-odd fills,
+dash patterns, caps, joins and rectangular clipping. The fragment shader
+evaluates 16 coverage samples per pixel from edge lists grouped by band.
+
+Initialize a painter with `painter_init` and call `prepare` when geometry,
+style or the target changes. Reuse each prepared path across draws with
+different clips and colors. Use `emit_paths` inside an existing single-sample
+BGRA8Unorm pass with the full viewport. Rebind your pipeline after visible
+draws. Use `encode_paths` for a separate clear-and-store pass. The caller
+commits and presents the command buffer. Release prepared paths with
+`prepared_destroy`, then the painter with `painter_destroy`.
+
+Run `mise run test:paths` on a Metal-capable Mac for the Raven proof audit,
+geometry tests and offscreen comparisons with a CPU reference.

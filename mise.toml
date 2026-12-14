@@ -37,14 +37,14 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["test:metal", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
 run = [
   "odin test ui -out:.raven/ui-test",
   ".raven/raven quint check ui/scene.qnt",
-  "python scripts/quint-test.py ui/replay ui/scene.qnt safe 100 60 12345",
+  "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
   ".raven/raven lean prove ui/Geometry.lean",
 ]
 
@@ -97,7 +97,7 @@ run = [
   ".raven/raven quint check ime/composition.qnt",
   "odin build ime/replay -out:.raven/ime-replay",
   ".raven/ime-replay tests/ime-mark-four.itf.json",
-  "python scripts/quint-test.py ime/replay ime/composition.qnt safe 100 60 12345",
+  "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
 ]
 
 [tasks."test:window"]
@@ -108,7 +108,7 @@ run = [
   ".raven/raven lean prove window/Coordinates.lean",
   ".raven/raven quint check window/lifecycle.qnt",
   "sh window/check-deferral.sh",
-  "python scripts/quint-test.py window/replay window/lifecycle.qnt safe 100 60 12345",
+  "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",
 ]
 
 [tasks."smoke:window"]
@@ -122,4 +122,11 @@ run = [
   "odin build text/bench -vet -o:speed -out:.raven/composite-bench",
   ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 8 --draws 60",
   ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 255 --draws 60",
+]
+
+[tasks."test:paths"]
+depends = ["build:raven"]
+run = [
+  ".raven/raven lean prove paths/Geometry.lean",
+  "odin test paths -vet -out:.raven/paths-tests",
 ]
