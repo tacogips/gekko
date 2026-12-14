@@ -37,7 +37,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:metal", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -140,3 +140,16 @@ run = [
   "odin build text/bench_interleave -vet -o:speed -out:.raven/interleave-coordinator",
   "env MTL_DEBUG_LAYER=0 .raven/interleave-coordinator",
 ]
+
+[tasks."verify:packages"]
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python "$deps" ui --forbid metal --forbid window
+python "$deps" metal --forbid ui --forbid window
+python "$deps" bridge --require ui --require metal
+python "$deps" window --require metal --forbid bridge
+python "$deps" paths --require metal --forbid window
+python "$deps" text --require metal --forbid window
+python "$deps" ime --require text --forbid window
+'''

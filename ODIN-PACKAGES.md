@@ -1,0 +1,32 @@
+# Gekko package decisions
+
+Keep ui and metal independently usable. The scene owner handles layout,
+input, ordering and hit testing. The renderer owns the Metal device, queue
+and pipeline. The bridge converts the committed scene into caller-owned
+draw storage. Keep that conversion out of ui. Window owns drawable
+acquisition and presentation on the macOS path.
+
+Do not share a mutable command buffer across owners without a lifetime
+contract. Keep scene storage stable through conversion. Preserve ordered,
+contiguous batches and clip boundaries. Wait for GPU completion before
+reusing storage the GPU still reads. Test retained device references and
+failure cleanup in the renderer. Verify offscreen pixels and frame timings
+after altering the handoff.
+
+Text currently includes CoreText measurement and Metal encoding. The ime
+package imports text. If headless consumers need only range conversion,
+extract just the UTF-8 and UTF-16 index mapping with explicit ownership
+and scalar boundary tests, then prove that consumer no longer imports
+metal. The paths dependency reported for text comes from
+text/interleave_test.odin. Keep this cross-renderer test. A test-only
+import alone does not justify moving the rendering code.
+
+Run `mise run verify:packages` to check all seven packages. For individual checks use the following commands.
+
+```sh
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python "$deps" ui --forbid metal --forbid window
+mise exec -- python "$deps" metal --forbid ui --forbid window
+mise exec -- python "$deps" bridge --require ui --require metal
+mise exec -- python "$deps" window --require metal --forbid bridge
+```
