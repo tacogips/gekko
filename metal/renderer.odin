@@ -267,8 +267,32 @@ encode_quads_stats :: proc(
 	if enc == nil {
 		return false, "renderCommandEncoderWithDescriptor failed"
 	}
-	enc->setRenderPipelineState(r.pipeline)
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+	emit_quads(r, enc, {lw, lh}, {w, h}, quads, stats)
+	enc->endEncoding()
+	return true, ""
+}
+
+// Borrowed-encoder form of the quad loop, shared by `encode_quads_stats` and the fused
+// text composite. The pass owner supplies a fresh, active encoder for a BGRA8Unorm
+// single-sample attachment of `pixels` size, with the full-target viewport already set
+// and the default full scissor. The borrow lasts only for this call: it binds the quad
+// pipeline, issues the batched draws and never opens, ends, releases or returns `enc`.
+// Quad bindings are left dirty, so a following pipeline must rebind everything it uses.
+// `stats` is additive here (nil disables accounting); only the standalone wrapper zeroes
+// it. The caller has validated `r`, `logical_size` and `pixels`. Makes no heap allocation.
+emit_quads :: proc(
+	r: ^Renderer,
+	enc: ^MTL.RenderCommandEncoder,
+	logical_size: [2]f64,
+	pixels: [2]int,
+	quads: []Quad,
+	stats: ^Encode_Stats,
+) {
+	if len(quads) == 0 || r == nil || enc == nil || r.pipeline == nil {return}
+	lw, lh := logical_size.x, logical_size.y
+	w, h := pixels.x, pixels.y
+	enc->setRenderPipelineState(r.pipeline)
 
 	// Live prefix is batch[:count]; entries past `count` are never uploaded.
 	batch: [QUAD_BATCH_CAPACITY]Quad_Constants = ---
@@ -296,6 +320,4 @@ encode_quads_stats :: proc(
 	if count > 0 {
 		flush_quad_batch(enc, &batch, count, stats)
 	}
-	enc->endEncoding()
-	return true, ""
 }

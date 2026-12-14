@@ -438,28 +438,9 @@ encode :: proc(
 		return .Bad_Input
 	}
 
-	visible_count := 0
-	for d in draws {
-		sp := d.sprite
-		if sp == nil || !sp.ready {
-			return .Not_Ready
-		}
-		if sp.device != device {
-			return .Metal
-		}
-		if !scale_matches(sp.scale, scale) {
-			return .Stale_Scale
-		}
-		if sp.texture != nil && sp.texture->device() != device {
-			return .Metal
-		}
-		_, visible, perr := plan_draw(d, lw, lh, w, h, scale)
-		if perr != .None {
-			return perr
-		}
-		if visible {
-			visible_count += 1
-		}
+	visible_count, perr := preflight_draws(device, nil, lw, lh, w, h, scale, draws)
+	if perr != .None {
+		return perr
 	}
 	if visible_count == 0 {
 		return .None
@@ -477,8 +458,99 @@ encode :: proc(
 	if enc == nil {
 		return .Metal
 	}
-	enc->setRenderPipelineState(p.pipeline)
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+	emit_sprites(p, enc, {lw, lh}, {w, h}, scale, draws)
+	enc->endEncoding()
+	return .None
+}
+
+// Read-only validation of every draw, in slice order, before any pass is touched.
+// Returns how many draws are visible. With `strict_target` non-nil (the fused composite)
+// each sprite is additionally checked to be internally consistent and a texture that
+// can be sampled while `strict_target` is rendered to. The standalone `encode` passes
+// nil and keeps its original, narrower checks.
+@(private)
+preflight_draws :: proc(
+	device: ^MTL.Device,
+	strict_target: ^MTL.Texture,
+	lw, lh: f64,
+	w, h: int,
+	scale: [2]f64,
+	draws: []Draw,
+) -> (
+	visible_count: int,
+	err: Error,
+) {
+	for d in draws {
+		sp := d.sprite
+		if sp == nil || !sp.ready {
+			return 0, .Not_Ready
+		}
+		if sp.device != device {
+			return 0, .Metal
+		}
+		if !scale_matches(sp.scale, scale) {
+			return 0, .Stale_Scale
+		}
+		if sp.texture != nil && sp.texture->device() != device {
+			return 0, .Metal
+		}
+		if strict_target != nil {
+			// Bounds first so placement arithmetic cannot overflow.
+			if sp.left < -MAX_BITMAP_OFFSET || sp.left > MAX_BITMAP_OFFSET ||
+			   sp.top < -MAX_BITMAP_OFFSET || sp.top > MAX_BITMAP_OFFSET ||
+			   sp.width < 0 || sp.height < 0 || sp.width > MAX_BITMAP_DIM || sp.height > MAX_BITMAP_DIM {
+				return 0, .Bad_Input
+			}
+			if sp.texture == nil {
+				// Only the empty form produced by upload has no texture.
+				if sp.width != 0 || sp.height != 0 {
+					return 0, .Bad_Input
+				}
+			} else {
+				tex := sp.texture
+				if tex == strict_target {
+					return 0, .Bad_Input
+				}
+				if sp.width == 0 || sp.height == 0 ||
+				   int(tex->width()) != sp.width || int(tex->height()) != sp.height {
+					return 0, .Bad_Input
+				}
+				if tex->pixelFormat() != metal.PIXEL_FORMAT || tex->sampleCount() != 1 ||
+				   tex->textureType() != ._2D || .ShaderRead not_in tex->usage() {
+					return 0, .Metal
+				}
+			}
+		}
+		_, visible, perr := plan_draw(d, lw, lh, w, h, scale)
+		if perr != .None {
+			return 0, perr
+		}
+		if visible {
+			visible_count += 1
+		}
+	}
+	return visible_count, .None
+}
+
+// Borrowed-encoder loop shared by `encode` and `encode_composite`. `enc` is a fresh,
+// active encoder over a `pixels`-sized target with the full-target viewport set. It
+// binds the sprite pipeline, then for each visible draw (recomputed from the same
+// immutable snapshot that `preflight_draws` validated) sets that draw's own scissor,
+// replaces vertex and fragment slot zero and texture zero, and draws. Never opens,
+// ends or releases `enc`; cannot fail. Makes no heap allocation.
+@(private)
+emit_sprites :: proc(
+	p: ^Painter,
+	enc: ^MTL.RenderCommandEncoder,
+	logical_size: [2]f64,
+	pixels: [2]int,
+	scale: [2]f64,
+	draws: []Draw,
+) {
+	lw, lh := logical_size.x, logical_size.y
+	w, h := pixels.x, pixels.y
+	enc->setRenderPipelineState(p.pipeline)
 	for d in draws {
 		pl, visible, _ := plan_draw(d, lw, lh, w, h, scale)
 		if !visible {
@@ -511,8 +583,6 @@ encode :: proc(
 		enc->setFragmentTexture(sp.texture, 0)
 		enc->drawPrimitives(.TriangleStrip, 0, 4)
 	}
-	enc->endEncoding()
-	return .None
 }
 
 @(private)

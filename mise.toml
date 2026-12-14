@@ -81,8 +81,18 @@ depends = ["build:raven"]
 run = [
   "odin test text -out:.raven/text-test",
   ".raven/raven lean prove text/Index.lean",
+  ".raven/raven lean prove text/Composite.lean",
 ]
 
 [tasks."bench:quads"]
 description = "Compare two Metal pipelines on the same device and check every output byte"
 run = "sh bench/quads/compare.sh"
+
+[tasks."bench:composite"]
+description = "Time separate and fused background and text encoders on Metal"
+run = [
+  "mkdir -p .raven",
+  "odin build text/bench -vet -o:speed -out:.raven/composite-bench",
+  ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 8 --draws 60",
+  ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 255 --draws 60",
+]

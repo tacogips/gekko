@@ -12,20 +12,20 @@ import metal "../metal"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 
-@(private = "file")
+@(private)
 Image :: struct {
 	pixels: []byte, // tightly packed BGRA rows
 	w, h:   int,
 }
 
-@(private = "file")
+@(private)
 image_destroy :: proc(img: ^Image) {
 	delete(img.pixels)
 	img^ = {}
 }
 
 // RGBA at (x, y); the texture stores BGRA.
-@(private = "file")
+@(private)
 px :: proc(img: Image, x, y: int) -> [4]int {
 	o := (y * img.w + x) * 4
 	return {int(img.pixels[o + 2]), int(img.pixels[o + 1]), int(img.pixels[o + 0]), int(img.pixels[o + 3])}
@@ -56,7 +56,7 @@ gpu_destroy :: proc(g: ^Gpu) {
 	metal.renderer_destroy(&g.renderer)
 }
 
-@(private = "file")
+@(private)
 align_up_test :: proc(v, a: int) -> int {
 	return (v + a - 1) / a * a
 }
@@ -107,6 +107,22 @@ render :: proc(
 	if err := encode(&g.painter, cmd, tex, {lw, lh}, draws); !testing.expectf(t, err == .None, "encode: %v", err) {
 		return
 	}
+	return blit_and_read(t, cmd, tex, buffer, w, h, stride)
+}
+
+// Appends a blit of `tex` into the shared `buffer`, commits, waits and copies the rows
+// into a tightly packed image. Shared by the two-pass reference and the composite tests.
+@(private)
+blit_and_read :: proc(
+	t: ^testing.T,
+	cmd: ^MTL.CommandBuffer,
+	tex: ^MTL.Texture,
+	buffer: ^MTL.Buffer,
+	w, h, stride: int,
+) -> (
+	img: Image,
+	ok: bool,
+) {
 	blit := cmd->blitCommandEncoder()
 	if !testing.expect(t, blit != nil, "blit encoder") {
 		return
@@ -140,7 +156,7 @@ render :: proc(
 // CPU model in B, G, R, A byte scale: background, then each draw in order with
 // source-over of the premultiplied bitmap bytes. Placement and the pixel clip are
 // derived here, independently of encode().
-@(private = "file")
+@(private)
 cpu_model :: proc(
 	clear: MTL.ClearColor,
 	lw, lh: f64,
@@ -186,7 +202,7 @@ cpu_model :: proc(
 }
 
 // Compares the whole image with the model within `tol` channel values.
-@(private = "file")
+@(private)
 expect_matches_model :: proc(t: ^testing.T, name: string, img: Image, model: [][4]f64, tol: f64) {
 	reported := 0
 	for y in 0 ..< img.h {
@@ -232,14 +248,14 @@ render_and_check :: proc(
 	return
 }
 
-@(private = "file")
+@(private)
 Fixture :: struct {
 	line:   Line,
 	bitmap: Bitmap,
 	sprite: Sprite,
 }
 
-@(private = "file")
+@(private)
 fixture_init :: proc(
 	t: ^testing.T,
 	g: ^Gpu,
@@ -264,7 +280,7 @@ fixture_init :: proc(
 	return true
 }
 
-@(private = "file")
+@(private)
 fixture_destroy :: proc(f: ^Fixture) {
 	sprite_destroy(&f.sprite)
 	bitmap_destroy(&f.bitmap)
@@ -290,14 +306,14 @@ ink_box :: proc(bm: ^Bitmap) -> (x0, y0, x1, y1: int, has_ink: bool) {
 	return
 }
 
-@(private = "file")
+@(private)
 FULL_CLIP :: metal.Rect{-1000, -1000, 4000, 4000}
 
-@(private = "file")
+@(private)
 LW :: 160.0
-@(private = "file")
+@(private)
 LH :: 64.0
-@(private = "file")
+@(private)
 FG :: [4]f32{0.9, 0.3, 0.1, 0.5}
 
 @(test)

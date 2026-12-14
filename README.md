@@ -52,3 +52,7 @@ Its Odin API and data layout can evolve independently of GPUI. The
 [instanced Metal pass](metal/batching.md) streams visible quads in paint
 order from a bounded array. [Run the paired benchmark](metal/batch-tests.md)
 with `mise run bench:quads`.
+
+Use [text.encode_composite](text/composite-design.md) for background quads
+followed by text in one render pass. Run `mise run bench:composite` for the
+paired workloads and see the [device checks](text/composite-tests.md).
