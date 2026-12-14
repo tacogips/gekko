@@ -37,7 +37,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:ui", "test:bridge", "test:text", "test:ime"]
+depends = ["test:metal", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -98,6 +98,20 @@ run = [
   ".raven/ime-replay tests/ime-mark-four.itf.json",
   "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
 ]
+
+[tasks."test:window"]
+depends = ["build:raven"]
+run = [
+  "odin test window -vet -out:.raven/window-test",
+  "odin build window/demo -vet -out:.raven/window-demo",
+  ".raven/raven lean prove window/Coordinates.lean",
+  ".raven/raven quint check window/lifecycle.qnt",
+  "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",
+]
+
+[tasks."smoke:window"]
+depends = ["test:window"]
+run = ".raven/window-demo --smoke"
 
 [tasks."bench:composite"]
 description = "Time separate and fused background and text encoders on Metal"

@@ -1,0 +1,127 @@
+package window
+
+// AppKit + MetalKit backend: the registered view and delegate classes, the native
+// resource slots, the application loop and the public `run` entry. Main thread only.
+// Typed C entry points restore an Odin context before touching runtime services.
+
+import "core:sync"
+import gm "../metal"
+import AK "vendor:darwin/AppKit"
+import CA "vendor:darwin/QuartzCore"
+import MTK "vendor:darwin/MetalKit"
+import MTL "vendor:darwin/Metal"
+import NS "core:sys/darwin/Foundation"
+
+foreign import objc_lib "system:objc"
+
+@(private = "package", default_calling_convention = "c")
+foreign objc_lib {
+	class_addIvar :: proc(cls: NS.Class, name: cstring, size: uint, alignment: u8, types: cstring) -> bool ---
+	class_getInstanceVariable :: proc(cls: NS.Class, name: cstring) -> rawptr ---
+	class_getInstanceSize :: proc(cls: NS.Class) -> uint ---
+	class_getInstanceMethod :: proc(cls: NS.Class, sel: NS.SEL) -> rawptr ---
+	class_conformsToProtocol :: proc(cls: NS.Class, protocol: rawptr) -> bool ---
+	class_addProtocol :: proc(cls: NS.Class, protocol: rawptr) -> bool ---
+	method_getImplementation :: proc(m: rawptr) -> rawptr ---
+	ivar_getOffset :: proc(iv: rawptr) -> int ---
+	objc_getProtocol :: proc(name: cstring) -> rawptr ---
+	object_getClass :: proc(obj: rawptr) -> NS.Class ---
+}
+
+VIEW_IVAR: cstring : "gekko_window"
+DELEGATE_IVAR: cstring : "gekko_window"
+HEALTH_INTERVAL :: 0.1 // seconds
+RETRY_TICKS :: 3 // health ticks between bounded drawable-miss retries
+
+// Per-run native state, embedded in Window so its address is stable.
+Native_State :: struct {
+	renderer:        gm.Renderer,
+	window:          ^AK.Window,
+	view:            ^MTK.View,
+	cls:             NS.Class,
+	window_delegate: ^NS.Object,
+	tracking:        ^AK.TrackingArea,
+	view_delegate:   MTK.OdinViewDelegate, // stable until detached
+	view_delegate_set: bool,
+	gpu_block:       ^NS.Block,
+	timer:           ^NS.Timer,
+	timer_block:     ^NS.Block,
+	wake_event:      ^AK.Event,
+	bound:           bool, // view and delegate backlinks are live
+	focus:           Focus_State,
+	retry_ticks:     int,
+	// One frame cycle (main thread only).
+	cmd:             ^MTL.CommandBuffer,
+	drawable:        ^CA.MetalDrawable,
+	// Synthetic-event bookkeeping for the smoke demo.
+	synthetic:       rawptr, // the NSEvent being delivered by this library, nil otherwise
+	event_number:    int,
+}
+
+// ---- public controls ----------------------------------------------------------
+
+// Main-thread controls. Close only signals stop.
+request_display :: proc(w: ^Window) {
+	window_request_display(w)
+}
+
+request_close :: proc(w: ^Window) {
+	window_request_close(w)
+}
+
+native_view :: proc(w: ^Window) -> ^MTK.View {
+	return w.native_state.view
+}
+
+native_window :: proc(w: ^Window) -> ^AK.Window {
+	return w.native_state.window
+}
+
+gpu_snapshot :: proc(w: ^Window) -> Gpu_Snapshot {
+	return gpu_stats_snapshot(&w.gpu)
+}
+
+current_metrics :: proc(w: ^Window) -> (Metrics, bool) {
+	return w.metrics, w.metrics_valid
+}
+
+// ---- run ----------------------------------------------------------------------
+
+@(private = "file")
+g_run_active: u32
+
+// Blocking session: one window, one application loop. Rejects nested runs, a running
+// external loop and off-main calls before acquisition. Sequential runs are supported.
+run :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
+	if _, ok := sync.atomic_compare_exchange_strong(&g_run_active, 0, 1); !ok {
+		return Result{failure = .Nested_Run}
+	}
+	defer sync.atomic_store(&g_run_active, 0)
+
+	cfg := config
+	if cfg.backend == nil {
+		cfg.backend = &appkit_backend
+	}
+	if cfg.backend == &appkit_backend {
+		return run_appkit(cfg, hooks, user)
+	}
+	return run_session(cfg, hooks, user)
+}
+
+// Shared by `run` and windowless tests (which pass a fake backend).
+run_session :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
+	w := new(Window)
+	defer free(w)
+	if !window_begin(w, config, hooks, user, config.backend) {
+		return window_result(w)
+	}
+	window_run_session(w)
+	return window_result(w)
+}
+
+// Production wrapper: outer autorelease pool drained last.
+run_appkit :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	return run_session(config, hooks, user)
+}

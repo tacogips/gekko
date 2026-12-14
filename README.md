@@ -62,3 +62,10 @@ paired workloads and see the [device checks](text/composite-tests.md).
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
 view subclass. Run `mise run test:ime` to exercise composition, native
 selectors, UTF-16 conversion and model replay.
+
+## Native window
+
+The [window package](window/design.md) hosts a MetalKit view with
+on-demand drawing and GPU completion tracking. Run `mise run test:window`
+for windowless checks and `mise run smoke:window` to open, exercise and
+close the demo in an interactive macOS session.

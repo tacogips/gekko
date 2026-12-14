@@ -1,0 +1,291 @@
+package window
+
+// Reusable AppKit + MetalKit window session for Gekko hosts (macOS only).
+// See window/design.md. This package owns the native shell: the window, the MTKView,
+// the Metal renderer, GPU completion accounting, display on demand and input
+// conversion. It never owns documents, selection, composition or layout.
+//
+// Dependencies: ../metal and toolchain bindings only.
+
+import "base:runtime"
+import gm "../metal"
+import AK "vendor:darwin/AppKit"
+import MTK "vendor:darwin/MetalKit"
+import MTL "vendor:darwin/Metal"
+import NS "core:sys/darwin/Foundation"
+
+DRAIN_DEADLINE_NS :: i64(5_000_000_000)
+DIAG_CAPACITY :: 256
+MAX_RESAMPLES :: 3
+
+// ---- configuration ---------------------------------------------------------
+
+Key_Mode :: enum u8 {
+	// The library adds acceptsFirstResponder and keyDown: to the view class.
+	Normal,
+	// The installer owns both selectors (ime.install). The library omits them.
+	Text_Client,
+}
+
+// Optional process-lifetime installer called on a fresh, unregistered subclass before
+// registration. It must not touch instance state. False rejects the pair.
+Class_Installer :: proc(cls: NS.Class) -> bool
+
+Config :: struct {
+	title:     string, // borrowed through run
+	width:     f64, // initial content size in logical points; finite and positive
+	height:    f64,
+	activate:  bool, // bring the application forward
+	key_mode:  Key_Mode,
+	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
+	backend:   ^Backend, // nil selects AppKit. Tests inject a fake.
+}
+
+Native :: struct {
+	window: ^AK.Window, // borrowed, valid from init through close
+	view:   ^MTK.View,
+}
+
+// ---- events ----------------------------------------------------------------
+
+Modifier :: enum u8 {
+	Caps_Lock,
+	Shift,
+	Control,
+	Option,
+	Command,
+	Numeric_Pad,
+	Help,
+	Function,
+}
+Modifiers :: bit_set[Modifier; u8]
+
+Pointer_Kind :: enum u8 {
+	Enter,
+	Leave,
+	Move, // hover, no button
+	Down, // primary button
+	Drag, // primary button held
+	Up,
+}
+
+// Logical points, top-left origin, y down. Never scaled by the backing factor.
+Pointer :: struct {
+	kind:        Pointer_Kind,
+	x, y:        f64,
+	click_count: int, // Down and Up only
+	modifiers:   Modifiers,
+	flags:       u64, // native modifier flags
+}
+
+Scroll :: struct {
+	x, y:           f64,
+	dx, dy:         f64, // scrollingDeltaX/Y, unchanged (not flipped)
+	precise:        bool, // pixels; otherwise lines
+	phase:          u64, // native NSEventPhase bits
+	momentum_phase: u64,
+	modifiers:      Modifiers,
+	flags:          u64,
+}
+
+Key_Kind :: enum u8 {
+	Down,
+	Up,
+	Flags_Changed,
+}
+
+Key :: struct {
+	kind:      Key_Kind,
+	key_code:  u16, // hardware key code
+	flags:     u64,
+	modifiers: Modifiers,
+	is_repeat: bool, // Down only
+	event:     ^AK.Event, // call scoped; nil in windowless tests
+}
+
+// Published together. Backing scale is independent of logical size.
+Metrics :: struct {
+	width, height:   f64, // logical points
+	scale:           f64,
+	pixel_w:         int, // actual drawable pixels
+	pixel_h:         int,
+	revision:        u64,
+}
+
+Frame :: struct {
+	renderer:       ^gm.Renderer, // borrowed
+	command_buffer: ^MTL.CommandBuffer, // borrowed; never enqueue, present, commit or release
+	pass:           ^MTL.RenderPassDescriptor,
+	metrics:        Metrics,
+	sequence:       u32, // the submission number this frame will have if committed
+}
+
+Reason :: enum u8 {
+	None,
+	Requested, // request_close
+	Native_Closed, // the user or code closed the window
+	Failure,
+}
+
+Hooks :: struct {
+	init:   proc(w: ^Window, user: rawptr, native: Native, renderer: ^gm.Renderer) -> bool,
+	resize: proc(w: ^Window, user: rawptr, metrics: Metrics),
+	pointer: proc(w: ^Window, user: rawptr, event: Pointer),
+	scroll: proc(w: ^Window, user: rawptr, event: Scroll),
+	key:    proc(w: ^Window, user: rawptr, event: Key) -> bool,
+	focus:  proc(w: ^Window, user: rawptr, active: bool),
+	draw:   proc(w: ^Window, user: rawptr, frame: Frame) -> bool,
+	close:  proc(w: ^Window, user: rawptr, native: Native, reason: Reason),
+}
+
+// ---- failure and result ----------------------------------------------------
+
+Failure :: enum u8 {
+	None,
+	Bad_Config,
+	Not_Main_Thread,
+	Nested_Run,
+	Renderer,
+	Block,
+	Class,
+	Window,
+	View,
+	Delegate,
+	Tracking,
+	Timer,
+	Wake,
+	Init_Rejected,
+	Front,
+	Metrics,
+	Draw_Rejected,
+	Frame_Contract,
+	Command_Buffer,
+	Submission,
+	Gpu,
+	Drain_Timeout,
+	Loop_Exited,
+}
+
+Gpu_Snapshot :: struct {
+	submitted: u32,
+	finished:  u32,
+	completed: u32,
+	failed:    u32,
+	settled:   bool, // finished = submitted = completed, failed = 0, no submission during the sample
+}
+
+Result :: struct {
+	failure:  Failure, // first failure
+	reason:   Reason,
+	gpu:      Gpu_Snapshot,
+	diag:     [DIAG_CAPACITY]u8, // owned bounded bytes
+	diag_len: int,
+}
+
+result_ok :: proc(r: Result) -> bool {
+	return r.failure == .None && r.gpu.finished == r.gpu.submitted && r.gpu.failed == 0
+}
+
+result_diag :: proc(r: ^Result) -> string {
+	return string(r.diag[:r.diag_len])
+}
+
+// ---- lifecycle vocabulary --------------------------------------------------
+
+Phase :: enum u8 {
+	New,
+	Starting,
+	Live,
+	Stopping,
+	Draining,
+	Closed,
+}
+
+// Resource slots in acquisition order. Released in reverse order.
+Slot :: enum u8 {
+	Renderer, // gm.Renderer
+	Block, // GPU completion block
+	View, // window and MTKView
+	Delegates, // window delegate, view delegate and tracking area
+	Timer, // health timer and its block
+}
+Slots :: bit_set[Slot; u8]
+SLOTS_ALL :: Slots{.Renderer, .Block, .View, .Delegates, .Timer}
+
+Frame_Decision :: enum u8 {
+	Draw,
+	Skip, // transient: dirty retained, retried later
+	Fail, // contract violation
+}
+
+// Native operations. The AppKit backend is production; the fake used by tests and
+// replay implements the same procedures and records an ordered ledger.
+Backend :: struct {
+	data:         rawptr,
+	preflight:    proc(b: ^Backend) -> Failure, // main thread, no running loop; before acquisition
+	acquire:      proc(b: ^Backend, w: ^Window, slot: Slot) -> bool,
+	release:      proc(b: ^Backend, w: ^Window, slot: Slot),
+	quiesce:      proc(b: ^Backend, w: ^Window), // pause and detach delivery, invalidate timers
+	detach:       proc(b: ^Backend, w: ^Window), // delegates off, tracking removed, backlinks cleared
+	close_native: proc(b: ^Backend, w: ^Window), // close a still open window with callbacks disabled
+	prepare_loop: proc(b: ^Backend, w: ^Window) -> bool, // builds the wake event
+	front:        proc(b: ^Backend, w: ^Window) -> bool,
+	sample:       proc(b: ^Backend, w: ^Window) -> (Metrics, bool),
+	display:      proc(b: ^Backend, w: ^Window), // setNeedsDisplay
+	run_loop:     proc(b: ^Backend, w: ^Window), // blocks until the loop returns
+	loop_stop:    proc(b: ^Backend, w: ^Window),
+	loop_wake:    proc(b: ^Backend, w: ^Window) -> bool,
+	native:       proc(b: ^Backend, w: ^Window) -> Native,
+	renderer:     proc(b: ^Backend, w: ^Window) -> ^gm.Renderer,
+	frame_begin:  proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision,
+	frame_attach: proc(b: ^Backend, w: ^Window) -> bool, // recheck status, present, add completion block
+	frame_commit: proc(b: ^Backend, w: ^Window),
+	frame_abandon: proc(b: ^Backend, w: ^Window),
+}
+
+// Per-run state. Must stay at a stable address from the first acquisition through
+// cleanup. Only `run` (or a test) creates it; hosts see it as an opaque handle.
+Window :: struct {
+	config:        Config,
+	hooks:         Hooks,
+	user:          rawptr,
+	b:             ^Backend,
+	ctx:           runtime.Context, // saved main-thread context used for host calls
+	phase:         Phase,
+	failure:       Failure,
+	reason:        Reason,
+	diag:          [DIAG_CAPACITY]u8,
+	diag_len:      int,
+	// Ledger.
+	acquired:      Slots,
+	released:      Slots,
+	double_release: int,
+	init_entered:  bool,
+	init_ok:       bool,
+	close_calls:   int,
+	// Loop.
+	loop_active:   bool,
+	loop_ever:     bool,
+	wake_ready:    bool,
+	wake_count:    int,
+	stop_count:    int,
+	native_closed: bool,
+	stopped:       bool,
+	// Dispatch.
+	callbacks:     bool,
+	depth:         int,
+	in_draw:       bool,
+	dirty:         bool,
+	deferred_display: bool,
+	// Metrics.
+	metrics:       Metrics,
+	metrics_valid: bool,
+	metrics_stale: bool,
+	resample:      bool,
+	revision:      u64,
+	// GPU accounting: written by Metal completion threads. Address must stay stable.
+	gpu:           Gpu_Stats,
+	drain_timed_out: bool,
+	next_seq:      u32,
+	native_state:  Native_State,
+}

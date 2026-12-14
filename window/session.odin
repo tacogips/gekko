@@ -1,0 +1,610 @@
+package window
+
+// Lifecycle decisions and resource bookkeeping. Every procedure here is platform
+// independent: native effects go through `Backend`, so windowless tests and the Quint
+// replay drive exactly the code the AppKit path runs.
+
+import "base:runtime"
+import "core:sync"
+import "core:time"
+import gm "../metal"
+
+MAX_TITLE_BYTES :: 4096
+
+// ---- start ------------------------------------------------------------------
+
+config_valid :: proc(c: Config, h: Hooks) -> bool {
+	if !finite(c.width) || !finite(c.height) || !(c.width > 0) || !(c.height > 0) {
+		return false
+	}
+	if c.width > 1.0e6 || c.height > 1.0e6 || len(c.title) > MAX_TITLE_BYTES {
+		return false
+	}
+	if c.key_mode == .Text_Client && c.installer == nil {
+		return false
+	}
+	if h.draw == nil {
+		return false
+	}
+	// init and close are a pair.
+	if (h.init == nil) != (h.close == nil) {
+		return false
+	}
+	return true
+}
+
+// Validates and moves New to Starting. On failure nothing was acquired and the window
+// is Closed with its first failure recorded.
+window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: ^Backend) -> bool {
+	w^ = {}
+	w.config = config
+	w.hooks = hooks
+	w.user = user
+	w.b = b
+	w.ctx = context
+	w.phase = .New
+	if b == nil || !config_valid(config, hooks) {
+		w.failure = .Bad_Config
+		w.phase = .Closed
+		return false
+	}
+	if pf := b.preflight(b); pf != .None {
+		w.failure = pf
+		w.phase = .Closed
+		return false
+	}
+	w.phase = .Starting
+	return true
+}
+
+// Acquires the next slot in order. A failure latches the stop gate; the acquired
+// prefix is unwound later by `window_cleanup`.
+window_acquire_next :: proc(w: ^Window) -> bool {
+	if w.phase != .Starting || w.stopped {
+		return false
+	}
+	slot: Slot
+	switch {
+	case .Renderer not_in w.acquired:
+		slot = .Renderer
+	case .Block not_in w.acquired:
+		slot = .Block
+	case .View not_in w.acquired:
+		slot = .View
+	case .Delegates not_in w.acquired:
+		slot = .Delegates
+	case .Timer not_in w.acquired:
+		slot = .Timer
+	case:
+		return false
+	}
+	if !w.b.acquire(w.b, w, slot) {
+		failure := Failure.Renderer
+		switch slot {
+		case .Renderer:
+			failure = .Renderer
+		case .Block:
+			failure = .Block
+		case .View:
+			failure = .View
+		case .Delegates:
+			failure = .Delegate
+		case .Timer:
+			failure = .Timer
+		}
+		window_fail(w, failure, "resource acquisition failed")
+		return false
+	}
+	w.acquired += {slot}
+	return true
+}
+
+// Enters host init (after complete acquisition). Entry is recorded first so a close
+// or failure during init still pairs with the close hook. On success dispatch is
+// enabled and the window fronted.
+window_enter_init :: proc(w: ^Window) -> bool {
+	if w.phase != .Starting || w.stopped || w.acquired != SLOTS_ALL || w.init_entered {
+		return false
+	}
+	w.init_entered = true
+	if w.hooks.init != nil {
+		native := w.b.native(w.b, w)
+		renderer := w.b.renderer(w.b, w)
+		ctx := w.ctx
+		w.depth += 1
+		ok := call_init(w, ctx, native, renderer)
+		w.depth -= 1
+		if !ok {
+			window_fail(w, .Init_Rejected, "init hook rejected startup")
+			return false
+		}
+	}
+	if w.stopped {
+		return false // invalidated or closed during init
+	}
+	w.init_ok = true
+	return window_go_live(w)
+}
+
+call_init :: proc(w: ^Window, ctx: runtime.Context, native: Native, renderer: ^gm.Renderer) -> bool {
+	context = ctx
+	return w.hooks.init(w, w.user, native, renderer)
+}
+
+// Enables dispatch, fronts the window, publishes the first metrics and requests display.
+window_go_live :: proc(w: ^Window) -> bool {
+	w.callbacks = true
+	w.phase = .Live
+	if !w.b.front(w.b, w) && !w.stopped {
+		window_fail(w, .Front, "fronting the window failed")
+		return false
+	}
+	if w.stopped {
+		return false
+	}
+	m, ok := w.b.sample(w.b, w)
+	if !ok || !metrics_valid(m) {
+		window_fail(w, .Metrics, "initial metrics are invalid")
+		return false
+	}
+	window_publish_metrics(w, m)
+	if w.stopped {
+		return false
+	}
+	w.dirty = true
+	window_request_display(w)
+	return true
+}
+
+// ---- loop -------------------------------------------------------------------
+
+// Prepares the wake event and marks the loop active. False means do not run.
+window_loop_begin :: proc(w: ^Window) -> bool {
+	if w.phase != .Live || w.stopped || w.loop_active {
+		return false
+	}
+	if !w.b.prepare_loop(w.b, w) {
+		window_fail(w, .Wake, "wake event creation failed")
+		return false
+	}
+	w.wake_ready = true
+	w.loop_active = true
+	w.loop_ever = true
+	return true
+}
+
+// The loop returned. Without a recorded stop that is a failure.
+window_loop_end :: proc(w: ^Window) {
+	w.loop_active = false
+	if !w.stopped {
+		window_fail(w, .Loop_Exited, "application loop returned without a recorded stop")
+	}
+}
+
+// ---- stop gate --------------------------------------------------------------
+
+// Single irreversible stop gate shared by requested close, native close and failures.
+window_stop :: proc(w: ^Window, reason: Reason) {
+	if w.stopped || w.phase == .New || w.phase == .Closed {
+		return
+	}
+	w.stopped = true
+	w.reason = reason
+	if w.phase == .Starting || w.phase == .Live {
+		w.phase = .Stopping
+	}
+	w.callbacks = false
+	w.b.quiesce(w.b, w)
+	if w.loop_active {
+		w.stop_count += 1
+		w.b.loop_stop(w.b, w)
+		if w.wake_ready && w.wake_count == 0 {
+			if w.b.loop_wake(w.b, w) {
+				w.wake_count += 1
+			} else if w.failure == .None {
+				w.failure = .Wake
+			}
+		}
+	}
+}
+
+// Records the first failure (and bounded diagnostic) and latches the stop gate.
+window_fail :: proc(w: ^Window, f: Failure, msg: string) {
+	if w.failure == .None {
+		w.failure = f
+		if w.diag_len == 0 { // a backend may already have stored a native error text
+			n := min(len(msg), len(w.diag))
+			copy(w.diag[:n], msg[:n])
+			w.diag_len = n
+		}
+	}
+	window_stop(w, .Failure)
+}
+
+window_request_close :: proc(w: ^Window) {
+	window_stop(w, .Requested)
+}
+
+// windowWillClose: record native closure separately, then stop.
+window_native_closed :: proc(w: ^Window) {
+	w.native_closed = true
+	window_stop(w, .Native_Closed)
+}
+
+// Health tick: reports an asynchronous GPU failure once, even when nothing is drawing.
+window_poll :: proc(w: ^Window) {
+	if w.phase == .New || w.phase == .Closed {
+		return
+	}
+	if sync.atomic_load(&w.gpu.err_state) == 2 && w.failure == .None {
+		buf: [DIAG_CAPACITY]u8
+		n := gpu_error_text(&w.gpu, buf[:])
+		msg := string(buf[:n])
+		window_fail(w, .Gpu, msg if n > 0 else "GPU command buffer failed")
+	}
+}
+
+// ---- dispatch ---------------------------------------------------------------
+
+deliverable :: proc(w: ^Window) -> bool {
+	return w.callbacks && w.phase == .Live && !w.stopped
+}
+
+dispatch_begin :: proc(w: ^Window) -> bool {
+	if !deliverable(w) {
+		return false
+	}
+	w.depth += 1
+	return true
+}
+
+dispatch_end :: proc(w: ^Window) {
+	w.depth -= 1
+	if w.depth == 0 && w.deferred_display {
+		w.deferred_display = false
+		if deliverable(w) {
+			w.b.display(w.b, w)
+		}
+	}
+}
+
+// Coalesced display request. Nested requests are deferred until dispatch returns.
+window_request_display :: proc(w: ^Window) {
+	if !deliverable(w) {
+		return
+	}
+	w.dirty = true
+	if w.in_draw || w.depth > 0 {
+		w.deferred_display = true
+		return
+	}
+	w.b.display(w.b, w)
+}
+
+// Marks metrics stale (scale, screen or size notification) and invalidates.
+window_geometry_changed :: proc(w: ^Window) {
+	if !deliverable(w) {
+		return
+	}
+	w.metrics_stale = true
+	window_request_display(w)
+}
+
+window_publish_metrics :: proc(w: ^Window, m: Metrics) -> bool {
+	if w.metrics_valid && metrics_same(w.metrics, m) {
+		w.metrics_stale = false
+		return false
+	}
+	w.revision += 1
+	next := m
+	next.revision = w.revision
+	w.metrics = next
+	w.metrics_valid = true
+	w.metrics_stale = false
+	if w.hooks.resize != nil {
+		w.depth += 1
+		call_resize(w, w.ctx, next)
+		w.depth -= 1
+	}
+	return true
+}
+
+call_resize :: proc(w: ^Window, ctx: runtime.Context, m: Metrics) {
+	context = ctx
+	w.hooks.resize(w, w.user, m)
+}
+
+// ---- host event delivery ----------------------------------------------------
+
+window_deliver_pointer :: proc(w: ^Window, e: Pointer) -> bool {
+	if !dispatch_begin(w) {
+		return false
+	}
+	defer dispatch_end(w)
+	if w.hooks.pointer != nil {
+		context = w.ctx
+		w.hooks.pointer(w, w.user, e)
+	}
+	return true
+}
+
+window_deliver_scroll :: proc(w: ^Window, e: Scroll) -> bool {
+	if !dispatch_begin(w) {
+		return false
+	}
+	defer dispatch_end(w)
+	if w.hooks.scroll != nil {
+		context = w.ctx
+		w.hooks.scroll(w, w.user, e)
+	}
+	return true
+}
+
+// Returns whether the host consumed the key. Unhandled keys are forwarded by the caller.
+window_deliver_key :: proc(w: ^Window, e: Key) -> (consumed, delivered: bool) {
+	if !dispatch_begin(w) {
+		return false, false
+	}
+	defer dispatch_end(w)
+	if w.hooks.key != nil {
+		context = w.ctx
+		consumed = w.hooks.key(w, w.user, e)
+	}
+	return consumed, true
+}
+
+window_deliver_focus :: proc(w: ^Window, active: bool) -> bool {
+	if !dispatch_begin(w) {
+		return false
+	}
+	defer dispatch_end(w)
+	if w.hooks.focus != nil {
+		context = w.ctx
+		w.hooks.focus(w, w.user, active)
+	}
+	return true
+}
+
+// ---- frame cycle ------------------------------------------------------------
+
+Frame_Outcome :: enum u8 {
+	Idle, // nothing to do (stopped, clean, nested)
+	Skipped, // transient skip, dirty retained
+	Submitted,
+	Failed,
+	Abandoned, // host stopped the session during the cycle
+}
+
+// One draw cycle. The consumed request is cleared before calling out, so an
+// invalidation inside the draw survives. A stop inside draw or resize prevents the
+// commit. Nothing is submitted unless the host drew successfully.
+window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
+	if !deliverable(w) {
+		return .Idle
+	}
+	if w.in_draw {
+		w.deferred_display = true
+		return .Idle
+	}
+	if !w.dirty {
+		return .Idle // never redraw clean
+	}
+	w.in_draw = true
+	w.depth += 1
+	defer {
+		w.in_draw = false
+		dispatch_end(w)
+	}
+
+	f: Frame
+	f.renderer = w.b.renderer(w.b, w)
+	decision := Frame_Decision.Skip
+	settled := false
+	for _ in 0 ..< MAX_RESAMPLES {
+		f = {}
+		f.renderer = w.b.renderer(w.b, w)
+		decision = w.b.frame_begin(w.b, w, &f)
+		if decision != .Draw {
+			settled = true
+			break
+		}
+		if !metrics_valid(f.metrics) {
+			w.b.frame_abandon(w.b, w)
+			decision = .Skip
+			settled = true
+			break
+		}
+		if w.metrics_valid && metrics_same(w.metrics, f.metrics) {
+			settled = true
+			break
+		}
+		// Geometry changed since the last publication: publish, tell the host, resample
+		// because the callback may itself have changed geometry.
+		w.b.frame_abandon(w.b, w)
+		window_publish_metrics(w, f.metrics)
+		if w.stopped {
+			return .Abandoned
+		}
+	}
+	if !settled {
+		decision = .Skip // geometry still moving; retry on a later cycle
+	}
+	switch decision {
+	case .Skip:
+		return .Skipped
+	case .Fail:
+		w.b.frame_abandon(w.b, w)
+		window_fail(w, .Frame_Contract, "frame contract violated")
+		return .Failed
+	case .Draw:
+	}
+
+	if sync.atomic_load(&w.gpu.submitted) == max(u32) {
+		w.b.frame_abandon(w.b, w)
+		window_fail(w, .Submission, "submission counter saturated")
+		return .Failed
+	}
+	w.dirty = false // consumed before calling out
+	f.metrics = w.metrics
+	f.sequence = sync.atomic_load(&w.gpu.submitted) + 1
+	ok := call_draw(w, w.ctx, f)
+	if !ok {
+		w.b.frame_abandon(w.b, w)
+		window_fail(w, .Draw_Rejected, "draw hook rejected the frame")
+		return .Failed
+	}
+	if w.stopped {
+		w.b.frame_abandon(w.b, w)
+		return .Abandoned
+	}
+	if !w.b.frame_attach(w.b, w) {
+		w.b.frame_abandon(w.b, w)
+		window_fail(w, .Command_Buffer, "command buffer was not presentable")
+		return .Failed
+	}
+	if w.stopped {
+		w.b.frame_abandon(w.b, w)
+		return .Abandoned
+	}
+	if !counter_inc(&w.gpu.submitted) {
+		w.b.frame_abandon(w.b, w)
+		window_fail(w, .Submission, "submission counter saturated")
+		return .Failed
+	}
+	w.b.frame_commit(w.b, w)
+	return .Submitted
+}
+
+call_draw :: proc(w: ^Window, ctx: runtime.Context, f: Frame) -> bool {
+	context = ctx
+	return w.hooks.draw(w, w.user, f)
+}
+
+// ---- drain and cleanup ------------------------------------------------------
+
+// Stopping -> Draining: native input is disconnected and submission is frozen.
+window_unwind_begin :: proc(w: ^Window) -> bool {
+	if w.phase != .Stopping || w.loop_active || w.depth > 0 {
+		return false
+	}
+	w.b.detach(w.b, w)
+	w.phase = .Draining
+	return true
+}
+
+window_drain_done :: proc(w: ^Window) -> bool {
+	return !gpu_outstanding(&w.gpu)
+}
+
+// At the drain deadline: sticky failure; resources stay retained until completion.
+window_drain_timeout :: proc(w: ^Window) {
+	if w.phase != .Draining || !gpu_outstanding(&w.gpu) {
+		return
+	}
+	w.drain_timed_out = true
+	if w.failure == .None {
+		w.failure = .Drain_Timeout
+		msg := "timed out waiting for in-flight GPU work"
+		copy(w.diag[:], msg)
+		w.diag_len = len(msg)
+	}
+}
+
+// Draining -> Closed after every committed handler finished. Refused while work is
+// outstanding or a callback is active. Idempotent after Closed.
+window_cleanup :: proc(w: ^Window) -> bool {
+	if w.phase == .Closed {
+		return true
+	}
+	if w.phase != .Draining || w.depth > 0 || gpu_outstanding(&w.gpu) {
+		return false
+	}
+	window_poll(w) // errors are checked again after the barrier
+	// Host close with renderer and view still valid.
+	if w.init_entered && w.close_calls == 0 {
+		w.close_calls = 1
+		if w.hooks.close != nil {
+			native := w.b.native(w.b, w)
+			w.depth += 1
+			call_close(w, w.ctx, native, w.reason)
+			w.depth -= 1
+		}
+	}
+	if .View in w.acquired && !w.native_closed {
+		w.native_closed = true
+		w.b.close_native(w.b, w)
+	}
+	for slot in ([?]Slot{.Timer, .Delegates, .View, .Block, .Renderer}) {
+		release_slot(w, slot)
+	}
+	w.dirty = false
+	w.deferred_display = false
+	w.callbacks = false
+	w.phase = .Closed
+	return true
+}
+
+call_close :: proc(w: ^Window, ctx: runtime.Context, native: Native, reason: Reason) {
+	context = ctx
+	w.hooks.close(w, w.user, native, reason)
+}
+
+release_slot :: proc(w: ^Window, slot: Slot) {
+	if slot not_in w.acquired {
+		return
+	}
+	if slot in w.released {
+		w.double_release += 1
+		return
+	}
+	w.released += {slot}
+	w.b.release(w.b, w, slot)
+}
+
+window_result :: proc(w: ^Window) -> Result {
+	r: Result
+	r.failure = w.failure
+	r.reason = w.reason
+	r.gpu = gpu_stats_snapshot(&w.gpu)
+	r.diag_len = w.diag_len
+	copy(r.diag[:], w.diag[:w.diag_len])
+	if r.failure == .None && r.gpu.failed > 0 {
+		r.failure = .Gpu
+	}
+	return r
+}
+
+// Runs the whole startup sequence with the loop supplied by the backend. `run_loop`
+// blocks until the loop returns. Used by `run` and by windowless tests.
+window_run_session :: proc(w: ^Window) {
+	for w.acquired != SLOTS_ALL && window_acquire_next(w) {}
+	if w.phase == .Starting && !w.stopped && w.acquired == SLOTS_ALL {
+		window_enter_init(w)
+	}
+	if w.phase == .Live && !w.stopped {
+		if window_loop_begin(w) {
+			w.b.run_loop(w.b, w)
+			window_loop_end(w)
+		}
+	}
+	if w.phase == .Starting || w.phase == .Live {
+		window_stop(w, .Failure) // defensive: never leave a live phase behind
+	}
+	window_unwind_begin(w)
+	if w.phase == .Draining {
+		window_drain_blocking(w)
+		window_cleanup(w)
+	}
+}
+
+// Waits for finished = submitted. At the deadline the failure is recorded and draining
+// continues (the library never destroys GPU-dependent state with work outstanding).
+window_drain_blocking :: proc(w: ^Window) {
+	start := time.now()
+	for !window_drain_done(w) {
+		if !w.drain_timed_out && i64(time.since(start)) > DRAIN_DEADLINE_NS {
+			window_drain_timeout(w)
+		}
+		time.sleep(time.Millisecond)
+	}
+}
