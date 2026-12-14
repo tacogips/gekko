@@ -35,8 +35,12 @@ checks use `mise run test:ui` or `mise run verify:scene`. The optional
 `mise run smoke:metal` opens a window and tests presentation, resizing
 and shutdown on the local GPU.
 
-## AppKit interaction
+## AppKit interaction and text
 
 The [bridge](bridge/design.md) projects the committed scene into Metal
 quads. Run `mise run smoke:bridge` for a native focus and drag check.
 The demo sends events only to its own view and closes after GPU completion.
+
+The [text package](text/design.md) shapes single lines with CoreText and
+composites premultiplied glyph textures through Metal. Run `mise run test:text`
+for layout, Unicode indexing and GPU readback checks.

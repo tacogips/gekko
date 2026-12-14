@@ -1,0 +1,191 @@
+#+build darwin
+package gekko_text
+
+// Rasterizes a shaped CTLine into a top-down, premultiplied BGRA8 bitmap.
+
+import "base:runtime"
+import "core:math"
+import CG "core:sys/darwin/CoreGraphics"
+import CT "core:sys/darwin/CoreText"
+
+// Pixel dimensions, stride and bytes belong to the bitmap; it is independent of the
+// Line it came from. `left` and `top` are signed pixel offsets from the snapped
+// baseline pen position to the bitmap's top-left corner (top is usually negative).
+// Pixel (x, y) is at pixels[y*stride + 4*x] as B, G, R, A with R,G,B <= A.
+Bitmap :: struct {
+	allocator: runtime.Allocator,
+	pixels:    []byte,
+	stride:    int,
+	width:     int,
+	height:    int,
+	scale:     [2]f64, // device pixels per logical point (x, y) used for rasterizing
+	left:      int,
+	top:       int,
+}
+
+// Bits for CGBitmapInfo: premultiplied first alpha, 32-bit little endian = BGRA bytes.
+@(private)
+bitmap_info :: proc() -> CG.BitmapInfo {
+	return CG.BitmapInfo(u32(CG.ImageAlphaInfo.PremultipliedFirst) | u32(CG.BitmapInfo.ByteOrder32Little))
+}
+
+bitmap_destroy :: proc(bm: ^Bitmap) {
+	if bm == nil {
+		return
+	}
+	if bm.pixels != nil {
+		delete(bm.pixels, bm.allocator)
+	}
+	bm^ = {}
+}
+
+// True when there are no pixels (empty text or zero opacity).
+bitmap_empty :: proc(bm: ^Bitmap) -> bool {
+	return bm == nil || bm.width <= 0 || bm.height <= 0
+}
+
+// Rasterizes `line` with straight normalized `rgba` (alpha is applied once to all four
+// premultiplied channels, including color glyphs). `scale` is device pixels per logical
+// point and must be finite and positive. `bm` must be a zero record.
+rasterize :: proc(
+	bm: ^Bitmap,
+	line: ^Line,
+	rgba: [4]f32,
+	scale: [2]f64,
+	allocator := context.allocator,
+) -> (
+	err: Error,
+) {
+	if bm == nil {
+		return .Bad_Input
+	}
+	bm^ = {}
+	if line == nil {
+		return .Bad_Input
+	}
+	if !line.ready {
+		return .Not_Ready
+	}
+	for c in rgba {
+		if !(c >= 0 && c <= 1) {
+			return .Bad_Input
+		}
+	}
+	if !finite(scale.x) || !finite(scale.y) || !(scale.x > 0) || !(scale.y > 0) || scale.x > 64 || scale.y > 64 {
+		return .Bad_Input
+	}
+	bm.allocator = allocator
+	bm.scale = scale
+	if line.ct_line == nil || rgba[3] == 0 {
+		return .None
+	}
+	defer if err != .None {
+		bitmap_destroy(bm)
+	}
+
+	space := CG.ColorSpaceCreateDeviceRGB()
+	if space == nil {
+		return .Native
+	}
+	defer CG.ColorSpaceRelease(space)
+
+	// Measure ink in a scratch context with identity text matrix and pen at zero.
+	scratch := CG.BitmapContextCreate(nil, 1, 1, 8, 4, space, bitmap_info())
+	if scratch == nil {
+		return .Native
+	}
+	CG.ContextSetAllowsFontSmoothing(scratch, false)
+	CG.ContextSetShouldSmoothFonts(scratch, false)
+	CG.ContextSetTextMatrix(scratch, CG.AffineTransform{1, 0, 0, 1, 0, 0})
+	CG.ContextSetTextPosition(scratch, 0, 0)
+	ink := CT.LineGetImageBounds(line.ct_line, scratch)
+	CG.ContextRelease(scratch)
+
+	m := line.metrics
+	min_x, max_x := 0.0, m.advance
+	min_y, max_y := -m.descent, m.ascent // baseline-relative, y up
+	if !CG.RectIsNull(ink) {
+		ix, iy := f64(ink.origin.x), f64(ink.origin.y)
+		iw, ih := f64(ink.size.width), f64(ink.size.height)
+		if !finite(ix) || !finite(iy) || !finite(iw) || !finite(ih) || iw < 0 || ih < 0 {
+			return .Native
+		}
+		if iw > 0 || ih > 0 {
+			min_x = min(min_x, ix)
+			max_x = max(max_x, ix + iw)
+			min_y = min(min_y, iy)
+			max_y = max(max_y, iy + ih)
+		}
+	}
+	if !finite(min_x) || !finite(max_x) || !finite(min_y) || !finite(max_y) {
+		return .Native
+	}
+
+	// Device pixel box, padded by one pixel on every side.
+	fx0 := math.floor(min_x * scale.x) - 1
+	fx1 := math.ceil(max_x * scale.x) + 1
+	fy0 := math.floor(-max_y * scale.y) - 1
+	fy1 := math.ceil(-min_y * scale.y) + 1
+	LIMIT :: 1.0e7
+	if !(abs(fx0) < LIMIT) || !(abs(fx1) < LIMIT) || !(abs(fy0) < LIMIT) || !(abs(fy1) < LIMIT) {
+		return .Too_Large
+	}
+	x0, x1, y0, y1 := int(fx0), int(fx1), int(fy0), int(fy1)
+	width := x1 - x0
+	height := y1 - y0
+	if width <= 0 || height <= 0 || width > MAX_BITMAP_DIM || height > MAX_BITMAP_DIM {
+		return .Too_Large
+	}
+	stride := width * 4
+	if height > MAX_BITMAP_BYTES / stride {
+		return .Too_Large
+	}
+
+	pixels, perr := make([]byte, stride * height, allocator)
+	if perr != nil {
+		return .Allocation
+	}
+	bm.pixels = pixels
+	bm.stride = stride
+	bm.width = width
+	bm.height = height
+	bm.left = x0
+	bm.top = y0
+
+	ctx := CG.BitmapContextCreate(
+		raw_data(pixels),
+		uint(width),
+		uint(height),
+		8,
+		uint(stride),
+		space,
+		bitmap_info(),
+	)
+	if ctx == nil {
+		return .Native
+	}
+	CG.ContextSetAllowsAntialiasing(ctx, true)
+	CG.ContextSetShouldAntialias(ctx, true)
+	// Grayscale antialiasing: no LCD smoothing.
+	CG.ContextSetAllowsFontSmoothing(ctx, false)
+	CG.ContextSetShouldSmoothFonts(ctx, false)
+	CG.ContextSetRGBFillColor(ctx, CG.Float(rgba[0]), CG.Float(rgba[1]), CG.Float(rgba[2]), 1)
+	// Default context is y up with the origin at the bottom left. The baseline pen must
+	// land at row -top from the top, i.e. y = height + top from the bottom.
+	CG.ContextTranslateCTM(ctx, CG.Float(-x0), CG.Float(height + y0))
+	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
+	CG.ContextSetTextMatrix(ctx, CG.AffineTransform{1, 0, 0, 1, 0, 0})
+	CG.ContextSetTextPosition(ctx, 0, 0)
+	CT.LineDraw(line.ct_line, ctx)
+	CG.ContextFlush(ctx)
+	CG.ContextRelease(ctx)
+
+	// Apply the requested opacity once to all four premultiplied channels.
+	alpha := rgba[3]
+	if alpha < 1 {
+		for i in 0 ..< len(pixels) {
+			pixels[i] = u8(f32(pixels[i]) * alpha + 0.5)
+		}
+	}
+	return .None
+}

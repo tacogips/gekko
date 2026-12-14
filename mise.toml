@@ -36,7 +36,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:ui", "test:bridge"]
+depends = ["test:metal", "test:ui", "test:bridge", "test:text"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -74,3 +74,10 @@ run = ".raven/metal-demo --smoke"
 description = "Exercise native pointer events and Metal presentation"
 depends = ["test:bridge"]
 run = ".raven/bridge-demo --smoke"
+
+[tasks."test:text"]
+depends = ["build:raven"]
+run = [
+  "odin test text -out:.raven/text-test",
+  ".raven/raven lean prove text/Index.lean",
+]
