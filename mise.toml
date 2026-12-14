@@ -83,6 +83,7 @@ run = [
   ".raven/raven lean prove text/Index.lean",
   ".raven/raven lean prove text/Composite.lean",
   ".raven/raven lean prove text/Placement.lean",
+  ".raven/raven lean prove text/Styled.lean",
 ]
 
 [tasks."bench:quads"]

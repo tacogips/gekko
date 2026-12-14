@@ -44,6 +44,72 @@ bitmap_empty :: proc(bm: ^Bitmap) -> bool {
 	return bm == nil || bm.width <= 0 || bm.height <= 0
 }
 
+// Pixel box of the whole line at `scale`: bearings (x0, y0) from the snapped pen and the
+// size. It is the union of ink and typographic bounds, rounded outward and padded by one
+// pixel, with the dimension, stride and byte limits. Shared by rasterize and
+// rasterize_styled so both allocate identical bitmaps.
+@(private)
+raster_geometry :: proc(
+	line: ^Line,
+	space: CG.ColorSpaceRef,
+	scale: [2]f64,
+) -> (
+	x0, y0, width, height: int,
+	err: Error,
+) {
+	// Measure ink in a scratch context with identity text matrix and pen at zero.
+	scratch := CG.BitmapContextCreate(nil, 1, 1, 8, 4, space, bitmap_info())
+	if scratch == nil {
+		return 0, 0, 0, 0, .Native
+	}
+	CG.ContextSetAllowsFontSmoothing(scratch, false)
+	CG.ContextSetShouldSmoothFonts(scratch, false)
+	CG.ContextSetTextMatrix(scratch, CG.AffineTransform{1, 0, 0, 1, 0, 0})
+	CG.ContextSetTextPosition(scratch, 0, 0)
+	ink := CT.LineGetImageBounds(line.ct_line, scratch)
+	CG.ContextRelease(scratch)
+
+	m := line.metrics
+	min_x, max_x := 0.0, m.advance
+	min_y, max_y := -m.descent, m.ascent // baseline-relative, y up
+	if !CG.RectIsNull(ink) {
+		ix, iy := f64(ink.origin.x), f64(ink.origin.y)
+		iw, ih := f64(ink.size.width), f64(ink.size.height)
+		if !finite(ix) || !finite(iy) || !finite(iw) || !finite(ih) || iw < 0 || ih < 0 {
+			return 0, 0, 0, 0, .Native
+		}
+		if iw > 0 || ih > 0 {
+			min_x = min(min_x, ix)
+			max_x = max(max_x, ix + iw)
+			min_y = min(min_y, iy)
+			max_y = max(max_y, iy + ih)
+		}
+	}
+	if !finite(min_x) || !finite(max_x) || !finite(min_y) || !finite(max_y) {
+		return 0, 0, 0, 0, .Native
+	}
+
+	// Device pixel box, padded by one pixel on every side.
+	fx0 := math.floor(min_x * scale.x) - 1
+	fx1 := math.ceil(max_x * scale.x) + 1
+	fy0 := math.floor(-max_y * scale.y) - 1
+	fy1 := math.ceil(-min_y * scale.y) + 1
+	LIMIT :: 1.0e7
+	if !(abs(fx0) < LIMIT) || !(abs(fx1) < LIMIT) || !(abs(fy0) < LIMIT) || !(abs(fy1) < LIMIT) {
+		return 0, 0, 0, 0, .Too_Large
+	}
+	px0, px1, py0, py1 := int(fx0), int(fx1), int(fy0), int(fy1)
+	w := px1 - px0
+	h := py1 - py0
+	if w <= 0 || h <= 0 || w > MAX_BITMAP_DIM || h > MAX_BITMAP_DIM {
+		return 0, 0, 0, 0, .Too_Large
+	}
+	if h > MAX_BITMAP_BYTES / (w * 4) {
+		return 0, 0, 0, 0, .Too_Large
+	}
+	return px0, py0, w, h, .None
+}
+
 // Rasterizes `line` with straight normalized `rgba` (alpha is applied once to all four
 // premultiplied channels, including color glyphs). `scale` is device pixels per logical
 // point and must be finite and positive. `bm` must be a zero record.
@@ -89,57 +155,11 @@ rasterize :: proc(
 	}
 	defer CG.ColorSpaceRelease(space)
 
-	// Measure ink in a scratch context with identity text matrix and pen at zero.
-	scratch := CG.BitmapContextCreate(nil, 1, 1, 8, 4, space, bitmap_info())
-	if scratch == nil {
-		return .Native
-	}
-	CG.ContextSetAllowsFontSmoothing(scratch, false)
-	CG.ContextSetShouldSmoothFonts(scratch, false)
-	CG.ContextSetTextMatrix(scratch, CG.AffineTransform{1, 0, 0, 1, 0, 0})
-	CG.ContextSetTextPosition(scratch, 0, 0)
-	ink := CT.LineGetImageBounds(line.ct_line, scratch)
-	CG.ContextRelease(scratch)
-
-	m := line.metrics
-	min_x, max_x := 0.0, m.advance
-	min_y, max_y := -m.descent, m.ascent // baseline-relative, y up
-	if !CG.RectIsNull(ink) {
-		ix, iy := f64(ink.origin.x), f64(ink.origin.y)
-		iw, ih := f64(ink.size.width), f64(ink.size.height)
-		if !finite(ix) || !finite(iy) || !finite(iw) || !finite(ih) || iw < 0 || ih < 0 {
-			return .Native
-		}
-		if iw > 0 || ih > 0 {
-			min_x = min(min_x, ix)
-			max_x = max(max_x, ix + iw)
-			min_y = min(min_y, iy)
-			max_y = max(max_y, iy + ih)
-		}
-	}
-	if !finite(min_x) || !finite(max_x) || !finite(min_y) || !finite(max_y) {
-		return .Native
-	}
-
-	// Device pixel box, padded by one pixel on every side.
-	fx0 := math.floor(min_x * scale.x) - 1
-	fx1 := math.ceil(max_x * scale.x) + 1
-	fy0 := math.floor(-max_y * scale.y) - 1
-	fy1 := math.ceil(-min_y * scale.y) + 1
-	LIMIT :: 1.0e7
-	if !(abs(fx0) < LIMIT) || !(abs(fx1) < LIMIT) || !(abs(fy0) < LIMIT) || !(abs(fy1) < LIMIT) {
-		return .Too_Large
-	}
-	x0, x1, y0, y1 := int(fx0), int(fx1), int(fy0), int(fy1)
-	width := x1 - x0
-	height := y1 - y0
-	if width <= 0 || height <= 0 || width > MAX_BITMAP_DIM || height > MAX_BITMAP_DIM {
-		return .Too_Large
+	x0, y0, width, height, gerr := raster_geometry(line, space, scale)
+	if gerr != .None {
+		return gerr
 	}
 	stride := width * 4
-	if height > MAX_BITMAP_BYTES / stride {
-		return .Too_Large
-	}
 
 	pixels, perr := make([]byte, stride * height, allocator)
 	if perr != nil {
