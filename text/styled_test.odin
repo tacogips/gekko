@@ -10,6 +10,8 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 import metal "../metal"
+import CF "core:sys/darwin/CoreFoundation"
+import CT "core:sys/darwin/CoreText"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 
@@ -847,7 +849,7 @@ styled_oversized_geometry_is_too_large :: proc(t: ^testing.T) {
 	bm: Bitmap
 	err := rasterize_styled(&bm, &line, S_BLACK, runs[:], {1, 1})
 	testing.expect_value(t, err, Error.Too_Large)
-	testing.expect(t, styled_zero(&bm) || bm.pixels == nil, "no pixels kept")
+	testing.expect(t, styled_zero(&bm), "zero output record on error")
 	bitmap_destroy(&bm)
 }
 
@@ -928,7 +930,7 @@ styled_every_allocation_failure_unwinds :: proc(t: ^testing.T) {
 			bm: Bitmap
 			err := rasterize_styled_impl(&bm, &line, S_BLACK, runs, scale, alloc, &p)
 			testing.expectf(t, err == .Allocation, "force %d fail %d: %v", force, fail, err)
-			testing.expectf(t, styled_zero(&bm) || bm.pixels == nil, "force %d fail %d: output kept", force, fail)
+			testing.expectf(t, styled_zero(&bm), "force %d fail %d: output record not zero", force, fail)
 			bitmap_destroy(&bm)
 			testing.expectf(t, tr.live == 0, "force %d fail %d: %d bytes leaked", force, fail, tr.live)
 		}
@@ -1294,6 +1296,393 @@ styled_delegated_paths_unwind_on_allocation_failure :: proc(t: ^testing.T) {
 			testing.expectf(t, bm.pixels == nil, "%s fail %d: pixels kept", c.name, fail)
 			bitmap_destroy(&bm)
 			testing.expectf(t, tr.live == 0, "%s fail %d: %d bytes leaked", c.name, fail, tr.live)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------------
+// Round 2: native ligature, intra-run RTL split, fused composite, validation order
+
+@(private = "file")
+styled_native_glyphs :: proc(line: ^Line) -> int {
+	array := CT.LineGetGlyphRuns(line.ct_line)
+	if array == nil {return 0}
+	n := 0
+	for i in 0 ..< int(CF.ArrayGetCount(array)) {
+		run := CT.RunRef(CF.ArrayGetValueAtIndex(array, CF.Index(i)))
+		if run != nil {n += int(CT.RunGetGlyphCount(run))}
+	}
+	return n
+}
+
+// Counts opaque-ish pixels that are predominantly the pure color `want` (r, g, b flags)
+// and reports their horizontal extent. Bitmap bytes are B, G, R, A premultiplied.
+@(private = "file")
+styled_extent :: proc(bm: ^Bitmap, want: [3]int) -> (min_x, max_x, count: int) {
+	min_x, max_x = max(int), -1
+	for y in 0 ..< bm.height {
+		for x in 0 ..< bm.width {
+			o := y * bm.stride + 4 * x
+			a := int(bm.pixels[o + 3])
+			if a < 200 {continue}
+			ch := [3]int{int(bm.pixels[o + 2]), int(bm.pixels[o + 1]), int(bm.pixels[o])}
+			ok := true
+			for c in 0 ..< 3 {
+				if want[c] == 1 {
+					if ch[c] * 10 < a * 9 {ok = false}
+				} else if ch[c] * 10 > a {
+					ok = false
+				}
+			}
+			if ok {
+				count += 1
+				min_x = min(min_x, x)
+				max_x = max(max_x, x)
+			}
+		}
+	}
+	return
+}
+
+// Observed native ligature: a system font that really shapes "fi" or "fl" into one glyph
+// is located at run time (the test fails if none ligates). A color boundary placed inside
+// the ligature must neither split its ink nor change geometry: the single glyph takes the
+// color of the cluster it starts in, byte for byte equal to the uniform raster.
+@(test)
+styled_split_inside_confirmed_ligature :: proc(t: ^testing.T) {
+	families := [?]string{"Hoefler Text", "Palatino", "Baskerville", "Didot", "Times New Roman", "Georgia", "Zapfino", "Apple Chancery", ""}
+	candidates := [?]string{"fi", "fl"}
+	line: Line
+	text := ""
+	found_family := ""
+	found := false
+	for family in families {
+		for cand in candidates {
+			l: Line
+			if line_init(&l, cand, family, 64) != .None {continue}
+			if styled_native_glyphs(&l) < len(cand) { // ASCII: bytes == scalars
+				line = l
+				text = cand
+				found_family = family
+				found = true
+				break
+			}
+			line_destroy(&l)
+		}
+		if found {break}
+	}
+	if !testing.expect(t, found, "no candidate system font shaped fi/fl into one glyph") {return}
+	defer line_destroy(&line)
+	testing.expectf(t, styled_native_glyphs(&line) < len(text), "ligature confirmed (family %q)", found_family)
+
+	before := snapshot_take(&line)
+	defer delete(before.stops)
+	scales := [?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}
+	for scale in scales {
+		ref_r, ref_b, got: Bitmap
+		defer bitmap_destroy(&ref_r)
+		defer bitmap_destroy(&ref_b)
+		defer bitmap_destroy(&got)
+		testing.expect_value(t, rasterize(&ref_r, &line, S_RED, scale), Error.None)
+		testing.expect_value(t, rasterize(&ref_b, &line, S_BLUE, scale), Error.None)
+
+		// Boundary inside the ligature: the glyph belongs to the first scalar, so red.
+		inner := [?]Color_Run{{1, len(text), S_BLUE}}
+		testing.expect_value(t, rasterize_styled(&got, &line, S_RED, inner[:], scale), Error.None)
+		testing.expectf(t, styled_bitmaps_equal(&ref_r, &got), "%q scale %v: ligature split by a color boundary or moved", found_family, scale)
+		_, _, blue_px := styled_extent(&got, {0, 0, 1})
+		testing.expect_value(t, blue_px, 0)
+
+		// Mirror: the first scalar overridden, the rest default.
+		bitmap_destroy(&got)
+		lead := [?]Color_Run{{0, 1, S_BLUE}}
+		testing.expect_value(t, rasterize_styled(&got, &line, S_RED, lead[:], scale), Error.None)
+		testing.expectf(t, styled_bitmaps_equal(&ref_b, &got), "%q scale %v: lead override did not take the whole ligature", found_family, scale)
+	}
+	after := snapshot_take(&line)
+	defer delete(after.stops)
+	testing.expect(t, snapshot_same(&before, &after), "line unchanged by styling")
+}
+
+// A boundary inside one RTL run: the logically first Hebrew letter is red and the last is
+// green. Visual order is right to left, so red ink lies strictly right of green ink, and
+// swapping the colors flips the order.
+@(test)
+styled_rtl_split_inside_one_run_follows_visual_order :: proc(t: ^testing.T) {
+	text := "abc שלום def"
+	line: Line
+	if !styled_line(t, &line, text, 40) {return}
+	defer line_destroy(&line)
+	first := strings.index(text, "ש")
+	last := strings.index(text, "ם")
+	if !testing.expect(t, first >= 0 && last > first + 2, "letters located") {return}
+	scales := [?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}
+	for scale in scales {
+		a, b: Bitmap
+		defer bitmap_destroy(&a)
+		defer bitmap_destroy(&b)
+		red_first := [?]Color_Run{{first, first + 2, S_RED}, {last, last + 2, S_GREEN}}
+		green_first := [?]Color_Run{{first, first + 2, S_GREEN}, {last, last + 2, S_RED}}
+		if !testing.expect_value(t, rasterize_styled(&a, &line, S_BLUE, red_first[:], scale), Error.None) {continue}
+		if !testing.expect_value(t, rasterize_styled(&b, &line, S_BLUE, green_first[:], scale), Error.None) {continue}
+		testing.expect(t, styled_premultiplied(&a) && styled_premultiplied(&b), "premultiplied")
+
+		r_lo, _, r_n := styled_extent(&a, {1, 0, 0})
+		_, g_hi, g_n := styled_extent(&a, {0, 1, 0})
+		testing.expectf(t, r_n > 0 && g_n > 0, "scale %v: both colors present (r%d g%d)", scale, r_n, g_n)
+		testing.expectf(t, r_lo > g_hi, "scale %v: logically first letter must be right of the last (red min x %d, green max x %d)", scale, r_lo, g_hi)
+
+		g_lo, _, g2_n := styled_extent(&b, {0, 1, 0})
+		_, r_hi, r2_n := styled_extent(&b, {1, 0, 0})
+		testing.expectf(t, r2_n > 0 && g2_n > 0, "scale %v swapped: both colors present", scale)
+		testing.expectf(t, g_lo > r_hi, "scale %v swapped: order flips with the colors (green min x %d, red max x %d)", scale, g_lo, r_hi)
+		testing.expect(t, styled_same_geometry(&a, &b), "same geometry")
+	}
+}
+
+// Validation precedes every delegation shortcut: invalid runs fail even when the default
+// is transparent, or when the offending run collapses onto the default.
+@(test)
+styled_validation_precedes_every_shortcut :: proc(t: ^testing.T) {
+	line: Line
+	if !styled_line(t, &line, "éx", 24) {return}
+	defer line_destroy(&line)
+	nan := f32(math.nan_f64())
+	cases := [?]struct {
+		name: string,
+		dflt: [4]f32,
+		runs: []Color_Run,
+	} {
+		{"nan on collapsed mark, opaque default", S_BLACK, {{1, 3, {nan, 0, 0, 0}}}},
+		{"nan on collapsed mark, clear default", S_CLEAR, {{1, 3, {nan, 0, 0, 0}}}},
+		{"out of range, clear default", S_CLEAR, {{0, 9, S_CLEAR}}},
+		{"continuation start, clear run", S_CLEAR, {{2, 3, S_CLEAR}}},
+		{"continuation start, clear default and mark", S_CLEAR, {{2, 4, S_RED}}},
+		{"overlap of transparent runs", S_CLEAR, {{0, 3, S_CLEAR}, {1, 4, S_CLEAR}}},
+		{"reversed identical color", S_RED, {{3, 0, S_RED}}},
+	}
+	for c in cases {
+		bm := Bitmap {
+			width  = 3,
+			height = 5,
+		}
+		err := rasterize_styled(&bm, &line, c.dflt, c.runs, {2, 2})
+		testing.expectf(t, err == .Bad_Input, "%s: %v", c.name, err)
+		testing.expectf(t, styled_zero(&bm), "%s: output not zero", c.name)
+	}
+}
+
+// Fragmented line with combining marks and repeated adjacent colors.
+@(test)
+styled_fragmented_marks_line_has_bounded_work :: proc(t: ^testing.T) {
+	text, _ := strings.repeat("aéb", 400)
+	defer delete(text)
+	line: Line
+	if !styled_line(t, &line, text, 9) {return}
+	defer line_destroy(&line)
+	palette := [?][4]f32{S_RED, S_RED, S_BLUE} // adjacent repeats and a cycle
+	runs := styled_runs_from_stops(&line, palette[:], 0)
+	defer delete(runs)
+	testing.expect_value(t, len(runs), 1200) // one per grapheme stop interval
+	scale := [2]f64{1, 1}
+
+	results: [2]Bitmap
+	defer bitmap_destroy(&results[0])
+	defer bitmap_destroy(&results[1])
+	for force in 0 ..< 2 {
+		probe := Styled_Probe {
+			force_index_copy = force == 1,
+		}
+		err := rasterize_styled_impl(&results[force], &line, S_BLACK, runs, scale, context.allocator, &probe)
+		if !testing.expectf(t, err == .None, "fragmented marks line: %v", err) {return}
+		testing.expect_value(t, probe.bitmaps, 1)
+		testing.expect(t, probe.glyphs > 0 && probe.glyphs <= len(text), "each glyph inspected once")
+		testing.expect(t, probe.draw_calls == probe.spans && probe.spans <= probe.glyphs, "one draw per span, never more than glyphs")
+		per_glyph := search_steps(len(line.table.units)) + search_steps(len(line.stops)) + search_steps(len(runs))
+		testing.expectf(t, probe.lookup_steps <= probe.glyphs * per_glyph, "lookups %d exceed %d", probe.lookup_steps, probe.glyphs * per_glyph)
+		testing.expect(t, probe.scratch_bytes <= probe.glyphs * size_of(int), "one bounded index buffer")
+		testing.expect(t, styled_premultiplied(&results[force]), "premultiplied")
+	}
+	testing.expect(t, styled_bitmaps_equal(&results[0], &results[1]), "pointer and copy paths agree")
+}
+
+// Renders `quads` then `draws` either through the standalone two-pass path
+// (metal.encode_quads + encode) or the fused `encode_composite`, with real readback.
+@(private = "file")
+styled_render_path :: proc(
+	t: ^testing.T,
+	g: ^Gpu,
+	lw, lh: f64,
+	w, h: int,
+	clear: MTL.ClearColor,
+	quads: []metal.Quad,
+	draws: []Draw,
+	fused: bool,
+) -> (
+	img: Image,
+	ok: bool,
+) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
+	td->setUsage({.RenderTarget})
+	td->setStorageMode(.Private)
+	tex := g.renderer.device->newTextureWithDescriptor(td)
+	if !testing.expect(t, tex != nil, "target allocation") {
+		return
+	}
+	defer tex->release()
+	stride := align_up_test(4 * w, 256)
+	buffer := g.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
+	if !testing.expect(t, buffer != nil, "readback buffer allocation") {
+		return
+	}
+	defer buffer->release()
+
+	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+	rpd->colorAttachments()->object(0)->setTexture(tex)
+	cmd := g.renderer.queue->commandBuffer()
+	if !testing.expect(t, cmd != nil, "command buffer") {
+		return
+	}
+	if fused {
+		if err := encode_composite(&g.painter, cmd, rpd, {lw, lh}, quads, draws, clear); !testing.expectf(t, err == .None, "encode_composite: %v", err) {
+			return
+		}
+	} else {
+		enc_ok, enc_err := metal.encode_quads(&g.renderer, cmd, rpd, lw, lh, quads, clear)
+		if !testing.expectf(t, enc_ok, "encode_quads: %s", enc_err) {
+			return
+		}
+		if err := encode(&g.painter, cmd, tex, {lw, lh}, draws); !testing.expectf(t, err == .None, "encode: %v", err) {
+			return
+		}
+	}
+	return blit_and_read(t, cmd, tex, buffer, w, h, stride)
+}
+
+@(private = "file")
+styled_image_delta :: proc(a, b: Image) -> (differing, max_delta: int) {
+	if a.w != b.w || a.h != b.h || len(a.pixels) != len(b.pixels) {
+		return -1, -1
+	}
+	for i in 0 ..< len(a.pixels) {
+		d := abs(int(a.pixels[i]) - int(b.pixels[i]))
+		if d != 0 {
+			differing += 1
+			max_delta = max(max_delta, d)
+		}
+	}
+	return
+}
+
+@(private = "file")
+Fused_Case :: struct {
+	name:  string,
+	clear: MTL.ClearColor,
+	quads: []metal.Quad,
+	draws: []Draw,
+	model: [][4]f64, // nil when quads are present (the CPU model has no quads)
+}
+
+// Styled sprites through the fused `encode_composite` (quads then sprites in one encoder)
+// must equal the standalone two-pass reference exactly, and match the CPU model when no
+// quads are present, at 1x, 2x and fractional scale, over transparent and opaque clears,
+// with translucent overlap and clipping through ink. Untouched pixels are part of the
+// whole-image comparison.
+@(test)
+styled_encode_composite_matches_two_pass_and_model :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+
+	LW_, LH_ := 240.0, 64.0
+	scales := [?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}
+	palette_a := [?][4]f32{S_RED, S_BLUE, S_GREEN}
+	palette_b := [?][4]f32{{1, 0, 0, 0.6}, {0, 0, 1, 0.5}, {0, 0.6, 0, 0.7}}
+	for sc in scales {
+		W := int(math.round(LW_ * sc.x))
+		H := int(math.round(LH_ * sc.y))
+		scale, sok := scale_for_target(LW_, LH_, W, H)
+		if !testing.expect(t, sok, "scale from actual extents") {continue}
+
+		fx: [2]Styled_Fx
+		defer for &f in fx {sprite_destroy(&f.sprite)}
+		defer for &f in fx {bitmap_destroy(&f.bm)}
+		line: Line
+		if !styled_line(t, &line, "日本語 Ab😀 שלום", 20) {continue}
+		runs_a := styled_runs_from_stops(&line, palette_a[:], 0)
+		runs_b := styled_runs_from_stops(&line, palette_b[:], 5)
+		e1 := rasterize_styled(&fx[0].bm, &line, S_BLACK, runs_a, scale)
+		e2 := rasterize_styled(&fx[1].bm, &line, {0, 0, 0, 0.4}, runs_b, scale)
+		delete(runs_a)
+		delete(runs_b)
+		line_destroy(&line)
+		if !testing.expectf(t, e1 == .None && e2 == .None, "rasterize_styled: %v %v", e1, e2) {continue}
+		if !testing.expect_value(t, upload(&fx[0].sprite, &g.painter, &fx[0].bm), Error.None) {continue}
+		if !testing.expect_value(t, upload(&fx[1].sprite, &g.painter, &fx[1].bm), Error.None) {continue}
+
+		pen_a := [2]f64{10.3, 40.7}
+		pen_b := [2]f64{14.6, 38.2}
+		clip := metal.Rect{60, 0, 100, 64}
+		full := metal.Rect{0, 0, LW_, LH_}
+		both := [?]Draw {
+			{sprite = &fx[0].sprite, baseline = pen_a, clip = FULL_CLIP},
+			{sprite = &fx[1].sprite, baseline = pen_b, clip = FULL_CLIP},
+		}
+		clipped := [?]Draw {
+			{sprite = &fx[0].sprite, baseline = pen_a, clip = clip},
+			{sprite = &fx[1].sprite, baseline = pen_b, clip = clip},
+		}
+		quads := [?]metal.Quad {
+			{bounds = {20, 10, 120, 30}, clip = full, rgba = {1, 1, 0, 1}},
+			{bounds = {90, 20, 100, 36}, clip = full, rgba = {0.1, 0.9, 0.3, 0.5}},
+		}
+		bms := [?]^Bitmap{&fx[0].bm, &fx[1].bm}
+		clear_none := MTL.ClearColor{0, 0, 0, 0}
+		clear_opaque := MTL.ClearColor{0.2, 0.4, 0.6, 1}
+
+		model_none := cpu_model(clear_none, LW_, LH_, W, H, both[:], bms[:])
+		model_opaque := cpu_model(clear_opaque, LW_, LH_, W, H, both[:], bms[:])
+		model_clip := cpu_model(clear_none, LW_, LH_, W, H, clipped[:], bms[:])
+		defer delete(model_none)
+		defer delete(model_opaque)
+		defer delete(model_clip)
+		bitmap_destroy(&fx[0].bm)
+		bitmap_destroy(&fx[1].bm)
+
+		cases := [?]Fused_Case {
+			{"transparent clear, two sprites", clear_none, nil, both[:], model_none},
+			{"opaque clear, translucent overlap", clear_opaque, nil, both[:], model_opaque},
+			{"clip through ink", clear_none, nil, clipped[:], model_clip},
+			{"quads under sprites, transparent clear", clear_none, quads[:], both[:], nil},
+			{"quads under sprites, opaque clear", clear_opaque, quads[:], clipped[:], nil},
+		}
+		for c, ci in cases {
+			two, tok := styled_render_path(t, &g, LW_, LH_, W, H, c.clear, c.quads, c.draws, false)
+			if !tok {continue}
+			defer image_destroy(&two)
+			fus, fok := styled_render_path(t, &g, LW_, LH_, W, H, c.clear, c.quads, c.draws, true)
+			if !fok {continue}
+			defer image_destroy(&fus)
+			diff, max_delta := styled_image_delta(two, fus)
+			testing.expectf(t, diff == 0, "scale %v %s: fused differs from two-pass in %d bytes (max channel delta %d)", sc, c.name, diff, max_delta)
+			if c.model != nil {
+				expect_matches_model(t, c.name, fus, c.model, 2)
+			}
+			if ci == 0 {
+				// The styled content is actually composited: known colors reach the target.
+				reds, blues, greens := 0, 0, 0
+				for y in 0 ..< H {
+					for x in 0 ..< W {
+						if styled_is_color(fus, x, y, {1, 0, 0}) {reds += 1}
+						if styled_is_color(fus, x, y, {0, 0, 1}) {blues += 1}
+						if styled_is_color(fus, x, y, {0, 1, 0}) {greens += 1}
+					}
+				}
+				testing.expectf(t, reds > 0 && blues > 0 && greens > 0, "scale %v: known colors present (r%d b%d g%d)", sc, reds, blues, greens)
+			}
 		}
 	}
 }
