@@ -36,4 +36,28 @@ run = [
 ]
 
 [tasks.test]
+depends = ["test:metal", "test:ui"]
+
+[tasks."test:ui"]
+depends = ["build:raven"]
+run = [
+  "odin test ui -out:.raven/ui-test",
+  ".raven/raven quint check ui/scene.qnt",
+  "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
+  ".raven/raven lean prove ui/Geometry.lean",
+]
+
+[tasks."verify:scene"]
+description = "Explore the finite focus, capture and hit testing model with TLC"
+depends = ["build:raven"]
+run = """
+root=$(pwd)
+mkdir -p .raven/scene-tlc
+cd .raven/scene-tlc
+"$root/.raven/raven" quint verify "$root/ui/scene.qnt" --backend tlc --max-steps 4 --invariant safe
+"""
+
+[tasks."smoke:metal"]
+description = "Open a native Metal window, resize after GPU completion and close"
 depends = ["test:metal"]
+run = ".raven/metal-demo --smoke"

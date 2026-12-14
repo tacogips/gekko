@@ -2,7 +2,7 @@
   Interval facts behind the quad coverage rules in geometry.odin / design.md.
   A pixel span is the half-open range [lo, hi) of pixel indices. Edges are produced by one
   monotone rule (`edge_to_pixel`), so the facts below are stated over arbitrary natural edges.
-  Only `omega` and `unfold` are used; no sorry, no axioms beyond the core ones.
+  Proofs use `omega`, `unfold` and basic List lemmas (filtered order via `List.Pairwise.sublist`); no sorry, no axioms beyond the core ones.
 -/
 namespace Gekko.Metal
 

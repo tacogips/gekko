@@ -37,44 +37,66 @@ PIXEL_FORMAT :: MTL.PixelFormat.BGRA8Unorm
 
 // Creates device, queue, library and pipeline. On failure everything created so far is
 // released in reverse order and `err` names the failed stage.
+//
+// Error ownership: a non-empty `err` is ALWAYS a heap string allocated with `allocator`;
+// the caller must `delete(err, allocator)` it. An empty `err` means success. (This differs
+// from `encode_quads`, whose error strings are static literals and must never be freed.)
+// Objective-C temporaries are scoped to an internal autorelease pool, so this is safe to
+// call from any thread.
 renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: string) {
+	if r == nil {
+		return strings.clone("renderer_init: nil renderer", allocator)
+	}
 	if r.state != .Empty {
-		return "renderer already initialized"
+		return strings.clone("renderer already initialized", allocator)
 	}
+	NS.scoped_autoreleasepool()
 
-	device := MTL.CreateSystemDefaultDevice()
+	device := MTL.CreateSystemDefaultDevice() // +1 (Create)
 	if device == nil {
-		return "stage device: no Metal device available"
+		return strings.clone("stage device: no Metal device available", allocator)
 	}
 
-	queue := device->newCommandQueue()
+	queue := device->newCommandQueue() // +1
 	if queue == nil {
 		device->release()
-		return "stage queue: newCommandQueue failed"
+		return strings.clone("stage queue: newCommandQueue failed", allocator)
 	}
 
-	src := NS.String.alloc()->initWithOdinString(SHADER_SOURCE)
-	library, lib_err := device->newLibraryWithSource(src, nil)
-	src->release()
-	if library == nil {
-		msg := ns_error_text(lib_err)
+	src := NS.String.alloc()->initWithOdinString(SHADER_SOURCE) // +1
+	if src == nil {
 		queue->release()
 		device->release()
-		return fmt.aprintf("stage library: %s", msg, allocator = allocator)
+		return strings.clone("stage library: shader source string allocation failed", allocator)
+	}
+	library, lib_err := device->newLibraryWithSource(src, nil) // +1; error is autoreleased
+	src->release()
+	if library == nil {
+		msg := fmt.aprintf("stage library: %s", ns_error_text(lib_err), allocator = allocator)
+		queue->release()
+		device->release()
+		return msg
 	}
 
-	vfn := library->newFunctionWithName(NS.AT("quad_vertex"))
-	ffn := library->newFunctionWithName(NS.AT("quad_fragment"))
+	vfn := library->newFunctionWithName(NS.AT("quad_vertex")) // +1
+	ffn := library->newFunctionWithName(NS.AT("quad_fragment")) // +1
 	library->release()
 	if vfn == nil || ffn == nil {
 		if vfn != nil {vfn->release()}
 		if ffn != nil {ffn->release()}
 		queue->release()
 		device->release()
-		return "stage functions: quad_vertex or quad_fragment not found"
+		return strings.clone("stage functions: quad_vertex or quad_fragment not found", allocator)
 	}
 
-	desc := MTL.RenderPipelineDescriptor.alloc()->init()
+	desc := MTL.RenderPipelineDescriptor.alloc()->init() // +1
+	if desc == nil {
+		vfn->release()
+		ffn->release()
+		queue->release()
+		device->release()
+		return strings.clone("stage pipeline: descriptor allocation failed", allocator)
+	}
 	desc->setVertexFunction(vfn)
 	desc->setFragmentFunction(ffn)
 	desc->setRasterSampleCount(1)
@@ -89,15 +111,15 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 	att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
 
 	pipe_err: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
+	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err) // +1
 	desc->release()
 	vfn->release()
 	ffn->release()
 	if pipeline == nil {
-		msg := ns_error_text(pipe_err)
+		msg := fmt.aprintf("stage pipeline: %s", ns_error_text(pipe_err), allocator = allocator)
 		queue->release()
 		device->release()
-		return fmt.aprintf("stage pipeline: %s", msg, allocator = allocator)
+		return msg
 	}
 
 	r.device = device
@@ -108,34 +130,41 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 }
 
 // Drains queued GPU work, then releases owned references in reverse creation order.
+// Idempotent and nil-safe; safe from any thread.
 renderer_destroy :: proc(r: ^Renderer) {
-	if r.state == .Empty {
+	if r == nil || r.state == .Empty {
 		return
 	}
+	NS.scoped_autoreleasepool()
 	r.state = .Draining
 	// Empty command buffer: once it completes, all earlier work on the queue has too.
-	if cmd := r.queue->commandBuffer(); cmd != nil {
-		cmd->commit()
-		cmd->waitUntilCompleted()
+	if r.queue != nil {
+		if cmd := r.queue->commandBuffer(); cmd != nil {
+			cmd->commit()
+			cmd->waitUntilCompleted()
+		}
 	}
-	r.pipeline->release()
-	r.queue->release()
-	r.device->release()
+	if r.pipeline != nil {r.pipeline->release()}
+	if r.queue != nil {r.queue->release()}
+	if r.device != nil {r.device->release()}
 	r^ = {}
 }
 
+// Borrowed text of `e`; valid only until the enclosing autorelease pool drains.
 @(private)
 ns_error_text :: proc(e: ^NS.Error) -> string {
 	if e == nil {
 		return "unknown error"
 	}
-	return strings.clone(e->localizedDescription()->odinString(), context.temp_allocator)
+	return e->localizedDescription()->odinString()
 }
 
 // Encodes one render pass of `quads` into `cmd` using the color attachment already set
 // on `rpd`. Returns false (nothing encoded, or encoder ended) on invalid input.
 // `lw`/`lh` are the logical extent in points; pixel extent comes from the attachment.
 // The caller owns submission, presentation and any blit appended afterwards.
+// Error strings returned here are static literals: never free them. A zero pixel extent is
+// reported as an error; window callers should skip such frames before encoding.
 encode_quads :: proc(
 	r: ^Renderer,
 	cmd: ^MTL.CommandBuffer,
@@ -144,9 +173,10 @@ encode_quads :: proc(
 	quads: []Quad,
 	clear := MTL.ClearColor{0, 0, 0, 1},
 ) -> (ok: bool, err: string) {
-	if r.state != .Ready {
+	if r == nil || r.state != .Ready {
 		return false, "renderer not ready"
 	}
+	NS.scoped_autoreleasepool()
 	if cmd == nil || rpd == nil {
 		return false, "nil command buffer or pass descriptor"
 	}

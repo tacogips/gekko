@@ -4,6 +4,7 @@ package gekko_metal
 // a private BGRA8Unorm texture, blitted to a shared buffer, read on the CPU.
 // No window or drawable is involved; a missing GPU fails the test.
 
+import "core:math"
 import "core:testing"
 import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
@@ -37,6 +38,10 @@ render_offscreen :: proc(
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 
+	// Validate the size before any allocation; checked arithmetic for stride = align_up(4*w, 256).
+	if !testing.expectf(t, w > 0 && h > 0 && w <= 1 << 14 && h <= 1 << 14, "target size %dx%d out of range", w, h) {
+		return
+	}
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
 	td->setUsage({.RenderTarget})
 	td->setStorageMode(.Private)
@@ -47,6 +52,9 @@ render_offscreen :: proc(
 	defer tex->release()
 
 	stride := align_up(4 * w, 256)
+	if !testing.expect(t, stride >= 4 * w && stride % 256 == 0 && stride * h / h == stride, "stride arithmetic") {
+		return
+	}
 	buffer := r.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
 	if !testing.expect(t, buffer != nil, "readback buffer allocation") {
 		return
@@ -123,11 +131,9 @@ RED :: Quad{bounds = {0, 0, 8, 6}, clip = {1, 1, 4, 3}, rgba = {1, 0, 0, 1}}
 BLUE :: Quad{bounds = {3, 2, 4, 3}, clip = {0, 0, 8, 6}, rgba = {0, 0, 1, 0.5}}
 
 @(private = "file")
-check_scene :: proc(t: ^testing.T, r: ^Renderer, w, h: int) {
-	// Points map to pixels with independent scales; probe positions are chosen for 2x
-	// and verified again at 1x below with their own expectations.
-	_ = w
-	_ = h
+check_scene :: proc(t: ^testing.T, r: ^Renderer) {
+	// 8x6 points rendered at 16x12 pixels (2x); probe positions are chosen for 2x and
+	// verified again at 1x by the caller with their own expectations.
 	quads := [?]Quad{RED, BLUE}
 	rb, ok := render_offscreen(t, r, 8, 6, 16, 12, quads[:], {0, 0, 0, 1})
 	if !ok {return}
@@ -150,11 +156,12 @@ gpu_offscreen_readback :: proc(t: ^testing.T) {
 	r: Renderer
 	err := renderer_init(&r)
 	if !testing.expectf(t, err == "", "renderer_init: %s", err) {
+		delete(err)
 		return
 	}
 	defer renderer_destroy(&r)
 
-	check_scene(t, &r, 16, 12)
+	check_scene(t, &r)
 
 	// 1x: 8x6 pixels. Red covers x 1..5, y 1..4; blue x 3..7, y 2..5.
 	{
@@ -210,15 +217,19 @@ gpu_matches_cpu_model :: proc(t: ^testing.T) {
 	r: Renderer
 	err := renderer_init(&r)
 	if !testing.expectf(t, err == "", "renderer_init: %s", err) {
+		delete(err)
 		return
 	}
 	defer renderer_destroy(&r)
 
 	quads := [?]Quad {
 		{bounds = {0.25, 0.25, 5.5, 3.25}, clip = {0, 0, 8, 6}, rgba = {1, 0, 0, 1}},
-		{bounds = {-2, 1.125, 6.75, 9}, clip = {1.25, 0.75, 5.125, 4.25}, rgba = {0, 1, 0, 0.5}},
-		{bounds = {3.875, 2.25, 10, 1.625}, clip = {0, 0, 8, 6}, rgba = {0, 0, 1, 0.25}},
+		// Covers no pixel center at any tested size: skipped between two drawn quads.
 		{bounds = {2, 2, 0.01, 0.01}, clip = {0, 0, 8, 6}, rgba = {1, 1, 1, 1}},
+		{bounds = {-2, 1.125, 6.75, 9}, clip = {1.25, 0.75, 5.125, 4.25}, rgba = {0, 1, 0, 0.5}},
+		// Invalid (NaN) input is skipped too and must not disturb the order of its neighbors.
+		{bounds = {math.nan_f64(), 0, 4, 4}, clip = {0, 0, 8, 6}, rgba = {1, 1, 1, 1}},
+		{bounds = {3.875, 2.25, 10, 1.625}, clip = {0, 0, 8, 6}, rgba = {0, 0, 1, 0.25}},
 	}
 	sizes := [?][2]int{{16, 12}, {8, 6}, {11, 7}, {13, 5}, {1, 1}}
 	for s in sizes {

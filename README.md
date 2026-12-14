@@ -23,3 +23,14 @@ mise run test:metal
 The test task builds the demo without opening it. It also runs the CPU
 and GPU tests and audits the Lean interval and paint-order model using
 the pinned Raven submodule. See [the renderer contract](metal/design.md).
+
+## Scene and input
+
+The `ui` package records clipped commands in paint order and routes
+pointer capture and keyboard focus by window-local ID. See the
+[scene contract](ui/design.md) and [ownership rules](ui/implementation.md).
+
+Run `mise run test` to test the renderer and scene together. For separate
+checks use `mise run test:ui` or `mise run verify:scene`. The optional
+`mise run smoke:metal` opens a window and tests presentation, resizing
+and shutdown on the local GPU.

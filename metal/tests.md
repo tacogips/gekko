@@ -27,8 +27,11 @@ Differential (against independent models):
 
 ## Verification
 
-All 16 tests passed on macOS, including two GPU readback tests.
-The AppKit demo built successfully. Interactive resize and display changes
-remain unverified. The Lean proof covers integer interval membership and
-the submission order model. Floating-point conversion and blending are
-tested against CPU expectations.
+All 17 tests passed, including offscreen GPU readback, comparison against
+a CPU reference and renderer lifecycle validation. The Lean audit passed
+for the integer interval and ordered filtering model. Run `mise run test:metal`.
+
+The coordinator also ran the demo with `--smoke`. The first 1600×1200 frame
+completed on the GPU, then a 1280×960 frame completed after resize. The
+window closed and the process exited with status 0. Display switching and
+minimize/restore have not been tested.
