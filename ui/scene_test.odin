@@ -235,6 +235,23 @@ test_raster_bounds_are_exact :: proc(t: ^testing.T) {
 	testing.expect(t, !gone)
 }
 
+// Hand-built clips are not validated like window clips; the result must still
+// be a finite rect.
+@(test)
+test_raster_bounds_reject_nonfinite_results :: proc(t: ^testing.T) {
+	inf := t_inf(false)
+	overflowed := Rect{3e38, 0, 3e38, 1} // maximum x overflows to +Inf
+	_, ok := raster_bounds(overflowed, Clip{b = Bounds{0, 0, inf, 10}})
+	testing.expect(t, !ok) // width would be +Inf
+	_, ok = raster_bounds(Rect{0, 3e38, 1, 3e38}, Clip{b = Bounds{0, 0, 10, inf}})
+	testing.expect(t, !ok) // height would be +Inf
+	_, ok = raster_bounds(Rect{0, 0, 4, 4}, Clip{b = Bounds{t_nan(), 0, 10, 10}})
+	testing.expect(t, !ok)
+	out, fine := raster_bounds(Rect{1, 1, 2, 2}, Clip{b = Bounds{0, 0, 10, 10}})
+	testing.expect(t, fine)
+	testing.expect_value(t, out, Rect{1, 1, 2, 2})
+}
+
 // ---- clips and picking ----------------------------------------------------
 
 @(test)
@@ -581,21 +598,24 @@ test_failed_commit_keeps_committed_scene_under_allocation_failure :: proc(t: ^te
 	w: Window
 	window_init(&w, mem.Allocator{procedure = fail_alloc_proc, data = &fa})
 	fx_publish(t, &w, 1)
+	fx_publish(t, &w, 1) // both buffers now hold capacity, so begin_frame needs no allocation
 	expect_fx(t, input_down(&w, P33), [2]int{T_FOCUS, 2}, [2]int{T_DOWN, 2})
-	fa.budget = 0 // growth of staging now fails; capacity of the old buffer is reused when possible
-	begin := begin_frame(&w, FX_VIEWPORT)
-	failed := begin != .None
+	fa.budget = 0 // growth of staging during the build now fails
+	testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+	failed := false
 	for i in 0 ..< 40 {
-		if failed {break}
-		failed = add_target(&w, ID(100 + i), Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR) != .None
+		if add_target(&w, ID(100 + i), Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR) != .None {
+			failed = true
+			break
+		}
 	}
+	testing.expect(t, failed) // the failure must really occur mid-build
 	_, e := commit_frame(&w)
-	if failed {
-		testing.expect(t, e != .None)
-		testing.expect_value(t, len(window_commands(&w)), 3)
-		testing.expect_value(t, window_capture(&w), ID(2))
-		testing.expect_value(t, window_focus(&w), ID(2))
-	}
+	testing.expect_value(t, e, Frame_Error.Allocation_Failed)
+	testing.expect(t, !w.building) // failed commit discards staging
+	testing.expect_value(t, len(window_commands(&w)), 3) // scene AB plus decoration, unchanged
+	testing.expect_value(t, window_capture(&w), ID(2))
+	testing.expect_value(t, window_focus(&w), ID(2))
 	window_close(&w)
 	testing.expect_value(t, len(track.allocation_map), 0)
 }
@@ -914,4 +934,166 @@ test_close_delivers_effects_then_releases :: proc(t: ^testing.T) {
 	testing.expect_value(t, rec.seen[1].id, ID(2))
 	testing.expect(t, !w.initialized)
 	testing.expect_value(t, len(track.allocation_map), 0)
+}
+
+// ---- close and queue saturation corrections ---------------------------------
+
+Saturation :: struct {
+	t:             ^testing.T,
+	armed:         bool,
+	close:         bool, // ask for window_close once the queue is full
+	build:         bool, // stage a frame and commit it once the queue is full
+	commit_rc:     Frame_Error,
+	building_left: bool,
+	last:          Effect,
+	count:         int,
+}
+
+saturating_sink :: proc(user: rawptr, w: ^Window, e: Effect) {
+	s := (^Saturation)(user)
+	s.last = e
+	s.count += 1
+	if !s.armed {
+		return
+	}
+	s.armed = false
+	for _ in 0 ..< PENDING_CAP {
+		request_focus(w, 1) // fills the queue exactly
+	}
+	testing.expect_value(s.t, w.pending_count, PENDING_CAP)
+	if s.build {
+		testing.expect_value(s.t, fx_scene(w, 3), Frame_Error.None)
+		_, s.commit_rc = commit_frame(w)
+		s.building_left = w.building
+	}
+	if s.close {
+		window_close(w)
+	}
+}
+
+@(test)
+test_saturated_queue_reports_failed_deferred_commit :: proc(t: ^testing.T) {
+	w: Window
+	window_init(&w)
+	defer window_close(&w)
+	fx_publish(t, &w, 1)
+	fx := request_focus(&w, 1)
+	s := Saturation {
+		t     = t,
+		armed = true,
+		build = true,
+	}
+	deliver(&w, fx, saturating_sink, &s)
+	testing.expect_value(t, s.commit_rc, Frame_Error.Queue_Full) // not Deferred
+	testing.expect(t, !s.building_left) // staging discarded
+	testing.expect_value(t, w.deferred_error, Frame_Error.Queue_Full)
+	testing.expect_value(t, w.pending_dropped, 1)
+	testing.expect_value(t, len(window_commands(&w)), 3) // committed scene untouched
+	testing.expect_value(t, window_focus(&w), ID(1))
+	// The window is usable again: a normal build and commit succeed.
+	_ = fx_publish(t, &w, 3)
+	testing.expect_value(t, len(window_commands(&w)), 2)
+}
+
+@(test)
+test_close_is_guaranteed_when_queue_is_saturated :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	w: Window
+	window_init(&w, mem.tracking_allocator(&track))
+	fx_publish(t, &w, 1)
+	fx := input_down(&w, P33) // Focus(2), Down(2)
+	s := Saturation {
+		t     = t,
+		armed = true,
+		close = true,
+	}
+	deliver(&w, fx, saturating_sink, &s)
+	testing.expect(t, !w.initialized) // closed although the queue was full
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+	// Earlier queued changes ran first, then deactivation: Blur(2) Focus(1) then Cancel(2) Blur(1).
+	testing.expect_value(t, s.last.kind, Effect_Kind.Blur)
+	testing.expect_value(t, s.last.id, ID(1))
+	// A closed window fails closed.
+	testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.Not_Initialized)
+}
+
+Closing_Probe :: struct {
+	t:          ^testing.T,
+	request:    bool, // call window_close from the sink (deliver path)
+	armed:      bool,
+	begin_rc:   Frame_Error,
+	push_rc:    Frame_Error,
+	add_rc:     Frame_Error,
+	commit_rc:  Frame_Error,
+	building:   bool,
+}
+
+closing_sink :: proc(user: rawptr, w: ^Window, e: Effect) {
+	p := (^Closing_Probe)(user)
+	if !p.armed {
+		return
+	}
+	p.armed = false
+	if p.request {
+		window_close(w)
+	}
+	p.begin_rc = begin_frame(w, FX_VIEWPORT)
+	p.push_rc = push_clip(w, Rect{0, 0, 1, 1})
+	p.add_rc = add_target(w, 50, Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR)
+	_, p.commit_rc = commit_frame(w)
+	p.building = w.building
+}
+
+@(test)
+test_builders_are_rejected_while_close_delivers :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	w: Window
+	window_init(&w, mem.tracking_allocator(&track))
+	fx_publish(t, &w, 1)
+	expect_fx(t, input_down(&w, P33), [2]int{T_FOCUS, 2}, [2]int{T_DOWN, 2})
+	p := Closing_Probe {
+		t     = t,
+		armed = true,
+	}
+	window_close(&w, closing_sink, &p) // sink sees Cancel(2) while close_after is set
+	testing.expect_value(t, p.begin_rc, Frame_Error.Not_Initialized)
+	testing.expect_value(t, p.push_rc, Frame_Error.Not_Initialized)
+	testing.expect_value(t, p.add_rc, Frame_Error.Not_Initialized)
+	testing.expect_value(t, p.commit_rc, Frame_Error.Not_Initialized)
+	testing.expect(t, !p.building)
+	testing.expect(t, !w.initialized)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+@(test)
+test_open_builder_is_discarded_when_close_is_requested_from_sink :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	w: Window
+	window_init(&w, mem.tracking_allocator(&track))
+	fx_publish(t, &w, 1)
+	expect_fx(t, request_focus(&w, 1), [2]int{T_FOCUS, 1})
+	// A builder was already open when the close request arrives from a sink.
+	testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+	testing.expect_value(t, add_target(&w, 9, Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR), Frame_Error.None)
+	p := Closing_Probe {
+		t       = t,
+		armed   = true,
+		request = true,
+	}
+	deliver(&w, deactivate(&w), closing_sink, &p) // Blur(1) reaches the sink
+	testing.expect_value(t, p.begin_rc, Frame_Error.Not_Initialized)
+	testing.expect_value(t, p.add_rc, Frame_Error.Not_Initialized) // open builder rejects too
+	testing.expect_value(t, p.commit_rc, Frame_Error.Not_Initialized) // and never publishes
+	testing.expect(t, !p.building) // staging discarded
+	testing.expect(t, !w.initialized)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

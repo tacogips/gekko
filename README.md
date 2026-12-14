@@ -34,3 +34,9 @@ Run `mise run test` to test the renderer and scene together. For separate
 checks use `mise run test:ui` or `mise run verify:scene`. The optional
 `mise run smoke:metal` opens a window and tests presentation, resizing
 and shutdown on the local GPU.
+
+## AppKit interaction
+
+The [bridge](bridge/design.md) projects the committed scene into Metal
+quads. Run `mise run smoke:bridge` for a native focus and drag check.
+The demo sends events only to its own view and closes after GPU completion.

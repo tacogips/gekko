@@ -76,12 +76,30 @@ clip) then `push_clip`/`pop_clip`/`add_decoration`/`add_blocker`/`add_target`, t
 ## Reentrancy
 
 Effects are returned by value (at most three) and delivered by `deliver`. While a
-sink runs, `input_*`, `request_focus`, `deactivate`, `commit_frame` and
-`window_close` are queued in a fixed 16-entry FIFO and executed, with their own
-effects delivered, after the current batch. A deferred commit returns `.Deferred`;
-its real result is `Window.deferred_error`. Overflow of the queue only increments
-`pending_dropped` (documented limit; a dropped Cancel would be repaired by the next
-commit or deactivation).
+sink runs, `input_*`, `request_focus`, `deactivate` and `commit_frame` are queued in
+a fixed 16-entry FIFO and executed, with their own effects delivered, after the
+current batch. A deferred commit returns `.Deferred`; its real result is
+`Window.deferred_error`. Overflow of the queue increments `pending_dropped` and the
+change is lost (a dropped Cancel would be repaired by the next commit or
+deactivation), with two exceptions below.
+
+### Corrective pass: close and saturation
+
+- **Close is never dropped.** `window_close` from a sink sets `Window.close_requested`
+  instead of using a queue slot. `deliver` runs the close after every earlier queued
+  change has run. Changes submitted after the request are ignored.
+- **Failed deferred commit is reported.** If the queue is full, `commit_frame`
+  returns `Queue_Full` (new last `Frame_Error` value), discards staging, sets
+  `deferred_error = .Queue_Full` and leaves committed scene, C and F untouched.
+- **No builders while closing.** Once close is requested or running, `begin_frame`,
+  `push_clip`, `pop_clip`, `add_*` and `commit_frame` return `Not_Initialized`; an
+  open builder is discarded by `commit_frame`.
+- **`raster_bounds`** returns `ok = false` unless the resulting rect is finite
+  (`rect_valid`), also for hand-built clips.
+- Docs: stale "not yet run" notes in `tests.md` and `raven-quint` paths in
+  `design.md` fixed. `ui/review.md` is historical evidence and was not edited.
+
+All 40 Odin tests, the Lean audit and 100 Quint replays passed. Queue saturation and close delivery are covered by the Odin tests.
 
 ## Test coverage (design.md list)
 
@@ -98,6 +116,7 @@ commit or deactivation).
 | growth, allocation failure, invalid push, root pop, unfinished clips, duplicate IDs, rollback/rebuild/teardown | `test_growth_with_many_targets`, `test_allocation_failure_rolls_back_at_every_point`, `test_failed_commit_keeps_committed_scene_under_allocation_failure`, `test_builder_error_matrix_and_rollback`, `test_abort_retains_capacity`, `test_teardown_frees_both_buffers_and_zeroes_owner` |
 | two windows, equal numeric IDs | `test_two_windows_with_equal_ids_are_isolated` |
 | delivery order, deferral, close | `test_reentrant_changes_are_deferred_in_order`, `test_commit_from_sink_is_deferred`, `test_close_delivers_effects_then_releases` |
+| queue saturation, guaranteed close, builders rejected during close, nonfinite raster bounds | `test_saturated_queue_reports_failed_deferred_commit`, `test_close_is_guaranteed_when_queue_is_saturated`, `test_builders_are_rejected_while_close_delivers`, `test_open_builder_is_discarded_when_close_is_requested_from_sink`, `test_raster_bounds_reject_nonfinite_results` |
 
 ## Quint model and replay
 

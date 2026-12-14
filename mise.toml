@@ -36,7 +36,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:metal", "test:ui"]
+depends = ["test:metal", "test:ui", "test:bridge"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -57,7 +57,20 @@ cd .raven/scene-tlc
 "$root/.raven/raven" quint verify "$root/ui/scene.qnt" --backend tlc --max-steps 4 --invariant safe
 """
 
+[tasks."test:bridge"]
+depends = ["build:raven"]
+run = [
+  "odin test bridge -out:.raven/bridge-test",
+  "odin build bridge/demo -out:.raven/bridge-demo",
+  ".raven/raven lean prove bridge/Bridge.lean",
+]
+
 [tasks."smoke:metal"]
 description = "Open a native Metal window, resize after GPU completion and close"
 depends = ["test:metal"]
 run = ".raven/metal-demo --smoke"
+
+[tasks."smoke:bridge"]
+description = "Exercise native pointer events and Metal presentation"
+depends = ["test:bridge"]
+run = ".raven/bridge-demo --smoke"

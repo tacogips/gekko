@@ -79,7 +79,7 @@ odin test ui -out:.raven/ui_tests
 RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 50 40 42
 ```
 
-Repeat failing ITF files with the same runner and raven-quint replay. Verify a deliberately wrong expected winner fails. Sampling gives bounded evidence only. For exhaustive bounded checking, run raven-quint verify with TLC, invariant safe and a four-step bound from a private directory under .raven using an absolute spec path and locally available tools. Keep backend outputs there. Report unavailable dependencies or unsafe output paths to the coordinator.
+Repeat failing ITF files with the same runner and `.raven/raven quint replay`. Verify a deliberately wrong expected winner fails. Sampling gives bounded evidence only. For exhaustive bounded checking, run `.raven/raven quint verify` with TLC, invariant safe and a four-step bound from a private directory under .raven using an absolute spec path and locally available tools. Keep backend outputs there. Report unavailable dependencies or unsafe output paths to the coordinator.
 
 Odin tests must also cover the following cases outside sampled traces.
 

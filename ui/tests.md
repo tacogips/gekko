@@ -4,7 +4,7 @@ Run `mise run test:ui` for Odin tests, Quint replay and Lean audit. Run
 `mise run verify:scene` separately for TLC. Generated logs stay under
 `.raven`. The coordinator observed the following results on dev-2026-12.
 
-- 35 Odin tests passed with allocation tracking.
+- 40 Odin tests passed with allocation tracking.
 - The replay runner matched 100 traces of up to 60 steps at seed 12345.
   Changing a commit's expected hit from 2 to 1 caused the runner to reject
   that trace at step 16 with exit code 1.
@@ -15,7 +15,7 @@ Run `mise run test:ui` for Odin tests, Quint replay and Lean audit. Run
 
 ## Coverage
 
-### Contract and boundary tests (Odin, 35 tests in `ui/scene_test.odin`)
+### Contract and boundary tests (Odin, 40 tests in `ui/scene_test.odin`)
 
 The requirement-to-test table is in `ui/implementation.md` under "Test coverage". The tests are:
 
@@ -46,6 +46,25 @@ The requirement-to-test table is in `ui/implementation.md` under "Test coverage"
   probe coordinate against `expected_hit`. That is a set table written from the geometry rules and
   paint order, not from the pick code. It runs with and without the decoration.
 - **Against the model.** The replay runner (`ui/replay/main.odin`) compares all 16 columns on every
-  row. It drives the real builder and dispatch from `op` and `arg` only. Not yet run, see section 2.
-  It needs `quint test` to produce traces, or the two hand-written traces.
-- **Negative check.** `wrong_winner.itf.json` must exit 1. Not yet run.
+  row. It drives the real builder and dispatch from `op` and `arg` only. It was run by the coordinator and
+  independently in `ui/review.md` (100 traces at seed 12345, 50 at seed 42, plus the hand-written trace).
+- **Negative check.** `wrong_winner.itf.json` must exit 1. It does (`field hit: expected 1, actual 2`),
+  see `ui/review.md`.
+
+### Corrective pass (five follow-ups from `ui/review.md`)
+
+All 40 tests passed after adding the following cases.
+
+- `test_saturated_queue_reports_failed_deferred_commit`: a full queue makes `commit_frame` return
+  `Queue_Full` (not `Deferred`), discards staging, sets `deferred_error`, keeps the committed scene.
+- `test_close_is_guaranteed_when_queue_is_saturated`: `window_close` from a sink with a full queue still
+  closes after queued changes run; zero leaks.
+- `test_builders_are_rejected_while_close_delivers` and
+  `test_open_builder_is_discarded_when_close_is_requested_from_sink`: `begin_frame`, builders and
+  `commit_frame` return `Not_Initialized` during close; an open builder is discarded.
+- `test_raster_bounds_reject_nonfinite_results`: hand-built clips that overflow the extent are rejected.
+- `test_failed_commit_keeps_committed_scene_under_allocation_failure` now warms both buffers so the
+  failure happens mid-build, and asserts the failure occurred and `Allocation_Failed` is returned.
+
+Commands to run from the checkout root: `odin check ui -no-entry-point -vet`, `odin test ui -out:.raven/ui-test`,
+`mise run test:ui`.

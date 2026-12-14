@@ -118,8 +118,8 @@ clip_from_viewport :: proc "contextless" (r: Rect) -> (c: Clip, ok: bool) {
 // touching endpoints stay a (zero-size) nonempty clip so closed commands can
 // still hit them. r must be valid.
 clip_intersect :: proc "contextless" (parent: Clip, r: Rect) -> Clip {
-	if parent.empty {
-		return parent
+	if parent.empty || !(parent.b.x0 <= parent.b.x1 && parent.b.y0 <= parent.b.y1) {
+		return EMPTY_CLIP
 	}
 	nb, ok := rect_bounds(r)
 	if !ok {
@@ -146,7 +146,8 @@ clip_contains :: proc "contextless" (c: Clip, p: Point, mode: Hit_Mode) -> bool 
 // positive area to fill (zero-area fills draw nothing).
 raster_bounds :: proc "contextless" (r: Rect, c: Clip) -> (out: Rect, ok: bool) {
 	rb, valid := rect_bounds(r)
-	if !valid || c.empty {
+	// Validate before min/max, which can silently discard a NaN operand.
+	if !valid || c.empty || !(c.b.x0 < c.b.x1 && c.b.y0 < c.b.y1) {
 		return {}, false
 	}
 	x0 := max(rb.x0, c.b.x0)
