@@ -6,6 +6,10 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 
 ## Framework boundary
 
+- [`layout`](layout/design.md) measures rows, columns and leaves, distributes
+  space and snaps edges to device pixels. Call `layout.update` with reusable
+  scratch and result buffers. A failed update preserves the previous layout.
+  Run `mise run test:layout` to check the implementation and its formal models.
 - `ui` records a scene, resolves hits and routes focus and pointer capture.
   `window` owns the native event loop and presentation. `ime` connects
   platform text input to application state.
@@ -17,7 +21,7 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
   Neither a toolkit nor a specific application is required to use Gekko.
 
 [GPUI](https://gpui.rs/) is the reference for the framework's scope.
-The longer-term goal includes state-driven views, layout and invalidation.
+The longer-term goal includes state-driven views and invalidation.
 Today callers can build scenes explicitly. The examples below describe
 the APIs available now.
 

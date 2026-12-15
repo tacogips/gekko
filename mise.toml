@@ -83,8 +83,12 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B gputest/check.py"
 
+[tasks."test:layout"]
+depends = ["build:raven"]
+run = "python -B layout/check.py"
+
 [tasks.test]
-depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:layout", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -193,6 +197,7 @@ run = [
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python "$deps" layout --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" ui --forbid metal --forbid window
 python "$deps" metal --forbid ui --forbid window
 python "$deps" bridge --require ui --require metal
