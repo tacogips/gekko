@@ -40,7 +40,13 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	testing.expect_value(t, check_overlay(&r, cmd, target, {3, 1}), Pass_Error.None)
 	pass := overlay_pass(target)
 	testing.expect(t, color_target(pass) == target)
-	enc := begin_overlay(cmd, pass)
+	testing.expect(t, !drain(nil) && !drain(&Renderer{}))
+	color := pass->colorAttachments()->object(0)
+	color->setLoadAction(.Clear)
+	color->setStoreAction(.DontCare)
+	testing.expect(t, begin_preserving(cmd, pass, nil) == nil)
+	enc := begin_preserving(cmd, pass, target)
+	testing.expect(t, color->loadAction() == .Clear && color->storeAction() == .DontCare)
 	if !testing.expect(t, enc != nil) {return}
 	size, valid := encoder_extent(&r, enc, target)
 	testing.expect(t, valid && size == [2]int{3, 1})
@@ -50,7 +56,7 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	emit_quads(&r, enc, {3, 1}, {3, 1}, quads[:], nil)
 	end_overlay(enc)
 	cmd->commit()
-	cmd->waitUntilCompleted()
+	testing.expect(t, drain(&r))
 	testing.expect(t, completed(cmd))
 	testing.expect_value(t, check_overlay(&r, cmd, target, {3, 1}), Pass_Error.Already_Submitted)
 	pixels: [3][4]u8

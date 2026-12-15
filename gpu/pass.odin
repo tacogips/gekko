@@ -8,6 +8,12 @@ import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 
 Renderer :: m.Renderer
+renderer_init :: m.renderer_init
+renderer_destroy :: m.renderer_destroy
+Pixel_Box :: m.Pixel_Box
+edge_to_pixel :: m.edge_to_pixel
+ndc_x :: m.ndc_x
+ndc_y :: m.ndc_y
 Quad :: m.Quad
 Rect :: m.Rect
 Command :: MTL.CommandBuffer
@@ -105,4 +111,29 @@ begin_clear :: proc(r: ^Renderer, cmd: ^Command, pass: ^Pass, size: [2]int, clea
 	color->setStoreAction(.Store)
 	color->setClearColor(clear)
 	return cmd->renderCommandEncoderWithDescriptor(pass)
+}
+
+// Open a preserving overlay on the caller's validated attachment. Restore the
+// borrowed pass before returning, even when no encoder can be acquired.
+begin_preserving :: proc(cmd: ^Command, pass: ^Pass, target: ^Target) -> ^Encoder {
+	if cmd == nil || target == nil || color_target(pass) != target {return nil}
+	color := pass->colorAttachments()->object(0)
+	load, store := color->loadAction(), color->storeAction()
+	color->setLoadAction(.Load)
+	color->setStoreAction(.Store)
+	defer color->setLoadAction(load)
+	defer color->setStoreAction(store)
+	return begin_overlay(cmd, pass)
+}
+
+// Only for teardown after the owner has stopped submitting work. A failed
+// fence does not authorize freeing resources used by earlier submissions.
+drain :: proc(r: ^Renderer) -> bool {
+	if !ready(r) {return false}
+	NS.scoped_autoreleasepool()
+	fence := r.queue->commandBuffer()
+	if fence == nil {return false}
+	fence->commit()
+	fence->waitUntilCompleted()
+	return completed(fence)
 }
