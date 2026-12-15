@@ -223,3 +223,8 @@ emit_draws :: proc(
 	emit_sprites(p, enc, logical_size, {w, h}, scale, &consts_buf, &binds_buf, saved_count, tail, stats, true)
 	return .None
 }
+
+// Check the painter binding without exposing native pipeline state.
+bound_to :: proc "contextless" (p: ^Painter, r: ^metal.Renderer) -> bool {
+	return r != nil && p != nil && p.ready && p.renderer == r && p.pipeline != nil
+}

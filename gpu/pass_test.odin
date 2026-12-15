@@ -48,6 +48,8 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	enc := begin_preserving(cmd, pass, target)
 	testing.expect(t, color->loadAction() == .Clear && color->storeAction() == .DontCare)
 	if !testing.expect(t, enc != nil) {return}
+	enc->setScissorRect({0, 0, 1, 1})
+	reset_clip(enc, {3, 1})
 	size, valid := encoder_extent(&r, enc, target)
 	testing.expect(t, valid && size == [2]int{3, 1})
 	_, missing := encoder_extent(&r, enc, nil)

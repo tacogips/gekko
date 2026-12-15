@@ -28,7 +28,7 @@ quad_pixel_box :: m.quad_pixel_box
 emit_quads :: m.emit_quads
 encode_quads :: m.encode_quads
 
-ready :: proc(r: ^Renderer) -> bool {
+ready :: proc "contextless" (r: ^Renderer) -> bool {
 	return r != nil && r.state == .Ready && r.device != nil && r.queue != nil && r.pipeline != nil
 }
 
@@ -136,4 +136,10 @@ drain :: proc(r: ^Renderer) -> bool {
 	fence->commit()
 	fence->waitUntilCompleted()
 	return completed(fence)
+}
+
+// Restore clipping on a borrowed encoder without changing the host viewport.
+// The caller has already checked the attachment extent.
+reset_clip :: proc(enc: ^Encoder, pixels: [2]int) {
+	enc->setScissorRect({0, 0, NS.UInteger(pixels.x), NS.UInteger(pixels.y)})
 }

@@ -293,3 +293,8 @@ prepare :: proc(
 	out^ = res
 	return .None
 }
+
+// Check the painter binding without exposing native pipeline state.
+bound_to :: proc "contextless" (p: ^Painter, r: ^metal.Renderer) -> bool {
+	return r != nil && p != nil && p.ready && p.renderer == r && p.pipeline != nil
+}
