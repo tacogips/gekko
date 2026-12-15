@@ -23,6 +23,7 @@ complete log path of every command.
 """
 import json
 import os
+from collections import Counter
 import platform
 import re
 import shutil
@@ -234,6 +235,35 @@ def gate_proof(h):
     return rows, in_path
 
 
+def check_quint_mutants(h, spec):
+    source = Path(spec).read_text()
+    cases = [
+        ("group_ok", "g_key' = style,", "g_key' = (style + 1) % 7,"),
+        ("life_ok", """events' = if (owner) [e("R", "pix", 0)] else [],""", "events' = [],"),
+    ]
+    for name, old, new in cases:
+        if old not in source:
+            raise Gate(f"{name}: missing mutation site")
+        mutant = h.evidence / "quint" / f"{name}.qnt"
+        mutant.write_text(source.replace(old, new, 1))
+        witness = mutant.with_suffix(".itf.json")
+        log = h.run(f"quint-mutant-{name}", [
+            "quint", "run", mutant, "--backend", "rust", "--invariant", name,
+            "--max-samples", str(RANDOM_TRACES), "--max-steps", str(RANDOM_STEPS),
+            "--seed", str(QUINT_SEED), "--out-itf", witness,
+        ], expect_fail=True)
+        if (h.commands[-1]["exit"] != 1 or "error: Invariant violated" not in log
+                or not witness.is_file()):
+            raise Gate(f"{name}: expected an invariant violation with an ITF witness")
+        final = json.loads(witness.read_text())["states"][-1]
+        if name == "group_ok":
+            caught = final["op"] == "push" and final["g_key"] != final["styles"][-1]
+        else:
+            caught = final["op"] == "destroy" and final["prior_owner"] and not final["events"]
+        if not caught:
+            raise Gate(f"{name}: unrelated counterexample")
+
+
 def gate_quint(h):
     spec = f"{DIR}/Emphasis.qnt"
     h.run("quint-typecheck", [".raven/raven", "quint", "check", spec])
@@ -252,9 +282,27 @@ def gate_quint(h):
     rnd = sorted((qdir / "random").glob("*.itf.json"))
     if len(rnd) != RANDOM_TRACES:
         raise Gate(f"random traces: {len(rnd)} != {RANDOM_TRACES}")
+    traces = [(n, files[n]) for n in DIRECTED] + [(p.name[:-len(".itf.json")], p) for p in rnd]
+    ops, faults = Counter(), Counter()
+    for name, path in traces:
+        states = json.loads(path.read_text())["states"]
+        if path in rnd and len(states) != RANDOM_STEPS + 1:
+            raise Gate(f"{name}: expected {RANDOM_STEPS} transitions, got {len(states)-1}")
+        for state in states[1:]:
+            op = state["op"]
+            ops[op] += 1
+            # Count failures actually reached, not the requested injection.
+            # In particular, scratch allocation is absent without index copying.
+            if op == "rasterize":
+                faults.update(num(e["s"]) for e in state["events"] if e["k"] == "F")
+    if set(ops) != {"begin_run", "push", "finish", "abort", "rasterize", "destroy"}:
+        raise Gate(f"incomplete operation coverage: {ops}")
+    if set(faults) != {1, 2, 5, 6, 7, 8}:
+        raise Gate(f"incomplete fault coverage: {faults}")
     h.coverage["quint"] = {"seed": QUINT_SEED, "directed_traces": len(files), "random_traces": len(rnd),
-                           "max_steps": RANDOM_STEPS}
-    return [(n, files[n]) for n in DIRECTED] + [(p.name[:-len(".itf.json")], p) for p in rnd]
+                           "max_steps": RANDOM_STEPS, "operations": dict(ops), "fault_sites": dict(faults)}
+    check_quint_mutants(h, spec)
+    return traces
 
 
 def num(v):

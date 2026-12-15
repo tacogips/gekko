@@ -183,6 +183,30 @@ theorem floor_le (a : Int) (n : Nat) (hn : 0 < n) : floorDiv a n * (n : Int) ≤
   unfold floorDiv
   exact Int.ediv_mul_le a (by omega)
 
+/-- The ceiling is an upper bound: `a ≤ ceilDiv a n * n`. -/
+theorem le_ceil (a : Int) (n : Nat) (hn : 0 < n) : a ≤ ceilDiv a n * (n : Int) := by
+  unfold ceilDiv
+  have h := Int.ediv_mul_le (-a) (show (n : Int) ≠ 0 by omega)
+  rw [Int.neg_mul]
+  generalize (-a) / (n : Int) * (n : Int) = X at h ⊢
+  omega
+
+/-- A scratch buffer of at most `MAX_BITMAP_BYTES / 8` entries of 8 bytes fits the byte cap. -/
+theorem scratch_bound (n : Nat) (h : n ≤ 268435456 / 8) : n * 8 ≤ 268435456 := by
+  omega
+
+/-- A padded width beyond 16384 pixels is rejected as too large, never narrowed. -/
+theorem limit_reject_width (a b c d : Int) (h : 16384 < b - a) : limitCode a b c d = 2 := by
+  unfold limitCode
+  by_cases h1 : a.natAbs < 10000000 ∧ b.natAbs < 10000000 ∧ c.natAbs < 10000000 ∧ d.natAbs < 10000000
+  · have hn : ¬ (1 ≤ b - a ∧ b - a ≤ 16384 ∧ 1 ≤ d - c ∧ d - c ≤ 16384 ∧
+        (d - c).toNat ≤ 268435456 / (4 * (b - a).toNat)) := by
+      intro h'
+      have h2 := h'.2.1
+      omega
+    rw [ite_eq_left h1, ite_eq_right hn]
+  · rw [ite_eq_right h1]
+
 /-- Dyadic scale of the vectors: operands are numerators over 1024. -/
 def U : Nat := 1024
 
@@ -210,5 +234,96 @@ theorem box_scale_first (l r b t adv asc desc h d sx sy : Int)
     boxCode l r b t adv asc desc h d sx sy = 1 := by
   unfold boxCode
   rw [ite_eq_left hs]
+
+/-- A gap in the source remains a gap at every safe stop. -/
+theorem default_gap (ss : List Nat) (L : Nat) (d : Sty) (hv : Stops ss L)
+    (s : Nat) (hs : s ∈ ss) (rs : List (Run Sty)) (hw : Within L rs)
+    (gap : ∀ r ∈ rs, ¬ (r.lo ≤ s ∧ s < r.hi)) : effective ss d rs s = d := by
+  rw [project_style ss L d hv s hs rs hw]
+  clear hw
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    rw [lookup, ite_eq_right (gap r (by simp))]
+    exact ih (fun t ht => gap t (by simp [ht]))
+
+theorem collapsed_style (ss : List Nat) (d : Sty) (s : Nat) (r : Run Sty)
+    (rs : List (Run Sty)) (h : ceilStop ss r.lo = ceilStop ss r.hi) :
+    effective ss d (r :: rs) s = effective ss d rs s := by
+  unfold effective
+  rw [project_drop ss r rs (by omega)]
+
+/-- Every block starts at the preceding end, has positive length and differs
+from its predecessor. An empty suffix must land exactly at the terminal index. -/
+def Tiled {α : Type} (stop : Nat) : Nat → Option α → List (Nat × Nat × α) → Prop
+  | pos, _, [] => pos = stop
+  | pos, prev, (s, e, k) :: rest =>
+    pos = s ∧ s < e ∧ prev ≠ some k ∧ Tiled stop e (some k) rest
+
+theorem goBlocks_tiled {α : Type} [DecidableEq α] (xs : List α) :
+    ∀ (s c : Nat) (k : α) (prev : Option α), s < c → prev ≠ some k →
+      Tiled (c + xs.length) s prev (goBlocks s c k xs) := by
+  induction xs with
+  | nil => intro s c k prev lt ne; simp [goBlocks, Tiled, lt, ne]
+  | cons x xs ih =>
+    intro s c k prev lt ne
+    rw [List.length_cons, show c + (xs.length + 1) = c + 1 + xs.length by omega]
+    by_cases eq : x = k
+    · subst x
+      rw [goBlocks, ite_eq_left rfl]
+      exact ih s (c + 1) k prev (by omega) ne
+    · rw [goBlocks, ite_eq_right eq, Tiled]
+      exact ⟨rfl, lt, ne, ih c (c + 1) x (some k) (by omega)
+        (fun h => eq (Option.some.inj h).symm)⟩
+
+theorem blocks_tiled {α : Type} [DecidableEq α] (xs : List α) :
+    Tiled xs.length 0 none (blocks xs) := by
+  cases xs with
+  | nil => rfl
+  | cons x xs =>
+    rw [blocks, List.length_cons, Nat.add_comm]
+    exact goBlocks_tiled xs 0 1 x none (by decide) (by simp)
+
+theorem reject_dimensions (a b c d : Int)
+    (h : b - a < 1 ∨ 16384 < b - a ∨ d - c < 1 ∨ 16384 < d - c) :
+    limitCode a b c d = 2 := by
+  unfold limitCode
+  split
+  · split
+    · omega
+    · rfl
+  · rfl
+
+theorem reject_bytes (a b c d : Int)
+    (h : 268435456 / (4 * (b - a).toNat) < (d - c).toNat) :
+    limitCode a b c d = 2 := by
+  unfold limitCode
+  split
+  · split
+    · omega
+    · rfl
+  · rfl
+
+/-- Bound both strikes in exact, fixed-point coordinates. -/
+theorem strike_contained (l x r b y t k h off d : Int)
+    (hx : l ≤ x ∧ x ≤ r) (hy : b ≤ y ∧ y ≤ t) (hk : 0 ≤ k ∧ k ≤ h)
+    (ho : 0 ≤ off ∧ off ≤ d) :
+    l + min 0 (h*b) ≤ x + k*y + off ∧ x + k*y + off ≤ r + max 0 (h*t) + d := by
+  have low := Int.mul_le_mul_of_nonneg_left hy.1 hk.1
+  have high := Int.mul_le_mul_of_nonneg_left hy.2 hk.1
+  have left : min 0 (h*b) ≤ k*b := by
+    by_cases hb : 0 ≤ b
+    · have := Int.mul_nonneg hk.1 hb
+      omega
+    · have := Int.mul_le_mul_of_nonpos_right hk.2 (by omega : b ≤ 0)
+      omega
+  have right : k*t ≤ max 0 (h*t) := by
+    by_cases ht : 0 ≤ t
+    · have := Int.mul_le_mul_of_nonneg_right hk.2 ht
+      omega
+    · have := Int.mul_le_mul_of_nonpos_right hk.1 (by omega : t ≤ 0)
+      rw [Int.zero_mul] at this
+      omega
+  omega
 
 end Gekko.Text.Emphasis

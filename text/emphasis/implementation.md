@@ -2,27 +2,14 @@
 
 Implements the approved `design.md` (see `design-review.md`, verdict approved) in package `gekko_text` under `text/`.
 
-## Verification status (read this first)
+## Verification
 
-Earlier evidence run `.raven/text-emphasis-check.6r2kjqb1` passed (29 commands, 109/109 tests) before the review round. In this repair round **the shell denied `mise exec -- python -B text/emphasis/check.py`** (approval required), so the edits below are **unverified** (not compiled or run). The command node must rerun, in order:
-
-Repairs this round (source edits only):
-
-* `emphasis_ink_test.odin`: bold opaque width asserts strict `w_em > w_up`.
-* `emphasis_test.odin`: combining-mark ownership asserts exact `et_same`; direct-mode allocation count is exactly 1 (2 only if scratch was acquired); validation adds `-Inf` channel and scales, combined-error precedence and destroyed-line cases.
-* `check.py`: mutant suites run with `ODIN_TEST_THREADS=1` (removes the stale-style global data race); each mutant must fail inside its named test with no memory/validation diagnostics.
-* `CGContextConcatCTM` is called via the pinned `CG.ContextConcatCTM` binding (deviation 2 below is obsolete).
-
-Still open from `review.md`, not implemented: Metal clip/early-destroy/translucent readbacks, expanded shaping snapshot, ligature and RTL linear-oracle and `emph_union` tests, full-bitmap alpha comparisons, extra Lean theorems and vectors, Quint block-partition and destroy-fold invariants plus transition coverage, controls driven by real Odin output.
-
-```sh
-mise run build:raven
-mise exec -- python -B text/emphasis/check.py
-```
-
-Expect to iterate: the first real compile of `emphasis.odin`, the two Odin test files, the Lean files and the Quint model has not happened. Syntax or API mismatches (see "Highest-risk guesses") are plausible. The gate script fails closed, prints each command's exit code and full log path, and ends with `EMPHASIS CHECK PASS` or `EMPHASIS CHECK FAIL: <reason>`.
-
-Unchecked commands: `odin test text` (debug and speed), `odin test tests/imports`, consumer and bench builds, `deps.py` closure, `.raven/raven lean prove|olean`, `lean --run Vectors.lean`, `.raven/raven quint check`, `quint test|run --backend rust`, `otool -L`, the negative compile, the mutants and every measurement. No timing, work count, coverage or pixel number exists yet.
+See [tests.md](tests.md) for executed checks and remaining review items.
+The audited model now proves default gaps, collapsed projection, maximal
+contiguous blocks, strike containment and rejection at allocation boundaries.
+The Quint oracle stores input styles separately from the streaming cursor.
+It closes blocks at adjacent key changes and checks committed spans after
+every action. Destroy folds its events from the preceding pixel ownership.
 
 ## Files
 
@@ -59,25 +46,10 @@ Quint: `begin_run`, `push`, `finish`, `abort` against the real grouping helper; 
 
 ## Deviations from the design (deliberate, for review)
 
-1. **No refactor of `styled.odin` or `raster.odin`.** The design suggested sharing validation, plan, lookup and the measured union through compile-time specialization. Because nothing could be compiled here, I duplicated those small decisions in `emphasis.odin` and left the existing files untouched, which makes color-only compatibility trivially safe. Cost: duplicated logic that could drift. Equivalence is tested byte for byte against `rasterize_styled` and `rasterize`.
-2. **`CGContextConcatCTM` is bound locally** (`foreign import` of CoreGraphics, `link_name = "CGContextConcatCTM"`) because the pinned `core:sys/darwin/CoreGraphics` could not be inspected and no existing source uses it. If the package already exports `ContextConcatCTM`, the local binding can be replaced with it.
+1. **No refactor of `styled.odin` or `raster.odin`.** The design suggested sharing validation, plan, lookup and the measured union through compile-time specialization. The implementation duplicates those small decisions in `emphasis.odin` and leaves the existing files untouched, which makes color-only compatibility trivially safe. Cost: duplicated logic that could drift. Equivalence is tested byte for byte against `rasterize_styled` and `rasterize`.
+2. The implementation uses the pinned Core Graphics binding for context transforms.
 3. **Trace transport.** The design has the Odin side read ITF traces. This implementation has `check.py` flatten ITF into `STEP` scripts listed in `EMPHASIS_TRACE_MANIFEST` (one `<script> <observed-output>` pair per line), to avoid a JSON parser in the test. Step counts and every field are reconciled against the ITF in Python. Vector input rows are `IN <kind> <id> k=v ...`, output rows `OUT ...`; expected columns never reach Odin.
 4. **Direct index pointers.** The replay fixture's `direct` mode assumes Core Text exposes `RunGetStringIndicesPtr` for the fixture text; the adapter fails (not skips) if it does not. Copy-mode traces do not depend on this.
 5. **Lean arithmetic scope.** `Vectors.lean` models box arithmetic with exact integers over dyadic operands. `Styled.lookup` takes the first matching run while Odin takes the last record starting at or before the stop; they agree for valid disjoint input, which the vectors only generate.
 6. **Metal clips through ink and fractional-clip variants are not implemented**; the GPU test covers 1x and 2x, a fractional pen, transparent and opaque clears, line destroyed before upload, readback compared with an independent CPU source-over model within 2 bytes and angle, weight, neighbor checks on the readback. Add clipped draws if the clip rectangle convention (`metal.Rect`) is confirmed.
 7. **Production dependency export and `otool -L` baseline comparison** are reduced to: `deps.py` source list must be exactly `metal` and `text` before and after, the consumer must link only `/System` and `/usr/lib` libraries, and a negative compile must fail on `text.emph_box`. No stored baseline exists to diff against.
-
-## Highest-risk guesses (most likely first compile or run failures)
-
-* `ODIN_TEST_NAMES=gekko_text.<test>` name format used by the mutant gate (package name is `gekko_text`).
-* `math.nan_f64`, `math.inf_f64`, `math.nan_f32`, `math.inf_f32` spellings and `os.get_env_alloc`/`read_entire_file`/`write_entire_file` signatures copied from existing tests (the last three are used identically in `images/vectors_test.odin`).
-* Quint syntax details (`List(...)`, `.concat`, `.append`, tuple projection `._1`, `run ... = init.then(...)`), and Lean tactic details in `expand_goBlocks`, `limit_ok` and `Vectors.lean` list comprehensions. The first `.raven/raven lean prove` and `quint check` will show them.
-* Direct-mode replay depends on the native index pointer (item 4).
-* Tolerances in pixel tests (slant within 2 px with predicted > 4 px, weight within 25%, upright neighbors exact) are untested against real glyph rasterization.
-* The `-define:ODIN_TEST_NAMES` filtered test count (`Finished 3 tests`) and the log scrubbing patterns in `check_test_log` are modeled on `scene_paint/check.py`.
-
-## Handoff notes for the coordinator
-
-* Mutation discipline in `check.py`: copy `text/` and `metal/` to the evidence directory, run the three named tests unmodified first (must report three passing tests), then apply one isolated edit per mutant (`EMPH_SHEAR :: 0.0`, drop the extra strike, leak the previous record's flags into the default style), requiring exit failure and the exact diagnostic (`slant centroid`, `weight coverage`, `neighbor pixels`). Tests use independent design constants (`DESIGN_SHEAR`, `design_bold`) so the mutated constant cannot redefine the expectation. Comparison and proof controls name the exact vector id and field, trace step and field, and theorem (`limit_ok`).
-* Quint commands follow review note 1: `quint test --backend rust --out-itf` for named `run ...Test` scripts and `quint run --backend rust --invariant safe --out-itf` for seeded traces.
-* Run `mise run test` on integration as stated; `text/emphasis/check.py` is not wired into `mise.toml` (no edit was requested).
