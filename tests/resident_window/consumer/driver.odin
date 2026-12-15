@@ -23,11 +23,6 @@ Cg_Point :: struct {
 	x, y: f64,
 }
 
-Objc_Super :: struct {
-	receiver:    rawptr,
-	super_class: rawptr,
-}
-
 @(default_calling_convention = "c")
 foreign objc_runtime {
 	@(link_name = "objc_setAssociatedObject")
@@ -36,8 +31,6 @@ foreign objc_runtime {
 	rt_get_associated :: proc(object, key: rawptr) -> rawptr ---
 	@(link_name = "object_getClass")
 	rt_object_class :: proc(object: rawptr) -> rawptr ---
-	@(link_name = "objc_msgSendSuper")
-	rt_msg_send_super :: proc(super: ^Objc_Super, op: ObjC.SEL) ---
 }
 
 // ---- deallocation witnesses ----------------------------------------------------------------
@@ -66,8 +59,8 @@ imp_sentinel_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
 			g_deallocated[k] += 1
 		}
 	}
-	sup := Objc_Super{receiver = self, super_class = g_nsobject}
-	rt_msg_send_super(&sup, ObjC.sel_registerName("dealloc"))
+	sup := ObjC.objc_super{receiver = ObjC.id(self), super_class = ObjC.Class(g_nsobject)}
+	ObjC.objc_msgSendSuper(&sup, ObjC.sel_registerName("dealloc"))
 }
 
 witness_register :: proc() -> bool {
