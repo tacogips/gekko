@@ -73,10 +73,15 @@ REQUIRED_THEOREMS = [
     "growLine_length", "growLine_total", "growLine_no_deficit", "growLine_reservation",
     "growLine_shortage", "growLine_slack", "growLine_capped",
 ]
-REFERENCE_FILES = [
-    ".raven/layout-reference/emaki/odin/drawing_window/layout.odin",
-    ".raven/layout-reference/bukko/odin/library_window/controller/layout.odin",
-]
+# Source provenance only. The executable comparison lives in oracle.py.
+# emaki 2d90464347a1ea699246e84a24d2b3bc50956b0b
+# bukko de74547bd2a2e38bcb9f0675da826093aece0eec
+REFERENCE_FILES = {
+    ".raven/layout-reference/emaki/odin/drawing_window/layout.odin":
+        "9c4afd0da02cd25f626dd9283e78ebcbb919d0cba8cf3dd6eb4e02cf3c9cd354",
+    ".raven/layout-reference/bukko/odin/library_window/controller/layout.odin":
+        "99a54f3f7d192b648c1f96402155460d30e8be4c3c2030fe9e440ad091bff43c",
+}
 
 # Reviewed direct imports per source file.
 IMPORTS = {
@@ -117,6 +122,17 @@ class Gate(Exception):
 
 def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def reference_hashes(root, required):
+    if not required and not (root / ".raven/layout-reference").exists():
+        return {}
+    observed = {}
+    for rel, expected in REFERENCE_FILES.items():
+        if not (root / rel).is_file() or sha256(root / rel) != expected:
+            raise Gate(f"missing or modified layout reference: {rel}")
+        observed[rel] = expected
+    return observed
 
 
 def load_oracle():
@@ -999,6 +1015,8 @@ def main():
         pinned = {rel: sha256(REPO / rel) for rel in sorted(
             str(p.relative_to(REPO)) for p in (REPO / "layout").rglob("*")
             if p.is_file() and p.suffix in (".odin", ".lean", ".qnt", ".py", ".md"))}
+        required = os.environ.get("GEKKO_REQUIRE_LAYOUT_REFERENCES") == "1"
+        refs = reference_hashes(REPO, required)
         orc = load_oracle()
         gate_tools(h)
         check_hygiene(h)
@@ -1015,7 +1033,10 @@ def main():
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")
         h.coverage["pinned_sources"] = len(pinned)
         h.notes["source_hashes"] = pinned
-        h.notes["reference_hashes"] = {rel: sha256(REPO / rel) for rel in REFERENCE_FILES}
+        if reference_hashes(REPO, required) != refs:
+            raise Gate("layout reference set changed during verification")
+        h.notes["reference_hashes"] = refs
+        h.notes["reference_pins"] = REFERENCE_FILES
         ok = True
     except Gate as e:
         error = str(e)

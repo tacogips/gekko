@@ -17,7 +17,7 @@ with log.open("w") as out:
         for command in commands:
             print("$ mise", *command, file=out, flush=True)
             result = subprocess.run(["mise", *command], stdout=out, stderr=subprocess.STDOUT,
-                                    env=dict(os.environ, MISE_JOBS="1"))
+                                    env=dict(os.environ, MISE_JOBS="1", GEKKO_REQUIRE_LAYOUT_REFERENCES="1"))
             print("exit", result.returncode, file=out, flush=True)
             if result.returncode:
                 break

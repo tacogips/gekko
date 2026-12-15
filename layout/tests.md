@@ -334,3 +334,13 @@ Read-only checks done instead:
 Remaining for the coordinator: run `python3 -B layout/check.py`, keep the `evidence:` path and the
 exit status, and treat the first failure in `.raven/layout-check.log` as the work list. The last
 log on disk (`.raven/layout.hq3a2lxq`) predates the edits in the status section above.
+
+### Standalone builds and source provenance
+
+The standalone gate exercises both client geometries against the independent
+oracle in this repository. It records the upstream digests in `reference_pins`.
+Only files actually read and verified are listed in `reference_hashes`.
+When `.raven/layout-reference` exists, both original files must match their
+pinned revisions before and after the run. The Riela layout workflow sets
+`GEKKO_REQUIRE_LAYOUT_REFERENCES=1` to require the prepared originals even
+if the entire directory is missing. Neither mode changes the test corpus.
