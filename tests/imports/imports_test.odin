@@ -1,0 +1,23 @@
+#+build darwin
+#+test
+package imports
+
+// Odin type-checks test declarations in imported packages during downstream
+// tests. Import the public packages with the defaults a new application gets.
+import "core:testing"
+import _ "../../bridge"
+import _ "../../gpu"
+import _ "../../images"
+import _ "../../ime"
+import _ "../../pasteboard"
+import _ "../../paths"
+import _ "../../shapes"
+import surface "../../surface"
+import _ "../../text"
+import _ "../../ui"
+import _ "../../window"
+
+@(test)
+default_imports :: proc(t: ^testing.T) {
+	testing.expect(t, !surface.SURFACE_TEST_HOOKS)
+}

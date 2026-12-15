@@ -73,6 +73,7 @@ IMPORTS = {
     "surface/surface_test.odin": {"base:intrinsics", "base:runtime", "core:math", "core:testing",
                                   "core:time", "../gpu", "../metal", "core:sys/darwin/Foundation",
                                   "vendor:darwin/Metal"},
+    "surface/consumer/import_test.odin": {"core:testing"},
     "surface/consumer/main.odin": {"base:intrinsics", "base:runtime", "core:fmt", "core:mem", "core:os",
                                    "core:time", "../../gpu", "../../metal", "..",
                                    "core:sys/darwin/Foundation", "vendor:darwin/Metal"},
@@ -195,7 +196,7 @@ def check_hygiene(h):
         text = path.read_text()
         if not re.search(r"^#\+test\s*$", text, re.M):
             raise Gate(f"{path.name}: missing the #+test tag")
-        count += len(re.findall(r"^@\(test\)\s*$", text, re.M))
+        count += len(re.findall(r"^[ \t]*@\(test\)\s*$", text, re.M))
     if count == 0:
         raise Gate("zero tests found")
     h.coverage["test_count"] = count
@@ -452,6 +453,12 @@ def gate_normal_builds(h):
         h.run(f"consumer-build-{mode}", odin_cmd("build", "surface/consumer", mode, exe, dep), mode=mode)
         check_closure(h, dep, "consumer", f"consumer-{mode}")
         check_otool(h, exe, f"consumer-{mode}")
+        # Odin checks imported test declarations during downstream tests.
+        test = fresh(h.evidence / "bin" / f"consumer-test-{mode}")
+        log = h.run(f"consumer-test-{mode}", odin_cmd(
+            "test", "surface/consumer", mode, test, extra=["-define:ODIN_TEST_INLINE=true",
+            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]), mode=mode)
+        check_test_log(log, 1, f"consumer-test-{mode}")
         out = h.run(f"consumer-run-{mode}", [exe], mode=mode)
         m = re.search(r"^CONSUMER ok=(\d) outstanding=(\d+) code=(\d+)$", out, re.M)
         if not m or m.group(1) != "1" or m.group(2) != "0" or m.group(3) != "0":

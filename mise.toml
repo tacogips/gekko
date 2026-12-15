@@ -185,6 +185,9 @@ python "$deps" window --require metal --forbid bridge
 python "$deps" paths --require metal --forbid window
 python "$deps" text --require metal --forbid window
 python "$deps" ime --require text --forbid window
+mkdir -p .raven
+out=$(mktemp -d .raven/imports.XXXXXXXX)
+odin test tests/imports -vet -out:"$out/test"
 '''
 
 [tasks."bench:quad-pair"]
