@@ -1,0 +1,44 @@
+"""Regression for Odin test builds enabling tests in imported packages."""
+import json
+from pathlib import Path
+import runpy
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+gate = runpy.run_path(str(ROOT / "scene_paint/check.py"))
+PROD = ["bridge/bridge.odin", "metal/renderer.odin", "scene_paint/decide.odin",
+        "text/composite.odin", "ui/scene.odin", "window/session.odin"]
+IMPORTED = ["bridge/boundary_test.odin", "text/interleave_test.odin", "paths/geometry.odin"]
+
+
+class CompilerInputs(unittest.TestCase):
+    def check(self, kind, files):
+        scratch = ROOT / ".raven"
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as work:
+            inputs = Path(work) / "inputs.json"
+            sources = [str((ROOT / f).resolve(strict=True)) for f in files]
+            inputs.write_text(json.dumps({"source_files": sources}))
+            harness = SimpleNamespace(odin_root=Path(work), notes={})
+            gate["check_closure"](harness, inputs, kind, kind)
+
+    def test_imported_tests_do_not_replace_local_tests(self):
+        self.check("test", PROD + IMPORTED + ["scene_paint/adapter_test.odin"])
+        with self.assertRaisesRegex(gate["Gate"], "no scene_paint tests"):
+            self.check("test", PROD + IMPORTED)
+
+    def test_no_test_inputs_outside_odin_test(self):
+        for kind, extra in [("package", []), ("consumer", ["scene_paint/consumer/main.odin"])]:
+            with self.subTest(kind=kind):
+                self.check(kind, PROD + extra)
+                for leak in ["bridge/boundary_test.odin", "scene_paint/adapter_test.odin"]:
+                    with self.assertRaisesRegex(gate["Gate"], "includes a test source"):
+                        self.check(kind, PROD + extra + [leak])
+                with self.assertRaisesRegex(gate["Gate"], "unexpected packages"):
+                    self.check(kind, PROD + extra + ["paths/geometry.odin"])
+
+
+if __name__ == "__main__":
+    unittest.main()

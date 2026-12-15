@@ -382,13 +382,12 @@ CLOSURES = {
     "bench": {"scene_paint/bench", "scene_paint", "metal", "ui", "bridge", "text", "window"},
     "replay": {"scene_paint/replay", "scene_paint", "metal", "ui", "bridge", "text", "window",
                "vendor/raven/quint-odin"},
-    "test": {"scene_paint", "metal", "ui", "bridge", "text", "window"},
+    # odin test enables dependency tests too. text/interleave_test.odin imports paths.
+    "test": {"scene_paint", "metal", "ui", "bridge", "text", "window", "paths"},
 }
-ROOT_DIRS = {"package": "scene_paint", "consumer": "scene_paint/consumer", "smoke": "scene_paint/smoke",
-             "bench": "scene_paint/bench", "replay": "scene_paint/replay", "test": "scene_paint"}
 
 
-def check_closure(h, depfile, kind, label, tests_expected=False):
+def check_closure(h, depfile, kind, label):
     if not Path(depfile).is_file():
         raise Gate(f"{label}: no dependency export {depfile}")
     sources = json.loads(Path(depfile).read_text())["source_files"]
@@ -403,9 +402,13 @@ def check_closure(h, depfile, kind, label, tests_expected=False):
                 raise Gate(f"{label}: unexpected source {rel}")
             dirs.add(str(rel.parent))
             if rel.name.endswith("_test.odin"):
-                if str(rel.parent) != ROOT_DIRS[kind]:
+                if kind != "test":
                     raise Gate(f"{label}: dependency includes a test source: {rel}")
-                test_files.append(str(rel))
+                header = real.read_text().splitlines()
+                if "#+test" not in header[:3]:
+                    raise Gate(f"{label}: missing test build constraint: {rel}")
+                if rel.parent == Path("scene_paint"):
+                    test_files.append(str(rel))
         elif not real.is_relative_to(root):
             raise Gate(f"{label}: unexpected external source {real}")
     want = CLOSURES[kind]
@@ -413,8 +416,8 @@ def check_closure(h, depfile, kind, label, tests_expected=False):
         raise Gate(f"{label}: local closure {sorted(dirs)} lacks {sorted(want - dirs)}")
     if dirs - want:
         raise Gate(f"{label}: unexpected packages {sorted(dirs - want)}")
-    if bool(test_files) != tests_expected:
-        raise Gate(f"{label}: test files in closure: {test_files}")
+    if kind == "test" and not test_files:
+        raise Gate(f"{label}: no scene_paint tests in compiler inputs")
     h.notes.setdefault("closures", {})[label] = sorted(dirs)
 
 
@@ -702,7 +705,7 @@ def gate_tests_and_replay(h, oracle, traces):
         pix.mkdir()
         log, dep = run_tests(h, mode, oracle, f"unit-{mode}", evidence=pix)
         check_test_log(log, h.test_count, f"unit-{mode}")
-        check_closure(h, dep, "test", f"test-{mode}", tests_expected=True)
+        check_closure(h, dep, "test", f"test-{mode}")
         h.coverage[f"tests_{mode}"] = h.test_count
         check_pixel_evidence(h, pix, mode)
         exe = fresh(h.evidence / "bin" / f"replay-{mode}")

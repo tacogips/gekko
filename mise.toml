@@ -86,7 +86,7 @@ run = "python -B gputest/check.py"
 [tasks."test:scene-paint"]
 description = "Verify text composition, capture, native presentation and scene painter lifetime"
 depends = ["build:raven"]
-run = "python -B scene_paint/check.py"
+run = ["python -B tests/scene_closure.py", "python -B scene_paint/check.py"]
 
 [tasks."test:layout"]
 depends = ["build:raven"]
