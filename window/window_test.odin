@@ -1,3 +1,4 @@
+#+test
 package window
 
 // Windowless tests: the fake backend replaces every native effect, so nothing here

@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 // Lifecycle and rejection paths of Renderer / encode_quads. Nothing here presents or

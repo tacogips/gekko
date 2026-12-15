@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 // Ordered instanced batching: exact encoded counters plus device readback compared against

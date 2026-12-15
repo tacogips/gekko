@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 // Differential tests for the CPU packing variants in pack.odin.

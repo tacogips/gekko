@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 // Boundary and differential tests for the CPU coverage rules (design.md invariants 1-3).

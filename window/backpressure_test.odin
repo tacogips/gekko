@@ -1,3 +1,4 @@
+#+test
 package window
 
 // Windowless acceptance tests for host-initiated frame deferral (`window.defer_frame`).

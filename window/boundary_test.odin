@@ -1,3 +1,4 @@
+#+test
 package window
 
 // Boundary and differential tests for the pure procedures. Each differential test

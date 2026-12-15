@@ -1,3 +1,4 @@
+#+test
 package window
 
 // Corrective-pass tests: lifetime, callback gating and reentrancy during fronting.

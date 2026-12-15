@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 import "core:math"

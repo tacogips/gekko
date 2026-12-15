@@ -1,3 +1,4 @@
+#+test
 package gekko_metal
 
 // Offscreen GPU readback: the same encode_quads pass as the window path, rendered into

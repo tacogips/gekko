@@ -1,3 +1,4 @@
+#+test
 #+build darwin
 package gekko_gpu
 

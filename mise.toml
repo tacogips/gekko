@@ -204,13 +204,14 @@ deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" layout --forbid-tests-under layout --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" ui --forbid metal --forbid window
-python "$deps" metal --forbid ui --forbid window
+python "$deps" gpu --require metal --forbid-tests-under gpu --forbid-tests-under metal
+python "$deps" metal --forbid-tests-under metal --forbid ui --forbid window
 python "$deps" bridge --require ui --require metal
-python "$deps" window --require metal --forbid bridge
+python "$deps" window --forbid-tests-under window --require metal --forbid bridge
 python "$deps" quad_store --require gpu --forbid window --forbid ui
 python "$deps" gputest --require gpu --forbid window --forbid ui
 python "$deps" atlas --require gpu --forbid window --forbid ui
-python "$deps" paths --require metal --forbid window
+python "$deps" paths --forbid-tests-under paths --require metal --forbid window
 python "$deps" text --require metal --forbid window --forbid paths
 python "$deps" ime --require text --forbid window
 mkdir -p .raven
