@@ -160,3 +160,7 @@ python "$deps" paths --require metal --forbid window
 python "$deps" text --require metal --forbid window
 python "$deps" ime --require text --forbid window
 '''
+
+[tasks."bench:quad-pair"]
+description = "Compare exact Metal pixels and timings with the batched renderer"
+run = "python -B bench/quads/paired.py"

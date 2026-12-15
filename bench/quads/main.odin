@@ -13,10 +13,11 @@ W :: 1600
 H :: 1200
 SAMPLES :: 61
 WARMUP :: 10
+PAIRED :: #config(GEKKO_PAIRED_QUADS, false)
 
 // The baseline is compiled from Git in a separate collection. Both encoders
 // use one Metal queue and render target. Reverse submission order each pair.
-run :: proc(r: ^m.Renderer, prev: ^old.Renderer, tex: ^MTL.Texture, quads: []m.Quad) {
+run :: proc(r: ^m.Renderer, prev: ^old.Renderer, tex: ^MTL.Texture, quads: []m.Quad, scene := "solid") {
 	legacy := make([]old.Quad, len(quads))
 	defer delete(legacy)
 	for q, i in quads {
@@ -24,6 +25,16 @@ run :: proc(r: ^m.Renderer, prev: ^old.Renderer, tex: ^MTL.Texture, quads: []m.Q
 	}
 	cpu, gpu: [2][SAMPLES]f64
 	stats: m.Encode_Stats
+	visible := 0
+	when PAIRED {
+		for q in legacy {
+			if _, ok := old.quad_pixel_box(q, W, H, W, H); ok {
+				visible += 1
+			}
+		}
+	} else {
+		visible = len(quads)
+	}
 	pixels: [2]^MTL.Buffer
 	defer for buf in pixels {if buf != nil {buf->release()}}
 	for i in -WARMUP ..= SAMPLES {
@@ -65,12 +76,16 @@ run :: proc(r: ^m.Renderer, prev: ^old.Renderer, tex: ^MTL.Texture, quads: []m.Q
 	before := ([^]byte)(pixels[0]->contents())[:W*H*4]
 	after := ([^]byte)(pixels[1]->contents())[:W*H*4]
 	ensure(slice.equal(before, after), "Pixel mismatch between encoders")
-	ensure(stats.visible == u64(len(quads)) && stats.bytes == stats.visible * 32)
+	ensure(stats.visible == u64(visible) && stats.bytes == stats.visible * 32)
 	ensure(stats.draws == (stats.visible + m.QUAD_BATCH_CAPACITY - 1) / m.QUAD_BATCH_CAPACITY)
 	for mode in 0 ..< 2 {
 		slice.sort(cpu[mode][:])
 		slice.sort(gpu[mode][:])
 		draws := len(quads) if mode == 0 else int(stats.draws)
+		when PAIRED {
+			draws = (visible + old.QUAD_BATCH_CAPACITY - 1) / old.QUAD_BATCH_CAPACITY if mode == 0 else int(stats.draws)
+			fmt.printf("%s,%d,", scene, visible)
+		}
 		fmt.printfln("%d,%d,%d,%.3f,%.3f,%.3f,%.3f", len(quads), mode, draws,
 			cpu[mode][30], cpu[mode][57], gpu[mode][30], gpu[mode][57])
 	}
@@ -106,8 +121,28 @@ main :: proc() {
 		q.clip = {0,0,W,H}
 		q.rgba = {f32((i+1)%7)/7, f32(i%11)/11, f32(i%19)/19, 0.65}
 	}
-	fmt.println("visible,mode,draws,cpu_median_us,cpu_p95_us,gpu_median_us,gpu_p95_us")
+	when PAIRED {
+		fmt.println("scene,visible,inputs,mode,draws,cpu_median_us,cpu_p95_us,gpu_median_us,gpu_p95_us")
+	} else {
+		fmt.println("visible,mode,draws,cpu_median_us,cpu_p95_us,gpu_median_us,gpu_p95_us")
+	}
 	for n in ([?]int{0,1,32,126,127,128,1024,4096,16384}) {
 		run(&r, &prev, tex, quads[:n])
+	}
+	when PAIRED {
+		// Fractional coverage, partial clipping, transparent overlaps and holes.
+		for &q, i in quads {
+			q.bounds.x -= 0.5
+			q.bounds.y += 0.25
+			q.clip = {8.5, 9.5, W-17, H-19}
+			if i % 5 == 0 {q.clip.width = 0}
+			if i % 7 == 0 {q.bounds.x = -48}
+			if i % 11 == 0 {q.rgba.a = 0}
+		}
+		for n in ([?]int{128, 1024, 4096, 16384}) {
+			run(&r, &prev, tex, quads[:n], "clipped")
+		}
+		for &q in quads {q.clip.width = 0}
+		run(&r, &prev, tex, quads[:], "culled")
 	}
 }
