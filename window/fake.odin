@@ -25,6 +25,7 @@ Fake_Op :: enum u8 {
 	Frame_Attach,
 	Frame_Commit,
 	Frame_Abandon,
+	Update,
 }
 
 Ledger_Entry :: struct {
@@ -50,6 +51,7 @@ Fake :: struct {
 	complete_on_commit: int, // 0 none, 1 completes ok during commit, 2 completes with an error
 	loop_script:     proc(w: ^Window, f: ^Fake),
 	front_script:    proc(w: ^Window, f: ^Fake), // runs inside front, as a reentrant native call
+	update_script:   proc(w: ^Window, f: ^Fake), // runs inside the resident owner update
 	renderer:        gm.Renderer, // never initialized: state Empty
 	user:            rawptr, // free for the test or replay driver
 }
@@ -170,6 +172,13 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		},
 		frame_abandon = proc(b: ^Backend, w: ^Window) {
 			fake_note(fake_of(b), .Frame_Abandon)
+		},
+		update = proc(b: ^Backend, w: ^Window) {
+			f := fake_of(b)
+			fake_note(f, .Update)
+			if f.update_script != nil {
+				f.update_script(w, f)
+			}
 		},
 	}
 }

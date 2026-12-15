@@ -248,6 +248,9 @@ Backend :: struct {
 	frame_attach: proc(b: ^Backend, w: ^Window) -> bool, // recheck status, present, add completion block
 	frame_commit: proc(b: ^Backend, w: ^Window),
 	frame_abandon: proc(b: ^Backend, w: ^Window),
+	// Optional owner-side display refresh used only by the resident driver, outside every
+	// callback. Nil means nothing to do.
+	update:       proc(b: ^Backend, w: ^Window),
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
