@@ -41,6 +41,13 @@ color_target :: proc(pass: ^Pass) -> ^Target {
 	return pass->colorAttachments()->object(0)->texture()
 }
 
+// Logical layout may be stale after a resize. Query the actual attachment
+// before reserving a frame or calculating its scale.
+target_size :: proc(target: ^Target) -> [2]int {
+	if target == nil {return {}}
+	return {int(target->width()), int(target->height())}
+}
+
 Pass_Error :: enum {None, Invalid_Target, Unavailable, Already_Submitted}
 
 // Validation never opens an encoder. Zero-work callers can skip the descriptor too.
@@ -50,7 +57,7 @@ check_overlay :: proc(r: ^Renderer, cmd: ^Command, target: ^Target, size: [2]int
 	if cmd->status() != .NotEnqueued {return .Already_Submitted}
 	if target->pixelFormat() != m.PIXEL_FORMAT || target->sampleCount() != 1 ||
 	   target->textureType() != ._2D || .RenderTarget not_in target->usage() ||
-	   size.x != int(target->width()) || size.y != int(target->height()) {
+	   size != target_size(target) {
 		return .Invalid_Target
 	}
 	if target->storageMode() == .Memoryless {return .Unavailable}
@@ -107,10 +114,17 @@ restore_full :: proc(enc: ^Encoder, pixels: [2]int) {
 begin_clear :: proc(r: ^Renderer, cmd: ^Command, pass: ^Pass, size: [2]int, clear: Clear_Color) -> ^Encoder {
 	if check_overlay(r, cmd, color_target(pass), size) != .None {return nil}
 	color := pass->colorAttachments()->object(0)
+	old_load, old_store, old_clear := color->loadAction(), color->storeAction(), color->clearColor()
 	color->setLoadAction(.Clear)
 	color->setStoreAction(.Store)
 	color->setClearColor(clear)
-	return cmd->renderCommandEncoderWithDescriptor(pass)
+	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	if enc == nil {
+		color->setLoadAction(old_load)
+		color->setStoreAction(old_store)
+		color->setClearColor(old_clear)
+	}
+	return enc
 }
 
 // Open a preserving overlay on the caller's validated attachment. Restore the
