@@ -224,53 +224,89 @@ window_delegate_class :: proc() -> NS.Class {
 
 delegate_window :: proc "contextless" (self: rawptr) -> ^Window {
 	slot := slot_for(self, DELEGATE_IVAR)
-	if slot == nil {
+	if slot == nil || slot^ == nil {
 		return nil
 	}
-	return slot^
+	w := slot^
+	// A stale or foreign sender never reaches reused session storage: the session must be
+	// bound and must own exactly this delegate instance.
+	if !w.native_state.bound || rawptr(w.native_state.window_delegate) != self {
+		return nil
+	}
+	return w
+}
+
+// True when the notification names the window this session owns. Called inside the
+// callback's autorelease pool.
+note_is_window :: proc(w: ^Window, note: ^NS.Notification) -> bool {
+	return note != nil && w.native_state.window != nil && rawptr(note->object()) == rawptr(w.native_state.window)
 }
 
 imp_will_close :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
+	if note == nil {
+		return
+	}
 	w := delegate_window(self)
 	if w == nil {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	if !note_is_window(w, note) {
+		return
+	}
 	window_native_closed(w)
 }
 
 imp_did_become_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
+	if note == nil {
+		return
+	}
 	w := delegate_window(self)
 	if w == nil {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	if !note_is_window(w, note) {
+		return
+	}
 	focus_sync(w)
 }
 
 imp_did_resign_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
+	if note == nil {
+		return
+	}
 	w := delegate_window(self)
 	if w == nil {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	if !note_is_window(w, note) {
+		return
+	}
 	focus_sync(w)
 }
 
 imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
+	if note == nil {
+		return
+	}
 	w := delegate_window(self)
 	if w == nil {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	if !note_is_window(w, note) {
+		return
+	}
 	window_geometry_changed(w)
 }
 

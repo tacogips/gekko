@@ -1,3 +1,4 @@
+#+private
 package window
 
 // Production Backend: native resource slots and loop control for AppKit + MetalKit.
@@ -31,6 +32,91 @@ appkit_backend := Backend {
 	frame_attach = ak_frame_attach,
 	frame_commit = ak_frame_commit,
 	frame_abandon = ak_frame_abandon,
+}
+
+// ---- resident variant ------------------------------------------------------------------
+//
+// The production backend for `run_resident`. It differs from `appkit_backend` in exactly
+// three entries: preflight only inspects an existing accessory application and never
+// changes policy, detach also orders a still-open window out after the ordinary detach, and
+// update refreshes display state from the owner. The loop entries stay but are never used.
+
+resident_backend := Backend {
+	preflight    = ak_resident_preflight,
+	acquire      = ak_acquire,
+	release      = ak_release,
+	quiesce      = ak_quiesce,
+	detach       = ak_resident_detach,
+	close_native = ak_close_native,
+	prepare_loop = ak_prepare_loop,
+	front        = ak_front,
+	sample       = ak_sample,
+	display      = ak_display,
+	run_loop     = ak_run_loop,
+	loop_stop    = ak_loop_stop,
+	loop_wake    = ak_loop_wake,
+	native       = ak_native,
+	renderer     = ak_renderer,
+	frame_begin  = ak_frame_begin,
+	frame_attach = ak_frame_attach,
+	frame_commit = ak_frame_commit,
+	frame_abandon = ak_frame_abandon,
+	update       = ak_update,
+}
+
+foreign import resident_system "system:System.framework"
+
+@(private = "file", default_calling_convention = "c")
+foreign resident_system {
+	dlsym :: proc(handle: rawptr, name: cstring) -> rawptr ---
+}
+
+RESIDENT_POLICY_ACCESSORY :: 1 // NSApplicationActivationPolicyAccessory
+
+// The application singleton if one already exists. Never creates it: reading the NSApp
+// global does not call sharedApplication.
+existing_app :: proc() -> ^NS.Object {
+	p := dlsym(rawptr(~uintptr(1)), "NSApp") // RTLD_DEFAULT
+	if p == nil {
+		return nil
+	}
+	return (^^NS.Object)(p)^
+}
+
+// Rechecks main thread, an existing accessory application and that no external loop is
+// running. Changes nothing.
+ak_resident_preflight :: proc(b: ^Backend) -> Failure {
+	if !bool(NS.Thread.isMainThreadStatic()) {
+		return .Not_Main_Thread
+	}
+	app := existing_app()
+	if app == nil {
+		return .Bad_Config
+	}
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) {
+		return .Bad_Config
+	}
+	if intrinsics.objc_send(bool, app, "isRunning") {
+		return .Nested_Run
+	}
+	return .None
+}
+
+// Ordinary detach first, so bound callbacks are disconnected. Only then is a window that is
+// still open ordered out: the synchronous resign and tracking messages that causes find no
+// bound session. A natively closed window is already out.
+ak_resident_detach :: proc(b: ^Backend, w: ^Window) {
+	ak_detach(b, w)
+	ns := &w.native_state
+	if .View in w.acquired && !w.native_closed && ns.window != nil {
+		ns.window->orderOut(nil)
+	}
+}
+
+ak_update :: proc(b: ^Backend, w: ^Window) {
+	if app := existing_app(); app != nil {
+		intrinsics.objc_send(nil, app, "updateWindows")
+	}
 }
 
 ak_preflight :: proc(b: ^Backend) -> Failure {
@@ -415,6 +501,11 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	context = runtime.default_context()
 	w := (^Window)(user_data)
 	if w == nil || w.phase == .Closed || w.phase == .New {
+		return
+	}
+	// Only the timer this session currently owns may poll or retry; an old sender must not
+	// touch reused storage.
+	if !w.native_state.bound || timer == nil || w.native_state.timer != timer {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()

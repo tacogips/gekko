@@ -103,6 +103,16 @@ window_acquire_next :: proc(w: ^Window) -> bool {
 // or failure during init still pairs with the close hook. On success dispatch is
 // enabled and the window fronted.
 window_enter_init :: proc(w: ^Window) -> bool {
+	if !window_init_hook(w) {
+		return false
+	}
+	return window_go_live(w)
+}
+
+// The init half of `window_enter_init`: entry is recorded and the host hook runs. True means
+// accepted and not stopped; dispatch is still disabled. The resident driver calls this and
+// `window_go_live` separately so it can observe between them.
+window_init_hook :: proc(w: ^Window) -> bool {
 	if w.phase != .Starting || w.stopped || w.acquired != SLOTS_ALL || w.init_entered {
 		return false
 	}
@@ -123,7 +133,7 @@ window_enter_init :: proc(w: ^Window) -> bool {
 		return false // invalidated or closed during init
 	}
 	w.init_ok = true
-	return window_go_live(w)
+	return true
 }
 
 call_init :: proc(w: ^Window, ctx: runtime.Context, native: Native, renderer: ^gm.Renderer) -> bool {

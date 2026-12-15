@@ -97,7 +97,7 @@ depends = ["build:raven"]
 run = "python -B status_item/check.py"
 
 [tasks.test]
-depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -173,6 +173,11 @@ run = [
   "sh window/check-deferral.sh",
   "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",
 ]
+
+[tasks."verify:resident-window"]
+description = "Verify window reopen, menu events, GPU drain and teardown on macOS"
+depends = ["build:raven"]
+run = "python3 -B tests/resident_window/check.py"
 
 [tasks."smoke:window"]
 depends = ["test:window"]

@@ -108,6 +108,17 @@ on-demand drawing and GPU completion tracking. Run `mise run test:window`
 for windowless checks and `mise run smoke:window` to open, exercise and
 close the demo in an interactive macOS session.
 
+For a menu bar app, use [`window.run_resident`](window/resident.odin)
+on the main thread after creating the accessory application. The turn
+callback pumps the app's event source with a positive wait. It can open
+one window, close it and open another without removing the status item.
+Keep each window's hook context alive through its `Ended` notification.
+During `Draining`, the window is unavailable while pending work finishes.
+
+See the [external consumer](tests/resident_window/consumer/main.odin)
+and run `mise run verify:resident-window` for the native lifecycle tests,
+Lean checks and Quint replay.
+
 ## Metal vector paths
 
 The [paths package](paths/design.md) fills and strokes line segments,

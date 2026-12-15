@@ -101,13 +101,26 @@ current_metrics :: proc(w: ^Window) -> (Metrics, bool) {
 @(private = "file")
 g_run_active: u32
 
+// The process-wide guard shared by `run` and `run_resident`. A true claim must be paired
+// with one release; a false claim owns nothing.
+@(private = "package")
+run_claim :: proc() -> bool {
+	_, ok := sync.atomic_compare_exchange_strong(&g_run_active, 0, 1)
+	return ok
+}
+
+@(private = "package")
+run_release :: proc() {
+	sync.atomic_store(&g_run_active, 0)
+}
+
 // Blocking session: one window, one application loop. Rejects nested runs, a running
 // external loop and off-main calls before acquisition. Sequential runs are supported.
 run :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
-	if _, ok := sync.atomic_compare_exchange_strong(&g_run_active, 0, 1); !ok {
+	if !run_claim() {
 		return Result{failure = .Nested_Run}
 	}
-	defer sync.atomic_store(&g_run_active, 0)
+	defer run_release()
 
 	cfg := config
 	if cfg.backend == nil {
