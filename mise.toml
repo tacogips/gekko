@@ -78,8 +78,13 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B quad_store/check.py"
 
+[tasks."test:gputest"]
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B gputest/check.py"
+
 [tasks.test]
-depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -193,6 +198,7 @@ python "$deps" metal --forbid ui --forbid window
 python "$deps" bridge --require ui --require metal
 python "$deps" window --require metal --forbid bridge
 python "$deps" quad_store --require gpu --forbid window --forbid ui
+python "$deps" gputest --require gpu --forbid window --forbid ui
 python "$deps" atlas --require gpu --forbid window --forbid ui
 python "$deps" paths --require metal --forbid window
 python "$deps" text --require metal --forbid window

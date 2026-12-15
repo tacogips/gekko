@@ -64,3 +64,8 @@ Use quad_store for persistent ordered batches of rectangles. It owns the
 instance buffer and validates draw ranges. The caller owns clipping, ordering,
 cache invalidation and submission. Run `mise run test:quad_store` to check the
 upload and draw contracts against the Lean and Quint models and GPU readback.
+
+Use gputest only in tests, replay tools and benchmarks. It owns the offscreen
+fixture, submission lifecycle, timestamps and completed pixel readback.
+Keep each fixture and resource at a stable address until release. Run
+`mise run test:gputest` for the lifecycle model, proofs and native checks.

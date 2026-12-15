@@ -1,0 +1,290 @@
+#+build darwin
+package gputest
+
+// Renderer ownership, offscreen color targets and diagnostic passes.
+
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+import "../gpu"
+import lc "lifecycle"
+
+// Inject private faults before a call. Used only by in-package tests.
+@(private)
+inject :: proc(f: ^Fixture, plan: Fault_Plan) {
+	if f != nil {f.fault = plan}
+}
+
+native_counts :: proc(f: ^Fixture) -> Native_Counts {
+	return f.native if f != nil else {}
+}
+
+// Takes ownership of one stable renderer. Check status as well as readiness: a nonready
+// renderer is rolled back and reported as .Unavailable.
+init :: proc(f: ^Fixture) -> Status {
+	if f == nil {return .Owner}
+	if f.rec.next_gen == 0 {f.rec.next_gen = 1}
+	inp := lc.Input {
+		op                = .Init,
+		identity_mismatch = owner_bad(f.self, f, f.thread),
+	}
+	recs := lc.Records{f = &f.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+
+	allocator := internal_allocator()
+	err := gpu.renderer_init(&f.renderer, allocator)
+	if err != "" {
+		delete(err, allocator)
+		inp.outcome = .Unavailable
+	} else if !gpu.ready(&f.renderer) {
+		gpu.renderer_destroy(&f.renderer)
+		inp.outcome = .Unavailable
+	}
+	st, _ := lc.transition(recs, inp)
+	if st == .Ok {
+		f.self = f
+		f.thread = thread_id()
+	}
+	return st
+}
+
+// Idempotent on an empty owner. Refuses while colors, diagnostics or commands are live.
+// Run only after every user of the renderer, including external painters and caches, retired.
+destroy :: proc(f: ^Fixture) -> Status {
+	if f == nil || f.self == nil {return .Ok}
+	inp := lc.Input {
+		op                = .Destroy,
+		expected_gen      = f.rec.gen,
+		identity_mismatch = owner_bad(f.self, f, f.thread),
+	}
+	recs := lc.Records{f = &f.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+	if f.rec.live {gpu.renderer_destroy(&f.renderer)}
+	st, _ := lc.transition(recs, inp)
+	return st
+}
+
+// Borrowed stable renderer address, valid until destroy. Nil when not live.
+renderer :: proc(f: ^Fixture) -> ^gpu.Renderer {
+	if f == nil {return nil}
+	inp := lc.Input {
+		op                = .Renderer,
+		expected_gen      = f.rec.gen,
+		identity_mismatch = owner_bad(f.self, f, f.thread),
+	}
+	st, _ := lc.transition(lc.Records{f = &f.rec}, inp)
+	return &f.renderer if st == .Ok else nil
+}
+
+// Allocates one native 2D single-sample texture (+1). Honors the private texture fault seam.
+@(private)
+new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode) -> ^MTL.Texture {
+	if should_fail(&f.fault.texture) {return nil}
+	NS.scoped_autoreleasepool()
+	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(size.x), NS.UInteger(size.y), false)
+	if td == nil {return nil}
+	td->setUsage(usage)
+	td->setStorageMode(storage)
+	tex := f.renderer.device->newTextureWithDescriptor(td)
+	if tex != nil {f.native.textures_made += 1}
+	return tex
+}
+
+@(private)
+drop_texture :: proc(f: ^Fixture, t: ^^MTL.Texture) {
+	if t != nil && t^ != nil {
+		gpu.release_texture(t)
+		f.native.textures_released += 1
+	}
+}
+
+// Preflight of a requested extent: axis guard before any arithmetic or native call.
+@(private)
+extent_outcome :: proc(size: [2]int) -> lc.Outcome {
+	if !axis_ok(size.x, size.y) {return .Bad_Input}
+	switch plan_readback(size.x, size.y).decision {
+	case .Ok:
+		return .Success
+	case .Invalid:
+		return .Bad_Input
+	case .Add, .Height:
+		return .Overflow
+	}
+	return .Bad_Input
+}
+
+// A single-level BGRA8Unorm 2D single-sample render target. Storage is explicit: .Shared is
+// CPU visible, .Private is device only. `sampled` also allows shader reads.
+make_color :: proc(f: ^Fixture, c: ^Color, size: [2]int, storage: Storage, sampled := false) -> Status {
+	if f == nil || c == nil {return .Owner}
+	inp := lc.Input {
+		op                  = .Make_Color,
+		storage             = storage,
+		expected_gen        = c.rec.gen,
+		expected_parent_gen = f.rec.gen,
+		identity_mismatch   = owner_bad(f.self, f, f.thread) || owner_bad(c.self, c, c.thread),
+		outcome             = extent_outcome(size),
+	}
+	recs := lc.Records{f = &f.rec, c = &c.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+
+	var_usage := MTL.TextureUsage{.RenderTarget}
+	if sampled {var_usage += {.ShaderRead}}
+	mode := MTL.StorageMode.Shared if storage == .Shared else MTL.StorageMode.Private
+	tex := new_texture(f, size, PIXEL, var_usage, mode)
+	if tex == nil {inp.outcome = .Unavailable}
+	st, _ := lc.transition(recs, inp)
+	if st != .Ok {
+		drop_texture(f, &tex)
+		return st
+	}
+	c.self = c
+	c.thread = thread_id()
+	c.fixture = f
+	c.texture = tex
+	c.size = size
+	c.sampled = sampled
+	return .Ok
+}
+
+// Lends the target without transferring its +1. Nil unless the color is live.
+target :: proc(c: ^Color) -> ^gpu.Target {
+	// A released color no longer owns a texture and its fixture link may be gone: never follow it.
+	if c == nil || c.self == nil || !c.rec.live || c.fixture == nil {return nil}
+	inp := lc.Input {
+		op                  = .Target,
+		expected_gen        = c.rec.gen,
+		expected_parent_gen = c.rec.fixture_gen,
+		identity_mismatch   = owner_bad(c.self, c, c.thread),
+	}
+	st, _ := lc.transition(lc.Records{f = &c.fixture.rec, c = &c.rec}, inp)
+	return c.texture if st == .Ok else nil
+}
+
+// Releases the texture once. Refused while a command pins the color. Empty release is a no-op.
+release_color :: proc(c: ^Color) -> Status {
+	if c == nil || c.self == nil {return .Ok}
+	// Release clears the parent generation. A repeated release only checks
+	// the handle's own identity, even if its former fixture is gone.
+	if !c.rec.live {
+		if owner_bad(c.self, c, c.thread) {return .Owner}
+		return .Ok
+	}
+	inp := lc.Input {
+		op                  = .Release_Color,
+		expected_gen        = c.rec.gen,
+		expected_parent_gen = c.rec.fixture_gen,
+		identity_mismatch   = owner_bad(c.self, c, c.thread),
+	}
+	recs := lc.Records{f = &c.fixture.rec, c = &c.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+	was_live := c.rec.live
+	st, _ := lc.transition(recs, inp)
+	if st == .Ok && was_live {
+		drop_texture(c.fixture, &c.texture)
+		c.size = {}
+	}
+	return st
+}
+
+// ---- diagnostic passes -----------------------------------------------------------------
+
+// A stable child that owns a retained descriptor and, except for .Missing, a texture.
+make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kind: Diagnostic_Kind) -> Status {
+	if f == nil || d == nil {return .Owner}
+	inp := lc.Input {
+		op                  = .Make_Diag,
+		expected_gen        = d.rec.gen,
+		expected_parent_gen = f.rec.gen,
+		identity_mismatch   = owner_bad(f.self, f, f.thread) || owner_bad(d.self, d, d.thread),
+	}
+	switch kind {
+	case .Missing:
+	case .RGBA, .Sample_Only, .BGRA:
+		if !axis_ok(size.x, size.y) {inp.outcome = .Bad_Input}
+	case:
+		inp.outcome = .Bad_Input
+	}
+	recs := lc.Records{f = &f.rec, d = &d.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+
+	tex: ^MTL.Texture
+	desc: ^MTL.RenderPassDescriptor
+	switch {
+	case should_fail(&f.fault.descriptor):
+		inp.outcome = .Unavailable
+	case:
+		switch kind {
+		case .Missing:
+		case .RGBA:
+			tex = new_texture(f, size, .RGBA8Unorm, {.RenderTarget}, .Private)
+		case .Sample_Only:
+			tex = new_texture(f, size, PIXEL, {.ShaderRead}, .Private)
+		case .BGRA:
+			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private)
+		}
+		if kind != .Missing && tex == nil {inp.outcome = .Unavailable}
+		if inp.outcome == .Success {
+			NS.scoped_autoreleasepool()
+			desc = MTL.RenderPassDescriptor.renderPassDescriptor()
+			if desc == nil {
+				inp.outcome = .Unavailable
+			} else {
+				desc->retain()
+				f.native.descriptors_made += 1
+				if tex != nil {
+					att := desc->colorAttachments()->object(0)
+					att->setTexture(tex)
+					att->setLoadAction(.Load)
+					att->setStoreAction(.Store)
+				}
+			}
+		}
+	}
+	st, _ := lc.transition(recs, inp)
+	if st != .Ok {
+		drop_texture(f, &tex)
+		if desc != nil {
+			desc->release()
+			f.native.descriptors_freed += 1
+		}
+		return st
+	}
+	d.self = d
+	d.thread = thread_id()
+	d.fixture = f
+	d.desc = desc
+	d.texture = tex
+	d.kind = kind
+	d.size = size
+	return .Ok
+}
+
+// Releases the descriptor then the texture once. Empty release succeeds.
+release_diagnostic_pass :: proc(d: ^Diagnostic_Pass) -> Status {
+	if d == nil || d.self == nil {return .Ok}
+	// Release clears the parent generation. A repeated release only checks
+	// the handle's own identity, even if its former fixture is gone.
+	if !d.rec.live {
+		if owner_bad(d.self, d, d.thread) {return .Owner}
+		return .Ok
+	}
+	inp := lc.Input {
+		op                  = .Release_Diag,
+		expected_gen        = d.rec.gen,
+		expected_parent_gen = d.rec.fixture_gen,
+		identity_mismatch   = owner_bad(d.self, d, d.thread),
+	}
+	recs := lc.Records{f = &d.fixture.rec, d = &d.rec}
+	if st := dry_run(recs, inp); st != .Ok {return st}
+	was_live := d.rec.live
+	st, _ := lc.transition(recs, inp)
+	if st == .Ok && was_live {
+		if d.desc != nil {
+			d.desc->release()
+			d.desc = nil
+			d.fixture.native.descriptors_freed += 1
+		}
+		drop_texture(d.fixture, &d.texture)
+	}
+	return st
+}
