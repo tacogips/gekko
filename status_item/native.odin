@@ -63,6 +63,7 @@ ALPHA_NONPREMULTIPLIED :: 2 // NSBitmapFormatAlphaNonpremultiplied; alpha last m
 IMAGE_NONE :: 0 // NSNoImage
 IMAGE_ONLY :: 1 // NSImageOnly
 IMAGE_LEFT :: 2 // NSImageLeft
+IMAGE_SCALE_NONE :: 2 // NSImageScaleNone: intrinsic point size on the button
 POLICY_ACCESSORY :: 1
 VARIABLE_LENGTH :: -1.0
 
@@ -105,8 +106,36 @@ g_fault_n: int
 @(private = "package")
 g_outcomes: [st.Send_Outcome]int // internal diagnostics of native action decisions
 
-// Counts one acquisition attempt and reports whether this one is injected to fail.
-fault :: proc() -> bool {
+// One recorded acquisition seam (test seam): the calling procedure and line, and the row
+// and representation being built (-1 outside rows and representations).
+Seam :: struct {
+	name:           string,
+	line:           i32,
+	row, member:    int,
+}
+
+SEAM_MAX :: 512
+
+@(private = "package")
+g_seam_trace: bool
+@(private = "package")
+g_seam_n: int
+@(private = "package")
+g_seams: [SEAM_MAX]Seam
+@(private = "package")
+g_ctx_row: int = -1
+@(private = "package")
+g_ctx_member: int = -1
+
+// Counts one acquisition attempt and reports whether this one is injected to fail. With
+// tracing on, records the ordered seam label.
+fault :: proc(loc := #caller_location) -> bool {
+	if g_seam_trace {
+		if g_seam_n < SEAM_MAX {
+			g_seams[g_seam_n] = Seam{loc.procedure, loc.line, g_ctx_row, g_ctx_member}
+		}
+		g_seam_n += 1
+	}
 	g_fault_n += 1
 	return g_fault_at != 0 && g_fault_n == g_fault_at
 }
@@ -165,8 +194,10 @@ ns_string :: proc(s: string) -> Id {
 
 // ---- images -------------------------------------------------------------------------
 
-// Builds an NSImage from caller RGBA bytes. Returns +1 or nil. Caller validated the icon.
-make_image :: proc(ic: st.Icon, space: Id) -> Id {
+// Builds one bitmap representation from caller RGBA bytes: AppKit-owned storage, rows
+// copied at the native stride, point size set. Returns +1 or nil. The caller validated the
+// member. Seams: before acquisition, and after a successful init (layout and data).
+make_rep :: proc(ic: st.Icon, space: Id, points: Size) -> Id {
 	if fault() {
 		return nil
 	}
@@ -197,6 +228,10 @@ make_image :: proc(ic: st.Icon, space: Id) -> Id {
 	if rep == nil {
 		return nil
 	}
+	if fault() { // layout and data seam: initialized, not yet filled
+		release(.Rep, rep)
+		return nil
+	}
 	data := intrinsics.objc_send([^]u8, rep, "bitmapData")
 	planar := intrinsics.objc_send(bool, rep, "isPlanar")
 	spp := intrinsics.objc_send(NS.Integer, rep, "samplesPerPixel")
@@ -204,32 +239,68 @@ make_image :: proc(ic: st.Icon, space: Id) -> Id {
 	bpp := intrinsics.objc_send(NS.Integer, rep, "bitsPerPixel")
 	alpha := intrinsics.objc_send(bool, rep, "hasAlpha")
 	format := intrinsics.objc_send(NS.UInteger, rep, "bitmapFormat")
+	wide := int(intrinsics.objc_send(NS.Integer, rep, "pixelsWide"))
+	high := int(intrinsics.objc_send(NS.Integer, rep, "pixelsHigh"))
 	stride := int(intrinsics.objc_send(NS.Integer, rep, "bytesPerRow"))
 	plane := int(intrinsics.objc_send(NS.Integer, rep, "bytesPerPlane"))
 	row_bytes := w * 4
-	if data == nil || planar || spp != 4 || bps != 8 || bpp != 32 || !alpha || format & 1 != 0 || format & ALPHA_NONPREMULTIPLIED == 0 || stride < row_bytes || plane < 0 || h <= 0 || plane / h < stride {
+	// Positive stride and plane, stride >= packed row, stride <= plane / height (so no
+	// stride product can exceed the plane) and a representable pointer span.
+	layout_ok := data != nil && !planar && spp == 4 && bps == 8 && bpp == 32 && alpha && format & 1 == 0 && format & ALPHA_NONPREMULTIPLIED != 0 && wide == w && high == h && stride > 0 && plane > 0 && stride >= row_bytes && h > 0 && stride <= plane / h && uintptr(data) <= max(uintptr) - uintptr(plane)
+	if !layout_ok {
 		release(.Rep, rep)
 		return nil
 	}
 	for y in 0 ..< h {
 		mem.copy(rawptr(&data[y * stride]), rawptr(&ic.pixels[y * row_bytes]), row_bytes)
 	}
-	points := Size{f64(ic.width) / ic.scale, f64(ic.height) / ic.scale}
 	intrinsics.objc_send(nil, rep, "setSize:", points)
-	img_raw := intrinsics.objc_send(Id, class_id("NSImage"), "alloc")
-	if img_raw == nil {
-		release(.Rep, rep)
+	return rep
+}
+
+// Assembles one NSImage of the given point size holding a representation per member, in
+// order, and sets the template flag explicitly. Returns +1 or nil; a failure after the
+// image exists releases it together with any representation already added. The image
+// witness attaches outside the fault seams so seam counts do not depend on witnesses.
+assemble_image :: proc(members: []st.Icon, template: bool, space: Id) -> Id {
+	if fault() {
 		return nil
 	}
-	img := own(.Image, intrinsics.objc_send(Id, img_raw, "initWithSize:", points))
+	points := Size{f64(members[0].width) / members[0].scale, f64(members[0].height) / members[0].scale}
+	raw := intrinsics.objc_send(Id, class_id("NSImage"), "alloc")
+	if raw == nil {
+		return nil
+	}
+	img := own(.Image, intrinsics.objc_send(Id, raw, "initWithSize:", points))
 	if img == nil {
-		release(.Rep, rep)
 		return nil
 	}
-	intrinsics.objc_send(nil, img, "addRepresentation:", rep)
-	release(.Rep, rep)
-	intrinsics.objc_send(nil, img, "setTemplate:", bool(ic.template))
+	attach_witness(img, .Image)
+	defer g_ctx_member = -1
+	for m, k in members {
+		g_ctx_member = k
+		rep := make_rep(m, space, points)
+		if rep == nil {
+			release(.Image, img)
+			return nil
+		}
+		intrinsics.objc_send(nil, img, "addRepresentation:", rep)
+		release(.Rep, rep)
+	}
+	intrinsics.objc_send(nil, img, "setTemplate:", template)
 	return img
+}
+
+// Legacy single-resolution image (one representation at the icon's scale).
+make_image :: proc(ic: st.Icon, space: Id) -> Id {
+	members := [1]st.Icon{ic}
+	return assemble_image(members[:], ic.template, space)
+}
+
+// Two representations of one NSImage: the 1x member then its exact 2x sibling.
+make_pair_image :: proc(p: st.Image_Pair, space: Id) -> Id {
+	members := [2]st.Icon{p.one, p.two}
+	return assemble_image(members[:], p.one.template, space)
 }
 
 // ---- native graphs --------------------------------------------------------------------
@@ -242,7 +313,8 @@ Graph :: struct {
 	empty:   Id,
 	title:   Id, // temporaries: released when the operation ends, never retained here
 	tip:     Id,
-	image:   Id,
+	space:   Id, // temporary: calibrated color-space name for the bitmap representations
+	image:   Id, // the button's NSImage (legacy or strip pair), +1 until retirement
 	target:  Id,
 	menu:    Id,
 	nrows:   int,
@@ -262,7 +334,8 @@ g_target_class: NS.Class
 graph_release_temps :: proc(g: ^Graph) {
 	release(.String, g.title)
 	release(.String, g.tip)
-	g.title, g.tip = nil, nil
+	release(.String, g.space)
+	g.title, g.tip, g.space = nil, nil, nil
 }
 
 // Disconnects action then target on every row, drops the table references, then the
@@ -563,7 +636,9 @@ build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
 	attach_witness(g.menu, .Menu)
 	intrinsics.objc_send(nil, g.menu, "setAutoenablesItems:", bool(false))
 	sel := ObjC.sel_registerName("menuAction:")
+	defer g_ctx_row = -1
 	for i in 0 ..< plan.n {
+		g_ctx_row = i
 		f := plan.rows[i]
 		item := make_row(g, f, sel)
 		if item == nil {
@@ -575,6 +650,14 @@ build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
 			intrinsics.objc_send(nil, item, "setTarget:", g.target)
 			intrinsics.objc_send(nil, item, "setEnabled:", bool(f.enabled))
 			intrinsics.objc_send(nil, item, "setState:", NS.Integer(1 if f.checked else 0))
+			if !st.pair_absent(f.images) {
+				img := make_pair_image(f.images, g.space)
+				if img == nil {
+					return false // the registered row is released by the graph cleanup
+				}
+				intrinsics.objc_send(nil, item, "setImage:", img)
+				release(.Image, img) // the item retains its own reference
+			}
 		}
 		intrinsics.objc_send(nil, g.menu, "addItem:", item)
 	}
@@ -600,19 +683,30 @@ build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> 
 			return false
 		}
 	}
-	if !st.icon_absent(spec.icon) {
-		space := ns_string("NSCalibratedRGBColorSpace")
-		if space == nil {
-			return false
+	legacy := !st.icon_absent(spec.icon)
+	strip := !st.pair_absent(spec.images)
+	need_space := legacy || strip
+	for i in 0 ..< plan.n {
+		if plan.rows[i].kind == .Action && !st.pair_absent(plan.rows[i].images) {
+			need_space = true
+			break
 		}
-		g.image = make_image(spec.icon, space)
-		release(.String, space)
-		if g.image == nil {
-			return false
-		}
-		g.has_img = true
-		attach_witness(g.image, .Image)
 	}
+	if need_space {
+		g.space = ns_string("NSCalibratedRGBColorSpace")
+		if g.space == nil {
+			return false
+		}
+	}
+	if legacy {
+		g.image = make_image(spec.icon, g.space)
+	} else if strip {
+		g.image = make_pair_image(spec.images, g.space)
+	}
+	if (legacy || strip) && g.image == nil {
+		return false
+	}
+	g.has_img = g.image != nil
 	return build_menu(g, plan, tok)
 }
 
@@ -621,6 +715,7 @@ install_graph :: proc(item: Id, button: Id, g: ^Graph) {
 	intrinsics.objc_send(nil, button, "setTitle:", g.title if g.title != nil else g.empty)
 	intrinsics.objc_send(nil, button, "setToolTip:", g.tip)
 	intrinsics.objc_send(nil, button, "setImage:", g.image)
+	intrinsics.objc_send(nil, button, "setImageScaling:", NS.UInteger(IMAGE_SCALE_NONE))
 	pos := IMAGE_NONE
 	if g.has_img {
 		pos = IMAGE_LEFT if g.has_ttl else IMAGE_ONLY

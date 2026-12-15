@@ -15,6 +15,8 @@ package main
 //   icon  w h len
 //   guard mask entry
 //   reuse serial
+//   media grp text text icon icon icon nsec (n (kind id flags text icon icon)...)...
+//         text: len sel; icon: w h scale_bits template ptr neg len (see do_media)
 // Usage: oracle CORPUS. Exit 0 ok, 2 usage or malformed corpus, 3 memory error.
 
 import "core:fmt"
@@ -310,6 +312,231 @@ do_icon :: proc(sb: ^strings.Builder, id: u64, v: []u64) -> bool {
 	return true
 }
 
+// ---- media ------------------------------------------------------------------------------
+//
+// Corpus record (see Eval.lean): grp, title text, tooltip text, legacy icon, strip one,
+// strip two, nsec, then per section nrows and per row kind id flags title one two.
+// A text is `len sel`: sel 0 ASCII fill, 1 valid two-byte scalar suffix, 2 embedded zero
+// byte, 3 incomplete terminal sequence, 4 all two-byte scalars. An icon is
+// `w h scale_bits template ptr neg len`; the pixels are an independent slice of one shared,
+// zero-filled backing store of the stated length. Forged metadata (signed length, nil data
+// with a positive length) cannot be built from a real slice here and is rejected as an
+// unsupported corpus line; the portable guarded tests cover it.
+
+MEDIA_BACKING :: 9 * 1024 * 1024
+MEDIA_TEXT_MAX :: 40000
+
+media_backing: []u8
+
+Media_Ctx :: struct {
+	cur:   []u64,
+	pos:   int,
+	texts: [dynamic][]u8,
+	rows:  [dynamic]st.Row,
+}
+
+media_free :: proc(m: ^Media_Ctx) {
+	for b in m.texts {
+		delete(b)
+	}
+	delete(m.texts)
+	delete(m.rows)
+}
+
+take :: proc(m: ^Media_Ctx) -> (u64, bool) {
+	if m.pos >= len(m.cur) {
+		return 0, false
+	}
+	v := m.cur[m.pos]
+	m.pos += 1
+	return v, true
+}
+
+take_text :: proc(m: ^Media_Ctx) -> (text: string, ok: bool) {
+	n := take(m) or_return
+	sel := take(m) or_return
+	if n > MEDIA_TEXT_MAX || sel > 4 {
+		return "", false
+	}
+	// Degenerate pairs cannot be built from the fixture; Eval.lean rejects the same set.
+	if (sel == 1 && n < 2) || ((sel == 2 || sel == 3) && n < 1) || (sel == 4 && n < 2) {
+		return "", false
+	}
+	b := make([]u8, int(n))
+	for i in 0 ..< len(b) {
+		b[i] = 'a'
+	}
+	switch sel {
+	case 1:
+		if len(b) >= 2 {
+			b[len(b) - 2], b[len(b) - 1] = 0xC3, 0xA9
+		}
+	case 2:
+		if len(b) >= 1 {
+			b[len(b) / 2] = 0
+		}
+	case 3:
+		if len(b) >= 1 {
+			b[len(b) - 1] = 0xC3
+		}
+	case 4:
+		for i := 0; i + 1 < len(b); i += 2 {
+			b[i], b[i + 1] = 0xC3, 0xA9
+		}
+	}
+	append(&m.texts, b)
+	return string(b), true
+}
+
+take_icon :: proc(m: ^Media_Ctx) -> (icon: st.Icon, ok: bool) {
+	w := take(m) or_return
+	h := take(m) or_return
+	bits := take(m) or_return
+	tm := take(m) or_return
+	ptr := take(m) or_return
+	neg := take(m) or_return
+	mag := take(m) or_return
+	if w > 0xFFFF_FFFF || h > 0xFFFF_FFFF || tm > 1 || ptr > 1 || neg > 1 {
+		return {}, false
+	}
+	ic := st.Icon {
+		width    = u32(w),
+		height   = u32(h),
+		scale    = transmute(f64)bits,
+		template = tm != 0,
+	}
+	if neg != 0 {
+		return {}, false // a signed-invalid length cannot be a real slice
+	}
+	if ptr == 0 {
+		if mag != 0 {
+			return {}, false // nil data with a positive length cannot be a real slice
+		}
+	} else {
+		if mag > u64(len(media_backing)) {
+			return {}, false
+		}
+		ic.pixels = media_backing[:mag]
+	}
+	return ic, true
+}
+
+do_media :: proc(sb: ^strings.Builder, id: u64, v: []u64) -> bool {
+	m := Media_Ctx {
+		cur = v,
+	}
+	defer media_free(&m)
+	grp := take(&m) or_return
+	title := take_text(&m) or_return
+	tip := take_text(&m) or_return
+	legacy := take_icon(&m) or_return
+	one := take_icon(&m) or_return
+	two := take_icon(&m) or_return
+	nsec := take(&m) or_return
+	if nsec > 64 {
+		return false
+	}
+	counts := make([dynamic]int)
+	defer delete(counts)
+	for _ in 0 ..< nsec {
+		n := take(&m) or_return
+		if n > 200 {
+			return false
+		}
+		for _ in 0 ..< n {
+			kind := take(&m) or_return
+			rid := take(&m) or_return
+			flags := take(&m) or_return
+			if flags > 3 {
+				return false
+			}
+			rtitle := take_text(&m) or_return
+			ri := take_icon(&m) or_return
+			rj := take_icon(&m) or_return
+			append(
+				&m.rows,
+				st.Row {
+					kind = st.Row_Kind(kind),
+					id = rid,
+					title = rtitle,
+					enabled = flags & 1 != 0,
+					checked = flags & 2 != 0,
+					images = st.Image_Pair{one = ri, two = rj},
+				},
+			)
+		}
+		append(&counts, int(n))
+	}
+	if m.pos != len(m.cur) {
+		return false
+	}
+	secs := make([dynamic]st.Section)
+	defer delete(secs)
+	at := 0
+	for n in counts {
+		append(&secs, st.Section{m.rows[at:at + n]})
+		at += n
+	}
+	spec := st.Spec {
+		title    = title,
+		tooltip  = tip,
+		icon     = legacy,
+		sections = secs[:],
+		images   = st.Image_Pair{one = one, two = two},
+	}
+
+	// Attach on an empty registry; the plan is read before anything is consumed.
+	ra := new(st.Registry)
+	defer free(ra)
+	ca := new(st.Candidate)
+	defer free(ca)
+	res_a := st.prepare_attach(ra, spec, ca)
+	nrows := 0
+	ids: strings.Builder
+	strings.builder_init(&ids)
+	defer strings.builder_destroy(&ids)
+	if res_a == .Ok {
+		nrows = ca.plan.n
+		for i in 0 ..< nrows {
+			if i > 0 {
+				strings.write_byte(&ids, ',')
+			}
+			fmt.sbprintf(&ids, "%d", ca.plan.rows[i].id)
+		}
+	}
+
+	// Update of a live slot holding three queued events and a set overflow bit.
+	ru := new(st.Registry)
+	defer free(ru)
+	s := &ru.slots[0]
+	s.live, s.lifetime, s.serial, s.revision = true, 1, 1, 1
+	for k in 1 ..= 3 {
+		_ = st.push(s, u64(k))
+	}
+	s.overflow = true
+	cu := new(st.Candidate)
+	defer free(cu)
+	res_u := st.prepare_update(ru, st.Handle{0, 1}, spec, cu)
+	if res_u == .Ok {
+		_, _ = st.commit(ru, cu)
+	}
+	fmt.sbprintf(
+		sb,
+		"%d media grp=%d ok=%d att=%d upd=%d rev=%d cnt=%d ovf=%d n=%d ids=%s",
+		id,
+		grp,
+		int(res_a == .Ok),
+		code_of(res_a),
+		code_of(res_u),
+		s.revision,
+		s.count,
+		int(s.overflow),
+		nrows,
+		strings.to_string(ids),
+	)
+	return true
+}
+
 do_guard :: proc(sb: ^strings.Builder, id: u64, v: []u64) -> bool {
 	if len(v) != 2 || v[0] > 15 || v[1] > 4 {return false}
 	r := new(st.Registry)
@@ -362,6 +589,8 @@ run :: proc(path: string) -> int {
 	defer delete(data)
 	big_pixels = make([]u8, 512 * 512 * 4 + 16)
 	defer delete(big_pixels)
+	media_backing = make([]u8, MEDIA_BACKING)
+	defer delete(media_backing)
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
@@ -412,6 +641,8 @@ run :: proc(path: string) -> int {
 			handled = do_norm(&sb, id, nums[:])
 		case "icon":
 			handled = do_icon(&sb, id, nums[:])
+		case "media":
+			handled = do_media(&sb, id, nums[:])
 		case "guard":
 			handled = do_guard(&sb, id, nums[:])
 		case "reuse":

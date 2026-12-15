@@ -12,6 +12,7 @@ import NS "core:sys/darwin/Foundation"
 
 MAX_SLOTS :: st.MAX_SLOTS
 Icon :: st.Icon
+Image_Pair :: st.Image_Pair
 Row_Kind :: st.Row_Kind
 Row :: st.Row
 Section :: st.Section
@@ -69,7 +70,7 @@ attach :: proc(spec: Spec) -> (Handle, Result) {
 	}
 	bar := retain(.Status_Bar, intrinsics.objc_send(Id, class_id("NSStatusBar"), "systemStatusBar"))
 	staged.bar = bar
-	if bar != nil {
+	if bar != nil && !fault() { // status item seam, separate from the status bar seam above
 		item := intrinsics.objc_send(Id, bar, "statusItemWithLength:", f64(VARIABLE_LENGTH))
 		if item != nil {
 			g_status_registered += 1

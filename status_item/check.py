@@ -57,14 +57,15 @@ TEST_DEFINES = [
 ]
 NATIVE_TIMEOUT = 30
 OTHER_TIMEOUT = 300
-SCENARIOS = ["hosted", "fresh_accessory", "fault_injection", "stress_witness"]
+SCENARIOS = ["hosted", "fresh_accessory", "fault_injection", "stress_witness", "media_content", "media_actions",
+             "media_faults"]
 RANDOM_SEEDS = [20261215, 20261216]
 RANDOM_SAMPLES = 50
 RANDOM_TRACES = 50
 RANDOM_STEPS = 60
 DIRECTED = [  # name, budget, seed
     ("capacity", 24, 11), ("rollback", 32, 12), ("routes", 32, 13),
-    ("fifo", 100, 14), ("callback", 40, 15), ("reset", 48, 16),
+    ("fifo", 100, 14), ("callback", 40, 15), ("reset", 48, 16), ("media", 64, 17),
 ]
 U64 = 2**64 - 1
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
@@ -81,23 +82,40 @@ REQUIRED_THEOREMS = [
     "icon_offset_bounded", "normalize_length_le", "normalize_no_leading_sep",
     "normalize_no_trailing_sep", "normalize_no_consecutive_sep", "normalize_ids_unique_nonzero",
     "normalize_row_kinds", "inv_publish", "inv_detach", "inv_pop", "inv_send", "send_step_inv",
+    # media extension
+    "absent_canonical", "memberOk_iff", "member_cost_packed", "member_cost_bounded", "complete_iff",
+    "pair_accept_eq", "pair_accept_iff", "pair_one_sided_rejected", "pair_one_sided_rejected_sym",
+    "pair_present_facts", "pair_cost_packed", "pair_equal_points", "row_end_bounded", "max_strip_pair_cost",
+    "max_menu_pair_cost", "largest_member_is_8_mib", "button_conflict_rejected", "debit_fold_eq",
+    "debit_fold_success_iff", "debit_fold_remainder", "budget_late_row_rejected",
+    "traverse_invalid_rejected", "traverse_map_some", "revision_invalid_rejected",
+    "revision_remainder_exact", "revision_late_excess", "exact_fill_accepted", "exact_fill_plus_min_rejected",
+    "twelve_rows_accepted", "thirteen_rows_rejected", "strip_four_rows_accepted", "strip_five_rows_rejected",
+    "text_accepts_iff", "tooltip_inclusive_limit", "tooltip_over_limit_rejected", "label_bound_independent",
+    "separator_with_images_rejected", "media_failure_preserves_slot", "media_failure_preserves_queue",
 ]
 REQUIRED_STATE_TESTS = [
     "string_limits", "icon_rules", "section_normalization", "count_limits", "publication_and_serials",
     "rejected_update_preserves_everything", "capacity_and_exhaustion", "fifo_semantics",
     "send_precedence_and_identity", "guard_masks", "dispatch_state_precedence", "independent_slots",
     "candidate_commit_guards",
+    # media extension (state/media_test.odin)
+    "tooltip_limits", "forged_descriptors", "icon_length_and_legacy", "pair_rules", "media_sources",
+    "image_budget", "required_fixture", "media_publication",
 ]
 # Production decisions the oracle and replay drivers must call, never re-implement.
 DECISION_PROCS = ["busy", "enter", "leave", "normalize", "validate_spec", "valid_icon", "valid_string",
                   "choose_slot", "prepare_attach", "prepare_update", "commit", "detach", "push", "pop", "poll",
-                  "take_overflow", "send_entered", "send", "slot_of"]
+                  "take_overflow", "send_entered", "send", "slot_of",
+                  "valid_text", "valid_tooltip", "slice_span_ok", "icon_length", "icon_absent", "present_cost",
+                  "legacy_scale_ok", "pair_absent", "pair_cost", "debit", "valid_button_media", "normalize_budget"]
 REQUIRED_NATIVE_TESTS = ["worker_rejection"] + SCENARIOS
 
 # Reviewed direct imports per source file.
 IMPORTS = {
     "status_item/state/state.odin": {"core:unicode/utf8"},
     "status_item/state/state_test.odin": {"core:math", "core:testing"},
+    "status_item/state/media_test.odin": {"core:testing"},
     "status_item/status_item.odin": {"base:intrinsics", "state", "core:sys/darwin/Foundation"},
     "status_item/native.odin": {"base:intrinsics", "base:runtime", "core:mem", "state",
                                 "core:sys/darwin/Foundation", "core:sys/darwin/ObjectiveC"},
@@ -152,6 +170,16 @@ class Harness:
             self.prior_summary = old.read_text()
             print("previous .raven/status-item-check.log (tail):", flush=True)
             print("".join(self.prior_summary.splitlines(True)[-12:]), flush=True)
+        self.prior_media = None
+        media_log = REPO / ".raven" / "status-media-check.log"
+        if media_log.is_file():
+            # The coordinator's foreground transcript: read on retries, never written or replaced here.
+            self.prior_media = media_log.read_text(errors="replace")
+            print("previous .raven/status-media-check.log (tail):", flush=True)
+            print("".join(self.prior_media.splitlines(True)[-12:]), flush=True)
+        # The unique run directory exists before any probe: every artifact below is run-local.
+        Path(".raven").mkdir(exist_ok=True)
+        self.run_dir = Path(tempfile.mkdtemp(prefix="status-item.", dir=".raven")).resolve()
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
@@ -160,15 +188,21 @@ class Harness:
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
+        # ODIN_BUILD_ROOT lives inside the run; `root` is resolved with the real HOME before anything
+        # changes it, and the private scratch run is created under it.
+        self.build_root = self.run_dir / "build-root"
+        self.build_root.mkdir()
+        path_env = dict(os.environ, ODIN_BUILD_ROOT=str(self.build_root))
         scratch_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True,
-                                      text=True, check=True).stdout.strip()
+                                      text=True, check=True, env=path_env).stdout.strip()
         if not scratch_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.run_dir = Path(tempfile.mkdtemp(prefix="status-item.", dir=".raven")).resolve()
+        if not Path(scratch_root).resolve().is_relative_to(self.run_dir):
+            raise Gate(f"build root {scratch_root} is outside the run directory {self.run_dir}")
         Path(scratch_root).mkdir(parents=True, exist_ok=True)
         self.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=scratch_root)).resolve()
-        self.env = dict(os.environ, TMPDIR=str(self.scratch), TMP=str(self.scratch), TEMP=str(self.scratch))
+        self.env = dict(os.environ, TMPDIR=str(self.scratch), TMP=str(self.scratch), TEMP=str(self.scratch),
+                        ODIN_BUILD_ROOT=str(self.build_root))
         for sub in ("logs", "bin", "lean", "oracle", "quint", "neg", "controls"):
             (self.run_dir / sub).mkdir()
         self.commands = []
@@ -194,8 +228,10 @@ class Harness:
         argv = [str(a) for a in argv]
         t0 = time.time()
         timed_out = False
+        # An owned process group (not a detached session): the group is signalled on timeout and
+        # swept after exit, and the child is reaped before the next command starts.
         proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True)
+                                stderr=subprocess.PIPE, preexec_fn=os.setpgrp)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -205,6 +241,10 @@ class Harness:
             except ProcessLookupError:
                 pass
             out, err = proc.communicate()
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # nothing of this command may outlive it
+        except ProcessLookupError:
+            pass
         rc = proc.returncode
         out_s, err_s = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         with open(log, "w") as f:
@@ -295,7 +335,24 @@ def check_hygiene(h):
     for name in ("g_registry", "g_target_class"):
         if not re.search(rf'@\(private = "package"\)\n{name}:', native):
             raise Gate(f"{name} must be declared @(private = \"package\") in native.odin")
-    state_tests = test_names(PKG / "state/state_test.odin")
+    # Borrowed client data must never be retained: no string, slice, spec, plan, image or proc
+    # field in the installed graph, the registry slot or the route.
+    for rel, struct in (("status_item/native.odin", "Graph"), ("status_item/state/state.odin", "Slot"),
+                        ("status_item/state/state.odin", "Route"), ("status_item/state/state.odin", "Registry"),
+                        ("status_item/state/state.odin", "Event"), ("status_item/state/state.odin", "Token")):
+        text = re.sub(r"//[^\n]*", "", (REPO / rel).read_text())
+        m = re.search(rf"^{struct} :: struct \{{(.*?)^\}}", text, re.M | re.S)
+        if not m:
+            raise Gate(f"{rel}: struct {struct} not found")
+        if re.search(r"\[\]|\bstring\b|\bcstring\b|\bIcon\b|\bImage_Pair\b|\bSpec\b|\bPlan\b|\bFlat\b|\bproc\b|\brawptr\b|\[dynamic\]|\bmap\b",
+                     m.group(1)):
+            raise Gate(f"{rel}: {struct} holds borrowed client data or a closure")
+    state_text = (REPO / "status_item/state/state.odin").read_text()
+    for const in ("MAX_TOOLTIP :: 16384", "MAX_STRING :: 1024", "MAX_IMAGE_BYTES :: 16 * 1024 * 1024",
+                  "MAX_STRIP_W :: 4096", "MAX_STRIP_H :: 512", "MAX_DIM :: 512"):
+        if const not in state_text:
+            raise Gate(f"state.odin must define `{const}`")
+    state_tests = test_names(PKG / "state/state_test.odin") + test_names(PKG / "state/media_test.odin")
     native_tests = test_names(PKG / "native_test.odin")
     for need in REQUIRED_STATE_TESTS:
         if need not in state_tests:
@@ -343,6 +400,202 @@ def gate_tools(h):
 
 
 # ---- corpus (deterministic) ----------------------------------------------------------------------
+
+ONE_BITS, TWO_BITS, EIGHT_BITS = 0x3FF0000000000000, 0x4000000000000000, 0x4020000000000000
+MEDIA_GROUPS = list(range(1, 17))
+
+
+def media_cases(add):
+    """Media records (see status_item/Eval.lean): grp, title text, tooltip text, legacy icon, strip pair,
+    sections of rows. Every group has independent positive and negative cases; nothing here carries an
+    expected decision, Lean and the production oracle each decide."""
+
+    def D(w, h, bits, tmpl=0, ptr=1, neg=0, mag=None):
+        return [w, h, bits, tmpl, ptr, neg, w * h * 4 if mag is None else mag]
+
+    ABS = [0, 0, 0, 0, 0, 0, 0]
+
+    def P(w, h, t=0):
+        return D(w, h, ONE_BITS, t), D(2 * w, 2 * h, TWO_BITS, t)
+
+    def T(n=0, sel=0):
+        return [n, sel]
+
+    def row(i, pair=(ABS, ABS), flags=1, title=None, kind=0):
+        return [kind, i, flags] + (title or T(1)) + list(pair[0]) + list(pair[1])
+
+    def sep(pair=(ABS, ABS), title=None):
+        return [1, 0, 0] + (title or T(0)) + list(pair[0]) + list(pair[1])
+
+    def rec(grp, secs=(), bt=None, tip=None, legacy=ABS, strip=(ABS, ABS)):
+        out = [grp] + (bt or T(1)) + (tip or T(0)) + list(legacy) + list(strip[0]) + list(strip[1]) + [len(secs)]
+        for s in secs:
+            out.append(len(s))
+            for r in s:
+                out += r
+        add("media", out)
+
+    one_sec = lambda *rows_: [list(rows_)]
+
+    # 1 minima and maxima per destination
+    for w, h in ((1, 1), (2048, 256), (2048, 1), (1, 256), (1000, 100)):
+        rec(1, strip=P(w, h))
+    for w, h in ((1, 1), (256, 256), (255, 255), (1, 256), (256, 1)):
+        rec(1, one_sec(row(1, P(w, h))), strip=P(2, 2))
+    rec(1, one_sec(row(1, P(2048, 256))))          # a strip-sized pair on an action
+    rec(1, one_sec(row(1, P(257, 1))))
+    rec(1)
+    # 2 axis maxima +-1
+    for w, h in ((2049, 1), (1, 257), (2049, 257), (2047, 255), (2048, 255), (2047, 256)):
+        rec(2, strip=P(w, h))
+    for w, h in ((257, 256), (256, 257), (256, 256), (255, 256)):
+        rec(2, one_sec(row(1, P(w, h))))
+    # 3 odd dimensions, width/height mismatch, swapped siblings
+    a, b = P(3, 5)
+    rec(3, strip=(a, b))
+    rec(3, strip=(a, D(7, 10, TWO_BITS)))
+    rec(3, strip=(a, D(6, 11, TWO_BITS)))
+    rec(3, strip=(a, D(5, 10, TWO_BITS)))
+    rec(3, strip=(a, D(6, 9, TWO_BITS)))
+    rec(3, strip=(a, D(12, 20, TWO_BITS)))
+    rec(3, strip=(b, a))
+    rec(3, one_sec(row(1, (b, a))))
+    rec(3, one_sec(row(1, P(3, 5))))
+    rec(3, strip=(a, D(3, 5, TWO_BITS)))
+    # 4 scale bits: adjacent patterns, NaN, infinities, -0
+    odd_bits = [0, ONE_BITS + 1, ONE_BITS - 1, TWO_BITS + 1, TWO_BITS - 1, 0x7FF8000000000000, 0x7FF0000000000000,
+                0xFFF0000000000000, 0x8000000000000000, 0xBFF0000000000000, 0x4008000000000000]
+    for bits in odd_bits:
+        a, b = P(4, 3)
+        rec(4, strip=(D(4, 3, bits), b))
+        rec(4, one_sec(row(1, (a, D(8, 6, bits)))))
+    rec(4, strip=(D(4, 3, TWO_BITS), D(8, 6, TWO_BITS)))
+    rec(4, strip=(D(4, 3, ONE_BITS), D(8, 6, ONE_BITS)))
+    rec(4, strip=P(4, 3))
+    # 5 template flags
+    a, b = P(4, 3, 1)
+    rec(5, strip=(a, b))
+    rec(5, one_sec(row(1, P(4, 3, 1))))
+    rec(5, strip=(D(4, 3, ONE_BITS, 1), D(8, 6, TWO_BITS, 0)))
+    rec(5, strip=(D(4, 3, ONE_BITS, 0), D(8, 6, TWO_BITS, 1)))
+    rec(5, one_sec(row(1, (D(4, 3, ONE_BITS, 1), D(8, 6, TWO_BITS, 0)))))
+    # 6 missing siblings and noncanonical empties
+    a, b = P(4, 3)
+    rec(6, strip=(ABS, ABS))
+    rec(6, strip=(a, ABS))
+    rec(6, strip=(ABS, b))
+    rec(6, one_sec(row(1, (a, ABS))))
+    rec(6, one_sec(row(1, (ABS, b))))
+    rec(6, strip=(D(0, 0, 0, 0, 1, 0, 0), ABS))             # non-nil empty storage
+    rec(6, strip=(ABS, D(0, 0, 0, 0, 1, 0, 0)))
+    rec(6, strip=(D(0, 0, 0, 1, 0, 0, 0), ABS))             # template only
+    rec(6, strip=(D(0, 0, 0x8000000000000000, 0, 0, 0, 0), ABS))  # negative zero scale
+    rec(6, strip=(D(1, 0, 0, 0, 0, 0, 0), ABS))
+    rec(6, strip=(D(0, 1, 0, 0, 0, 0, 0), ABS))
+    rec(6, strip=(a, D(0, 0, 0, 0, 1, 0, 0)))
+    # 7 lengths: short, long, empty storage, nil data, extreme u32 values
+    a, b = P(4, 3)
+    rec(7, strip=(a, b))
+    rec(7, strip=(D(4, 3, ONE_BITS, mag=47), b))
+    rec(7, strip=(D(4, 3, ONE_BITS, mag=49), b))
+    rec(7, strip=(a, D(8, 6, TWO_BITS, mag=191)))
+    rec(7, strip=(a, D(8, 6, TWO_BITS, mag=193)))
+    rec(7, strip=(a, D(8, 6, TWO_BITS, ptr=0, mag=0)))
+    rec(7, strip=(D(4, 3, ONE_BITS, mag=0), b))
+    rec(7, strip=(D(0xFFFFFFFF, 0xFFFFFFFF, ONE_BITS, mag=4), D(0xFFFFFFFE, 0xFFFFFFFE, TWO_BITS, mag=4)))
+    rec(7, strip=(D(0x80000000, 0x80000000, ONE_BITS, mag=4), D(0, 0, TWO_BITS, mag=0)))
+    rec(7, strip=(D(2048, 256, ONE_BITS), D(4096, 512, TWO_BITS, mag=4096 * 512 * 4 + 1)))
+    rec(7, strip=(D(2048, 256, ONE_BITS), D(4096, 512, TWO_BITS)))
+    rec(7, one_sec(row(1, (a, D(8, 6, TWO_BITS, mag=193)))))
+    rec(7, legacy=D(0xFFFFFFFF, 1, TWO_BITS, mag=4))
+    rec(7, legacy=D(4096, 512, TWO_BITS))
+    # 8 simultaneous sources and unused fields
+    a, b = P(4, 3)
+    rec(8, legacy=D(4, 3, TWO_BITS))
+    rec(8, strip=(a, b))
+    rec(8, legacy=D(4, 3, TWO_BITS), strip=(a, b))
+    rec(8, legacy=D(512, 512, TWO_BITS), strip=P(2, 2))
+    rec(8, legacy=ABS, strip=(a, D(8, 6, TWO_BITS + 1)))
+    rec(8, legacy=D(4, 3, 0), strip=(ABS, ABS))
+    # 9 separators
+    a, b = P(2, 2)
+    rec(9, one_sec(row(1), sep(), row(2)))
+    rec(9, one_sec(row(1), sep((a, b)), row(2)))
+    rec(9, one_sec(row(1), sep((a, ABS)), row(2)))
+    rec(9, one_sec(row(1), sep((ABS, b)), row(2)))
+    rec(9, one_sec(row(1), sep((ABS, ABS), T(1)), row(2)))
+    rec(9, [[row(1, (a, b))], [row(2, (a, b))]])
+    rec(9, one_sec(row(1), row(2, kind=2)))
+    # 10 a later bad row across a join
+    a, b = P(2, 2)
+    bad = (a, D(4, 4, TWO_BITS, mag=63))
+    rec(10, [[row(1, (a, b))], [row(2, (a, b))]])
+    rec(10, [[row(1, (a, b))], [row(2, bad)]])
+    rec(10, [[row(1, (a, b)), row(2)], [row(3)], [row(4, bad)]])
+    rec(10, [[row(1, (a, b))], [row(1, (a, b))]])
+    rec(10, [[row(1)], [row(2, (a, ABS))]])
+    # 11 repeated pairs, menu-only and enabled/checked combinations
+    a, b = P(2, 2)
+    rec(11, one_sec(row(1, (a, b), 0), row(2, (a, b), 1), row(3, (a, b), 3), row(4, (a, b), 2)))
+    rec(11, [[row(1, (a, b), 0)], [row(2, (a, b), 0), row(3)]], strip=(a, b))
+    rec(11, one_sec(row(1, (a, b)), row(2, (a, D(4, 4, TWO_BITS, 1)))))
+    rec(11, one_sec(row(1, (a, b)), row(1, (a, b))))
+    # 12 legacy fractional and boundary scales
+    for bits in (ONE_BITS, 0x3FF8000000000000, TWO_BITS, 0x4008000000000000, EIGHT_BITS, EIGHT_BITS + 1,
+                 ONE_BITS - 1, ONE_BITS + 1, 0, 0x7FF8000000000000, 0x7FF0000000000000, 0xBFF0000000000000,
+                 0x8000000000000000):
+        rec(12, legacy=D(3, 2, bits))
+    rec(12, legacy=D(512, 512, TWO_BITS))
+    rec(12, legacy=D(513, 512, TWO_BITS))
+    rec(12, legacy=D(512, 513, TWO_BITS))
+    rec(12, legacy=D(3, 2, 0x3FF8000000000000, 1))
+    rec(12, legacy=D(3, 2, TWO_BITS, 0, 1, 0, 23))
+    # 13 tooltip
+    for n, sel in ((0, 0), (1, 0), (1024, 0), (1025, 0), (16383, 0), (16384, 0), (16385, 0), (15950, 4),
+                   (16384, 1), (16385, 1), (16384, 2), (16384, 3), (16383, 3), (16384, 4), (16383, 4), (2, 1),
+                   (1, 2), (1, 3), (40000, 0)):
+        rec(13, tip=T(n, sel))
+    # 14 titles and labels keep the 1024 bound
+    for n, sel in ((1024, 0), (1025, 0), (1024, 1), (1025, 1), (1024, 2), (1024, 3), (1024, 4), (16384, 0)):
+        rec(14, bt=T(n, sel))
+        rec(14, one_sec(row(1, title=T(n, sel))))
+    rec(14, one_sec(row(1)), bt=T(0))
+    rec(14, one_sec(row(1, title=T(0))))
+    rec(14, one_sec(row(1)), tip=T(1025))
+    # 15 budget
+    big = P(256, 256)                       # 1,310,720 bytes
+    legacy_max = D(512, 512, TWO_BITS)      # 1,048,576
+    legacy_narrow = D(511, 512, TWO_BITS)
+    minimum = P(1, 1)                       # 20 bytes
+    strip_max = P(2048, 256)                # 10,485,760
+
+    def rows_of(n, first=1, pair=big):
+        return [row(first + i, pair, flags=i % 2) for i in range(n)]
+
+    rec(15, [rows_of(12)], legacy=legacy_max)                                   # exactly 16,777,216
+    rec(15, [rows_of(12)], legacy=legacy_narrow)
+    rec(15, [rows_of(12) + [row(13, minimum)]], legacy=legacy_max)               # 20 bytes over
+    rec(15, [rows_of(12) + [row(13, minimum)]], legacy=legacy_narrow)
+    rec(15, [rows_of(12)])
+    rec(15, [rows_of(13)])
+    rec(15, [rows_of(4)], strip=strip_max)
+    rec(15, [rows_of(5)], strip=strip_max)
+    rec(15, [rows_of(4), rows_of(4, 5), rows_of(4, 9)])
+    rec(15, [rows_of(4), rows_of(4, 5), rows_of(4, 9), rows_of(1, 13)])
+    rec(15, [rows_of(6), rows_of(6, 7)], legacy=legacy_max)
+    rec(15, [rows_of(6), rows_of(7, 7)], legacy=legacy_max)
+    rec(15, [rows_of(2), rows_of(2, 3)], strip=strip_max)
+    rec(15, [rows_of(2), rows_of(3, 3)], strip=strip_max)
+    rec(15, [[row(1, big)] * 1, [row(2, big)]], legacy=legacy_max)
+    rec(15, [rows_of(12), [row(13, P(256, 256)), row(14, minimum)]])
+    # 16 small exhaustive pair combinations, as strip and as action image
+    members = [ABS, D(1, 1, ONE_BITS), D(1, 1, ONE_BITS, 1), D(2, 2, TWO_BITS), D(2, 2, TWO_BITS, 1),
+               D(2, 2, TWO_BITS, 0, 1, 0, 15), D(1, 1, TWO_BITS)]
+    for x in members:
+        for y in members:
+            rec(16, strip=(x, y))
+            rec(16, one_sec(row(1, (x, y))))
+
 
 def corpus_rows():
     rows = []
@@ -455,6 +708,7 @@ def corpus_rows():
             add("guard", [mask, entry])
     for serial in (0, 1, 2, U64 - 3, U64 - 2, U64 - 1):
         add("reuse", [serial])
+    media_cases(add)  # appended last: every earlier case id and line stays unchanged
     return rows
 
 
@@ -476,6 +730,7 @@ def check_oracle_coverage(h, lines, rows):
         "sel": ("res", {"0", "3", "4"}), "att": ("res", {"0", "2", "3", "4"}), "upd": ("res", {"0", "1", "2", "4"}),
         "send": ("out", {str(i) for i in range(7)}), "norm": ("ok", {"0", "1"}), "icon": ("ok", {"0", "1"}),
         "guard": ("busy", {"0", "1"}), "take": ("res", {"0", "1", "6"}), "reuse": ("r2", {"0", "4"}), "fifo": ("ovf", {"0", "1"}),
+        "media": ("ok", {"0", "1"}),
     }
     for kind, (key, want) in need.items():
         got = {kv[key] for kv in seen.get(kind, [])}
@@ -492,6 +747,23 @@ def check_oracle_coverage(h, lines, rows):
         raise Gate("oracle coverage: take cases do not cover all 16 guard masks")
     if not any("-1" in kv["out"].split(",") for kv in seen["fifo"]):
         raise Gate("oracle coverage: no empty pop in the fifo cases")
+    media = seen["media"]
+    for grp in MEDIA_GROUPS:
+        outcomes = {kv["ok"] for kv in media if kv["grp"] == str(grp)}
+        if outcomes != {"0", "1"}:
+            raise Gate(f"oracle coverage: media group {grp} lacks a positive or a negative case: {sorted(outcomes)}")
+    for kv in media:
+        want = "0" if kv["ok"] == "1" else "2"
+        if kv["att"] != want or kv["upd"] != want:
+            raise Gate(f"oracle coverage: media attach/update code {kv} disagrees with acceptance")
+        failed = kv["ok"] == "0"
+        if failed != (kv["rev"] == "1" and kv["cnt"] == "3" and kv["ovf"] == "1") or (failed and kv["n"] != "0"):
+            raise Gate(f"oracle coverage: media failure did not preserve the slot, or success did not publish: {kv}")
+    if not any(int(kv["n"]) > 0 and kv["ids"].count(",") + 1 == int(kv["n"]) for kv in media):
+        raise Gate("oracle coverage: no accepted media case with ordered row identifiers")
+    if sum(1 for kv in media if int(kv["n"]) > 0) < 20:
+        raise Gate("oracle coverage: too few accepted media plans")
+    h.coverage["oracle_media_groups"] = len(MEDIA_GROUPS)
     h.coverage["oracle_cases"] = len(rows)
     h.coverage["oracle_kinds"] = {k: len(v) for k, v in sorted(seen.items())}
 
@@ -514,6 +786,16 @@ def odin_build(pkg, mode, out, dep=None, extra=()):
 
 def odin_test(pkg, mode, out, dep=None, extra=()):
     cmd = ["odin", "test", str(pkg), "-vet", *MODES[mode], *TEST_DEFINES, *extra, f"-out:{out}"]
+    if dep is not None:
+        cmd += ["-export-dependencies:json", f"-export-dependencies-file:{dep}"]
+    return cmd
+
+
+def odin_test_exe(pkg, mode, out, dep=None, extra=()):
+    """Builds the test runner without executing it, so build time and native runtime are bounded
+    separately."""
+    cmd = ["odin", "build", str(pkg), "-build-mode:test", "-vet", *MODES[mode], *TEST_DEFINES, *extra,
+           f"-out:{out}"]
     if dep is not None:
         cmd += ["-export-dependencies:json", f"-export-dependencies-file:{dep}"]
     return cmd
@@ -718,20 +1000,21 @@ def gate_tests(h):
                          odin_test("status_item/state", mode, exe, dep, ["-define:ODIN_TEST_INLINE=false"]), mode=mode)
         check_test_log(out + err, n_state, f"test-state-{mode}")
         check_closure(h, dep, "state", f"test-state-{mode}")
+        # The build (300 s ceiling) and the native execution (30 s watchdog) are separate children.
         exe = fresh(h.run_dir / "bin" / f"worker-{mode}")
-        out, err = h.run(f"test-worker-{mode}",
-                         odin_test("status_item", mode, exe, None,
-                                   ["-define:ODIN_TEST_INLINE=false",
-                                    "-define:ODIN_TEST_NAMES=status_item.worker_rejection"]),
-                         mode=mode, timeout=NATIVE_TIMEOUT * 10)
+        h.run(f"build-worker-{mode}",
+              odin_test_exe("status_item", mode, exe, None,
+                            ["-define:ODIN_TEST_INLINE=false",
+                             "-define:ODIN_TEST_NAMES=status_item.worker_rejection"]), mode=mode)
+        out, err = h.run(f"test-worker-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
         check_test_log(out + err, 1, f"test-worker-{mode}")
         for scenario in SCENARIOS:
             exe = fresh(h.run_dir / "bin" / f"native-{scenario}-{mode}")
-            out, err = h.run(f"test-native-{scenario}-{mode}",
-                             odin_test("status_item", mode, exe, None,
-                                       ["-define:ODIN_TEST_INLINE=true",
-                                        f"-define:ODIN_TEST_NAMES=status_item.{scenario}"]),
-                             mode=mode, timeout=NATIVE_TIMEOUT * 10)
+            h.run(f"build-native-{scenario}-{mode}",
+                  odin_test_exe("status_item", mode, exe, None,
+                                ["-define:ODIN_TEST_INLINE=true",
+                                 f"-define:ODIN_TEST_NAMES=status_item.{scenario}"]), mode=mode)
+            out, err = h.run(f"test-native-{scenario}-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
             check_test_log(out + err, 1, f"test-native-{scenario}-{mode}")
         h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
 
@@ -745,9 +1028,13 @@ def gate_example(h):
         check_otool(h, exe, f"example-{mode}", allow_appkit=True)
         out, err = h.run(f"example-smoke-{mode}", [exe, "--smoke"], mode=mode, timeout=NATIVE_TIMEOUT)
         m = re.search(r"^SMOKE ok=1 steps=(\d+) failures=0 updates=(\d+)$", out, re.M)
-        if not m or int(m.group(1)) < 25 or int(m.group(2)) < 6 or "memory error" in err:
+        if not m or int(m.group(1)) < 25 or int(m.group(2)) != 8 or "memory error" in err:
             raise Gate(f"example-smoke-{mode}: {out.strip()!r} {err.strip()[:200]!r}")
+        mm = re.search(r"^MEDIA_SMOKE ok=1 steps=(\d+) failures=0$", out, re.M)
+        if not mm or int(mm.group(1)) < 8:
+            raise Gate(f"example-smoke-{mode}: the distinct media completion witness is missing: {out.strip()!r}")
         h.coverage[f"smoke_{mode}"] = m.group(0)
+        h.coverage[f"media_smoke_{mode}"] = mm.group(0)
 
 
 # ---- quint and replay ----------------------------------------------------------------------------------------
@@ -769,8 +1056,16 @@ def expected_sequences():
                 ("send", 16), ("dbegin", 0), ("dend", 0)]
     reset = ([("attach", 0)] + [("send", 16)] * 32 + [("send", 15), ("update", 2), ("prepfail", 8), ("update", 0),
                                                      ("poll", 5), ("take", 0)])
+    # media: 9 initial operations, 33 sends (captured token, 31 current, one overflow), three
+    # failed replacements (bad pair, over budget, aborted valid) with a full queue, 8 final operations.
+    failures = [("update", 2), ("update", 2), ("prepfail", 8)]
+    media = ([("attach", 0), ("capture", 0), ("send", 16), ("send", 14)] + failures + [("poll", 0), ("poll", 5)] +
+             [("send", 16)] * 32 + [("send", 15)] + failures +
+             [("update", 0), ("send", 11), ("poll", 5), ("take", 0), ("send", 16), ("poll", 0), ("update", 0),
+              ("detach", 0)])
+    assert len(media) == 53
     return {"capacity": cap, "rollback": rollback, "routes": routes, "fifo": fifo, "callback": callback,
-            "reset": reset}
+            "reset": reset, "media": media}
 
 
 def load_trace(path):
@@ -881,6 +1176,15 @@ def gate_replay(h, traces):
             raise Gate(f"replay-random-{mode}: {m.group(0) if m else None}")
         if int(m.group(4)) < 8 or int(m.group(5)) < 12:
             raise Gate(f"replay-random-{mode}: random traces are trivial: {m.group(0)}")
+        km = re.search(r"^KINDS (.*)$", out, re.M)
+        if not km:
+            raise Gate(f"replay-random-{mode}: no KINDS line")
+        kinds = {k: int(v) for k, v in (item.split("=") for item in km.group(1).split(";") if item)}
+        for opname in ("attach", "update", "prepfail"):
+            for kind in range(7, 11):
+                if kinds.get(f"{opname}:{kind}", 0) < 1:
+                    raise Gate(f"replay-random-{mode}: random {opname} never used spec kind {kind}")
+        h.coverage[f"replay_random_kinds_{mode}"] = kinds
         h.coverage[f"replay_random_{mode}"] = m.group(0)
     h.replay_exe = h.run_dir / "bin" / "replay-debug"
     replay_negatives(h, h.replay_exe, traces)
@@ -1043,13 +1347,182 @@ def control_stale(h, traces):
     h.coverage["controls"].append("stale-token-guard")
 
 
+def stage_tree(h, case, dirs=(), files=()):
+    """A private copy of selected parts of the package. Returns the root and the source digests."""
+    root = h.run_dir / "controls" / case
+    (root / "status_item").mkdir(parents=True)
+    for sub in dirs:
+        shutil.copytree(PKG / sub, root / "status_item" / sub, ignore=shutil.ignore_patterns("__pycache__"))
+    for name in files:
+        shutil.copyfile(PKG / name, root / "status_item" / name)
+    digests = {}
+    for path in sorted((root / "status_item").rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(root / "status_item")
+            if sha256(path) != sha256(PKG / rel):
+                raise Gate(f"control {case}: the staged copy of {rel} differs from the source")
+            digests[str(rel)] = sha256(path)
+    return root, digests
+
+
+def mutate_once(root, digests, rel, old, new, case):
+    """Exactly one replacement in one staged file; every other staged file keeps its digest."""
+    target = root / "status_item" / rel
+    replace_once(target, old, new)
+    if sha256(target) == digests[rel] or sha256(target) == sha256(PKG / rel):
+        raise Gate(f"control {case}: the staged {rel} did not change")
+    for other, digest in digests.items():
+        if other != rel and sha256(root / "status_item" / other) != digest:
+            raise Gate(f"control {case}: {other} changed besides the mutated {rel}")
+    if sha256(PKG / rel) != digests[rel]:
+        raise Gate(f"control {case}: the original {rel} changed")
+
+
+def assert_staged(dep, root, case):
+    """The compiler read the staged copies by canonical path and no original equivalent."""
+    real_root = Path(os.path.realpath(root))
+    original = Path(os.path.realpath(PKG))
+    files = {Path(os.path.realpath(s)) for s in json.loads(Path(dep).read_text())["source_files"]}
+    local = [f for f in files if "/status_item/" in str(f)]
+    if not local or not all(f.is_relative_to(real_root) for f in local):
+        raise Gate(f"control {case}: the compiler did not select only the staged copy")
+    if any(f.is_relative_to(original) for f in files):
+        raise Gate(f"control {case}: an original source leaked into the staged build")
+
+
+def run_lines(h, name, exe, corpus):
+    out, err = h.run(name, [exe, corpus])
+    lines = out.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def control_oracle_media(h, corpus, lean_lines, case, old, new, want_grp):
+    """A single-change production mutant must diverge from Lean on the intended media group, after
+    the staged pristine build agreed with Lean on identical inputs."""
+    root, digests = stage_tree(h, case, ["state", "oracle"])
+    dep = Path(str(root / "pristine") + ".deps.json")
+    pristine = fresh(root / "pristine")
+    h.run(f"control-{case}-build-baseline", odin_build(root / "status_item" / "oracle", "debug", pristine, dep))
+    assert_staged(dep, root, case)
+    compare_lines(f"control-{case}-baseline", run_lines(h, f"control-{case}-run-baseline", pristine, corpus), lean_lines)
+    mutate_once(root, digests, "state/state.odin", old, new, case)
+    mutant = fresh(root / "mutant")
+    dep = Path(str(mutant) + ".deps.json")
+    h.run(f"control-{case}-build-mutant", odin_build(root / "status_item" / "oracle", "debug", mutant, dep))
+    assert_staged(dep, root, case)
+    got = run_lines(h, f"control-{case}-run-mutant", mutant, corpus)
+    try:
+        compare_lines(f"control-{case}-mutant", got, lean_lines)
+    except Gate as e:
+        if "kind media" not in str(e) or f"grp={want_grp} " not in str(e):
+            raise Gate(f"control {case}: the divergence is not a media group {want_grp} case: {e}")
+    else:
+        raise Gate(f"control {case}: the mutant still matches Lean")
+    h.coverage["controls"].append(case)
+
+
+def control_tooltip(h):
+    case = "media-tooltip-limit"
+    root, digests = stage_tree(h, case, ["state"])
+    dep = Path(str(root / "pristine") + ".deps.json")
+    pristine = fresh(root / "pristine")
+    out, err = h.run(f"control-{case}-baseline",
+                     odin_test(root / "status_item" / "state", "debug", pristine, dep,
+                               ["-define:ODIN_TEST_INLINE=false"]))
+    check_test_log(out + err, h.coverage["state_tests"], f"control-{case}-baseline")
+    assert_staged(dep, root, case)
+    mutate_once(root, digests, "state/state.odin", "MAX_TOOLTIP :: 16384 //", "MAX_TOOLTIP :: 16385 //", case)
+    mutant = fresh(root / "mutant")
+    dep = Path(str(mutant) + ".deps.json")
+    out, err = h.run(f"control-{case}-mutant",
+                     odin_test(root / "status_item" / "state", "debug", mutant, dep,
+                               ["-define:ODIN_TEST_INLINE=false"]), expect_fail=True)
+    text = out + err
+    if h.commands[-1]["exit"] != 1 or "Finished" not in text or "tooltip of 16385 bytes" not in text:
+        raise Gate(f"control {case}: no normal test failure naming the 16385-byte tooltip")
+    if re.search(r"(?i)memory leak|bad free|segmentation|signal", text):
+        raise Gate(f"control {case}: unrelated failure in the mutant run")
+    assert_staged(dep, root, case)
+    h.coverage["controls"].append(case)
+
+
+def control_abort_queue(h, traces):
+    case = "media-abort-loses-queue"
+    root, digests = stage_tree(h, case, ["state", "replay"])
+    (root / "vendor" / "raven").mkdir(parents=True)
+    (root / "vendor" / "raven" / "quint-odin").symlink_to(REPO / "vendor" / "raven" / "quint-odin")
+    media = next(t for t in traces["directed"] if t[0] == "media")[1]
+
+    def build(label):
+        exe = fresh(root / f"replay-{label}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"control-{case}-build-{label}", odin_build(root / "status_item" / "replay", "debug", exe, dep))
+        assert_staged(dep, root, case)
+        return exe
+
+    pristine = build("pristine")
+    out, _ = h.run(f"control-{case}-baseline", [pristine, media])
+    if "REPLAY traces=1" not in out:
+        raise Gate(f"control {case}: the pristine staged replay did not pass the media trace")
+    # A successful prepare discards the pending events before the commit decision.
+    mutate_once(root, digests, "state/state.odin",
+                "\tc^ = Candidate{valid = true, update = true, slot = h.slot, lifetime = s.lifetime, revision = s.serial + 1, plan = c.plan}",
+                "\tslot_clear_events(s)\n\tc^ = Candidate{valid = true, update = true, slot = h.slot, lifetime = s.lifetime, revision = s.serial + 1, plan = c.plan}",
+                case)
+    mutant = build("mutant")
+    out, err = h.run(f"control-{case}-mutant", [mutant, media], expect_fail=True)
+    text = out + err
+    if h.commands[-1]["exit"] != 1 or "step 7" not in text or "field q" not in text:
+        raise Gate(f"control {case}: the replay did not catch the lost queue at the aborted replacement (step 7)")
+    h.coverage["controls"].append(case)
+
+
+def control_second_rep(h):
+    case = "media-second-rep"
+    root, digests = stage_tree(h, case, ["state"], ["native.odin", "native_test.odin", "status_item.odin"])
+    defines = ["-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_NAMES=status_item.media_content"]
+
+    def build(label):
+        exe = fresh(root / f"native-{label}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"control-{case}-build-{label}", odin_test_exe(root / "status_item", "debug", exe, dep, defines))
+        assert_staged(dep, root, case)
+        return exe
+
+    pristine = build("pristine")
+    out, err = h.run(f"control-{case}-baseline", [pristine], timeout=NATIVE_TIMEOUT)
+    check_test_log(out + err, 1, f"control-{case}-baseline")
+    mutate_once(root, digests, "native.odin", "img := make_pair_image(f.images, g.space)", "img := make_image(f.images.one, g.space)", case)
+    mutant = build("mutant")
+    out, err = h.run(f"control-{case}-mutant", [mutant], expect_fail=True, timeout=NATIVE_TIMEOUT)
+    text = out + err
+    if h.commands[-1]["exit"] != 1 or not re.search(r"\[\d+\]: 1 representations, want 2", text):
+        raise Gate(f"control {case}: the native row two-representation assertion did not fail")
+    if "[-1]: 1 representations" in text:
+        raise Gate(f"control {case}: the button strip lost a representation; the mutation is not row-only")
+    if re.search(r"(?i)memory leak|bad free|segmentation", text):
+        raise Gate(f"control {case}: unrelated failure in the mutant run")
+    h.coverage["controls"].append(case)
+
+
 def gate_controls(h, corpus, lean_lines, traces):
     control_lean(h)
     control_oracle(h, corpus, lean_lines)
     control_itf(h, traces)
     control_stale(h, traces)
-    if len(h.coverage["controls"]) != 4:
-        raise Gate(f"expected four negative controls, ran {h.coverage['controls']}")
+    # Media single-change controls, each after its staged pristine success on identical inputs.
+    control_oracle_media(h, corpus, lean_lines, "media-pair-geometry",
+                         "if u64(p.two.width) != 2 * u64(p.one.width) || u64(p.two.height) != 2 * u64(p.one.height) {",
+                         "if u64(p.two.width) != 2 * u64(p.one.width) {", 3)
+    control_oracle_media(h, corpus, lean_lines, "media-late-row-debit",
+                         "if !cost_ok || !debit(remaining, cost) {", "if !cost_ok || !debit(remaining, cost * 0) {", 15)
+    control_tooltip(h)
+    control_abort_queue(h, traces)
+    control_second_rep(h)
+    if len(h.coverage["controls"]) != 9:
+        raise Gate(f"expected nine negative controls, ran {h.coverage['controls']}")
 
 
 def main():
@@ -1059,6 +1532,7 @@ def main():
         h = Harness()
         pinned = {str(p.relative_to(REPO)): sha256(p) for p in PKG.rglob("*")
                   if p.is_file() and p.suffix in (".odin", ".lean", ".qnt", ".py", ".md")}
+        h.notes["source_inventory_before"] = dict(pinned)
         gate_tools(h)
         check_hygiene(h)
         rows = corpus_rows()
@@ -1075,6 +1549,9 @@ def main():
             if not p.is_file() or sha256(p) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")
         h.coverage["pinned_sources"] = len(pinned)
+        h.notes["source_inventory_after"] = {rel: sha256(REPO / rel) for rel in pinned}
+        if h.notes["source_inventory_after"] != h.notes["source_inventory_before"]:
+            raise Gate("the source inventory differs before and after the run")
         ok = True
     except Gate as e:
         error = str(e)

@@ -68,6 +68,71 @@ def serialAt (slots : List (Bool × Nat)) (i : Nat) : Nat := (slots.getD i (fals
 
 def lastOr0 (q : List Nat) : Nat := q.getLast?.getD 0
 
+/-! ### Media records
+
+  `<id> media <grp> <title: len sel> <tip: len sel> <legacy D> <strip one D> <strip two D>
+  <nsec> (<nrows> (<kind> <id> <flags> <title: len sel> <one D> <two D>)*)*` where a
+  descriptor D is `w h scale_bits template ptr neg len`: independent naturals, raw binary64
+  bits, 0/1 flags for template, readable data and a signed-invalid length, and the length
+  magnitude. A text is `len sel` with the fixture selector of `txtOf`. The flags are derived
+  here from the specified fixture construction; nothing computed by Odin is consumed. -/
+
+def bit : Nat → Option Bool
+  | 0 => some false
+  | 1 => some true
+  | _ => none
+
+def takeT : List Nat → Option (Txt × List Nat)
+  | len :: sel :: rest =>
+      -- degenerate (length, selector) pairs cannot be built from the fixture and are rejected
+      -- here and in oracle/main.odin alike
+      if sel ≤ 4 && !((sel == 1 && len < 2) || ((sel == 2 || sel == 3) && len < 1) || (sel == 4 && len < 2))
+      then some (txtOf len sel, rest) else none
+  | _ => none
+
+def takeD : List Nat → Option (Desc × List Nat)
+  | w :: h :: bits :: t :: p :: s :: m :: rest => do
+      let t' ← bit t
+      let p' ← bit p
+      let s' ← bit s
+      some (⟨w, h, bits, t', p', s', m⟩, rest)
+  | _ => none
+
+def parseMRows : Nat → List Nat → Option (List MRow × List Nat)
+  | 0, xs => some ([], xs)
+  | n + 1, k :: i :: f :: rest => do
+      guard (f < 4)
+      let (t, r1) ← takeT rest
+      let (d1, r2) ← takeD r1
+      let (d2, r3) ← takeD r2
+      let (rows, r4) ← parseMRows n r3
+      some (⟨k, i, f % 2 == 1, (f / 2) % 2 == 1, t, d1, d2⟩ :: rows, r4)
+  | _, _ => none
+
+def parseMSecs : Nat → List Nat → Option (List (List MRow))
+  | 0, [] => some []
+  | 0, _ => none
+  | n + 1, m :: xs => do
+      let (rows, rest) ← parseMRows m xs
+      let more ← parseMSecs n rest
+      some (rows :: more)
+  | _, _ => none
+
+def parseMedia (v : List Nat) : Option (Nat × MSpec) :=
+  match v with
+  | grp :: r0 => do
+      let (bt, r1) ← takeT r0
+      let (tp, r2) ← takeT r1
+      let (lg, r3) ← takeD r2
+      let (o, r4) ← takeD r3
+      let (t2, r5) ← takeD r4
+      match r5 with
+      | nsec :: r6 => do
+          let secs ← parseMSecs nsec r6
+          some (grp, ⟨bt, tp, lg, o, t2, secs⟩)
+      | [] => none
+  | [] => none
+
 def handle (line : String) : IO String := do
   let ws := (line.splitOn " ").filter (· ≠ "")
   match ws with
@@ -123,6 +188,15 @@ def handle (line : String) : IO String := do
           | none => pure s!"{id} norm ok=0 flat="
       | "icon", [w, h, len] =>
           pure s!"{id} icon ok={b2n (iconOk w h len)}"
+      | "media", _ =>
+          let some (grp, spec) := parseMedia v | fail s!"malformed media {id}"
+          let ok := mediaSpecOk spec
+          let flat : List R := if ok then (structOk spec).getD [] else []
+          let s : Slot := ⟨true, 1, 1, 1, [1, 2, 3], true⟩
+          let s' := tryUpdate s ok
+          let att := attCode (List.replicate 16 (false, 0)) ok
+          let upd := updCode true 1 ok
+          pure s!"{id} media grp={grp} ok={b2n ok} att={att} upd={upd} rev={s'.revision} cnt={s'.queue.length} ovf={b2n s'.overflow} n={flat.length} ids={natList (flat.map (fun r => r.id))}"
       | "guard", [mask, entry] =>
           let r := busyB (mask % 2 == 1) ((mask / 2) % 2 == 1) ((mask / 4) % 2 == 1) ((mask / 8) % 2 == 1) entry
           pure s!"{id} guard busy={b2n r}"

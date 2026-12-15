@@ -173,7 +173,7 @@ count_limits :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, validate_spec(Spec{title = string(buf[:MAX_STRING]), tooltip = string(buf[:MAX_STRING])}, &p))
 	testing.expect(t, !validate_spec(Spec{title = string(buf[:]), }, &p))
-	testing.expect(t, !validate_spec(Spec{tooltip = string(buf[:])}, &p))
+	testing.expect(t, validate_spec(Spec{tooltip = string(buf[:])}, &p)) // 1025 bytes: the tooltip limit is separate
 	long_title := []Row{act(1, string(buf[:]))}
 	testing.expect(t, !validate_spec(spec_of([]Section{{long_title}}), &p))
 	testing.expect_value(t, p.n, 0)
@@ -473,12 +473,13 @@ candidate_commit_guards :: proc(t: ^testing.T) {
 independent_slots :: proc(t: ^testing.T) {
 	r: Registry
 	h0 := attach_ok(t, &r, []Section{{[]Row{act(1)}}})
-	h1 := attach_ok(t, &r, []Section{{[]Row{act(1), act(2)}}})
-	// Lifetimes are per-slot serials: reuse slot 0 so its lifetime (2) differs from slot 1's (1).
+	// Recycle slot 0 so its lifetime (2) differs from slot 1's first lifetime (1).
 	testing.expect_value(t, detach(&r, h0), Result.Ok)
 	h0 = attach_ok(t, &r, []Section{{[]Row{act(1)}}})
+	h1 := attach_ok(t, &r, []Section{{[]Row{act(1), act(2)}}})
 	testing.expect_value(t, h0.slot, u32(0))
 	testing.expect_value(t, h0.lifetime, u64(2))
+	testing.expect_value(t, h1.lifetime, u64(1))
 	testing.expect_value(t, send(&r, Token{h1.slot, h1.lifetime, 1}, true, 1), Send_Outcome.Accepted)
 	_, res := poll(&r, h0)
 	testing.expect_value(t, res, Result.Empty)

@@ -13,6 +13,13 @@
 -/
 namespace Gekko.StatusItem
 
+/-- Local conditional rewrites (the library names are deprecated in this toolchain). -/
+theorem mite_pos {α : Type} {c : Prop} [Decidable c] {a b : α} (h : c) :
+    (if c then a else b) = a := by simp [h]
+
+theorem mite_neg {α : Type} {c : Prop} [Decidable c] {a b : α} (h : ¬ c) :
+    (if c then a else b) = b := by simp [h]
+
 def U64Max : Nat := 18446744073709551615
 def MaxEvents : Nat := 32
 def MaxRows : Nat := 128
@@ -849,5 +856,415 @@ theorem updCode_zero_iff (valid : Bool) (serial : Nat) (specOk : Bool) :
     updCode valid serial specOk = 0 ↔ (valid = true ∧ serial ≠ U64Max ∧ specOk = true) := by
   unfold updCode
   by_cases h : serial = U64Max <;> cases valid <;> cases specOk <;> simp [h]
+
+/-! ## Media: image pairs, the aggregate budget and the text limits
+
+  Descriptors are independent natural numbers, raw binary64 bit patterns and flags, so a
+  decision never depends on a floating point comparison. `neg` marks a signed-invalid
+  length: the magnitude is then meaningless and the member is never present. Absence is
+  the canonical all-zero descriptor only. Costs are optional: `none` is an invalid member
+  or pair. -/
+
+def MaxString : Nat := 1024
+def MaxTooltip : Nat := 16384
+def MaxStripW : Nat := 4096
+def MaxStripH : Nat := 512
+def Budget : Nat := 16777216
+/-- Binary64 bit patterns of 1.0, 2.0 and 8.0. Positive finite values order like their bits. -/
+def OneBits : Nat := 0x3FF0000000000000
+def TwoBits : Nat := 0x4000000000000000
+def EightBits : Nat := 0x4020000000000000
+
+structure Desc where
+  w : Nat
+  h : Nat
+  bits : Nat
+  tmpl : Bool
+  ptr : Bool
+  neg : Bool
+  len : Nat
+
+/-- Canonical absence: both dimensions zero, scale bits +0, nil data, no length, no template. -/
+def absentD (d : Desc) : Bool :=
+  d.w == 0 && d.h == 0 && d.bits == 0 && !d.tmpl && !d.ptr && !d.neg && d.len == 0
+
+def bothAbsent (a b : Desc) : Bool := absentD a && absentD b
+
+theorem absent_canonical (d : Desc) :
+    absentD d = true ↔
+      (d.w = 0 ∧ d.h = 0 ∧ d.bits = 0 ∧ d.tmpl = false ∧ d.ptr = false ∧ d.neg = false ∧ d.len = 0) := by
+  simp [absentD, and_assoc]
+
+/-- A present member inside the extent: readable data, a non-negative length and exactly
+    four bytes per pixel. -/
+def memberOk (mw mh : Nat) (d : Desc) : Bool :=
+  decide (1 ≤ d.w ∧ d.w ≤ mw ∧ 1 ≤ d.h ∧ d.h ≤ mh ∧ d.len = d.w * d.h * 4) && d.ptr && !d.neg
+
+def memberCost (mw mh : Nat) (d : Desc) : Option Nat :=
+  if memberOk mw mh d = true then some d.len else none
+
+theorem memberOk_iff (mw mh : Nat) (d : Desc) :
+    memberOk mw mh d = true ↔
+      ((1 ≤ d.w ∧ d.w ≤ mw ∧ 1 ≤ d.h ∧ d.h ≤ mh ∧ d.len = d.w * d.h * 4) ∧ d.ptr = true ∧
+        d.neg = false) := by
+  simp [memberOk, and_assoc]
+
+/-- A present cost is the packed product, inside the requested extent. -/
+theorem member_cost_packed (mw mh : Nat) (d : Desc) (c : Nat) (h : memberCost mw mh d = some c) :
+    c = d.w * d.h * 4 ∧ d.w ≤ mw ∧ d.h ≤ mh ∧ 1 ≤ d.w ∧ 1 ≤ d.h := by
+  unfold memberCost at h
+  by_cases hk : memberOk mw mh d = true
+  · rw [mite_pos hk] at h
+    have hc : d.len = c := Option.some.inj h
+    obtain ⟨⟨h1, h2, h3, h4, h5⟩, _, _⟩ := (memberOk_iff mw mh d).mp hk
+    exact ⟨by rw [← hc]; exact h5, h2, h4, h1, h3⟩
+  · rw [mite_neg hk] at h
+    exact absurd h (by simp)
+
+theorem member_cost_bounded (mw mh : Nat) (d : Desc) (c : Nat) (h : memberCost mw mh d = some c) :
+    c ≤ mw * mh * 4 := by
+  obtain ⟨hc, hw, hh, _, _⟩ := member_cost_packed mw mh d c h
+  rw [hc]
+  exact Nat.mul_le_mul (Nat.mul_le_mul hw hh) (Nat.le_refl 4)
+
+/-- The two members of a pair: exact scale bits 1.0 then 2.0, equal template, exactly
+    doubled width and height, and each a present member of the destination extent. -/
+def completeB (a b : Desc) (mw mh : Nat) : Bool :=
+  !absentD a && !absentD b && a.bits == OneBits && b.bits == TwoBits && a.tmpl == b.tmpl &&
+    b.w == 2 * a.w && b.h == 2 * a.h && memberOk mw mh a && memberOk mw mh b
+
+theorem complete_iff (a b : Desc) (mw mh : Nat) :
+    completeB a b mw mh = true ↔
+      (absentD a = false ∧ absentD b = false ∧ a.bits = OneBits ∧ b.bits = TwoBits ∧
+        a.tmpl = b.tmpl ∧ b.w = 2 * a.w ∧ b.h = 2 * a.h ∧ memberOk mw mh a = true ∧
+        memberOk mw mh b = true) := by
+  simp [completeB, and_assoc]
+
+/-- Cost and presence of one pair; `none` rejects. Absence of both is free and not present. -/
+def pairCost (a b : Desc) (mw mh : Nat) : Option (Nat × Bool) :=
+  if bothAbsent a b = true then some (0, false)
+  else if completeB a b mw mh = true then some (a.len + b.len, true)
+  else none
+
+def pairAccept (a b : Desc) (mw mh : Nat) : Bool := bothAbsent a b || completeB a b mw mh
+
+theorem pair_accept_eq (a b : Desc) (mw mh : Nat) :
+    (pairCost a b mw mh).isSome = pairAccept a b mw mh := by
+  unfold pairCost pairAccept
+  cases h1 : bothAbsent a b <;> cases h2 : completeB a b mw mh <;> simp
+
+/-- Acceptance iff both members are canonical zeros or two complete members. -/
+theorem pair_accept_iff (a b : Desc) (mw mh : Nat) :
+    pairAccept a b mw mh = true ↔
+      ((absentD a = true ∧ absentD b = true) ∨
+        (absentD a = false ∧ absentD b = false ∧ a.bits = OneBits ∧ b.bits = TwoBits ∧
+          a.tmpl = b.tmpl ∧ b.w = 2 * a.w ∧ b.h = 2 * a.h ∧ memberOk mw mh a = true ∧
+          memberOk mw mh b = true)) := by
+  unfold pairAccept bothAbsent
+  simp only [Bool.or_eq_true, Bool.and_eq_true]
+  rw [complete_iff]
+
+/-- A missing sibling is rejected, whichever side is missing. -/
+theorem pair_one_sided_rejected (a b : Desc) (mw mh : Nat) (ha : absentD a = true)
+    (hb : absentD b = false) : pairAccept a b mw mh = false := by
+  simp [pairAccept, bothAbsent, completeB, ha, hb]
+
+theorem pair_one_sided_rejected_sym (a b : Desc) (mw mh : Nat) (ha : absentD a = false)
+    (hb : absentD b = true) : pairAccept a b mw mh = false := by
+  simp [pairAccept, bothAbsent, completeB, ha, hb]
+
+theorem pair_present_facts (a b : Desc) (mw mh c : Nat) (h : pairCost a b mw mh = some (c, true)) :
+    completeB a b mw mh = true ∧ c = a.len + b.len := by
+  unfold pairCost at h
+  by_cases h1 : bothAbsent a b = true
+  · rw [mite_pos h1] at h
+    simp at h
+  · rw [mite_neg h1] at h
+    by_cases h2 : completeB a b mw mh = true
+    · rw [mite_pos h2] at h
+      simp at h
+      exact ⟨h2, h.symm⟩
+    · rw [mite_neg h2] at h
+      exact absurd h (by simp)
+
+/-- Present pair: cost is the sum of both packed products and the second member has
+    exactly doubled extents inside the destination bounds. -/
+theorem pair_cost_packed (a b : Desc) (mw mh c : Nat) (h : pairCost a b mw mh = some (c, true)) :
+    c = a.w * a.h * 4 + b.w * b.h * 4 ∧ b.w = 2 * a.w ∧ b.h = 2 * a.h ∧ b.w ≤ mw ∧ b.h ≤ mh ∧
+      1 ≤ a.w ∧ 1 ≤ a.h := by
+  obtain ⟨hc, hcost⟩ := pair_present_facts a b mw mh c h
+  obtain ⟨_, _, _, _, _, hw, hh, ha, hb⟩ := (complete_iff a b mw mh).mp hc
+  obtain ⟨⟨a1, a2, a3, a4, a5⟩, _, _⟩ := (memberOk_iff mw mh a).mp ha
+  obtain ⟨⟨b1, b2, b3, b4, b5⟩, _, _⟩ := (memberOk_iff mw mh b).mp hb
+  exact ⟨by rw [hcost, a5, b5], hw, hh, b2, b4, a1, a3⟩
+
+/-- Equal extents at both resolutions: halving the second member gives the first, so both
+    representations have the same point size. -/
+theorem pair_equal_points (aw ah bw bh : Nat) (hw : bw = 2 * aw) (hh : bh = 2 * ah) :
+    bw / 2 = aw ∧ bh / 2 = ah := by
+  omega
+
+/-- Every active row of a copy ends inside the plane: `y * stride + 4 * w ≤ plane` for
+    `y < h` when the packed row fits the stride and `stride ≤ plane / h`. -/
+theorem row_end_bounded (w h y stride plane : Nat) (hs : 4 * w ≤ stride) (hp : stride ≤ plane / h)
+    (hy : y < h) : y * stride + 4 * w ≤ plane := by
+  have hy' : y + 1 ≤ h := by omega
+  have h2 : (y + 1) * stride ≤ h * stride := Nat.mul_le_mul_right stride hy'
+  have h3 : h * stride ≤ h * (plane / h) := Nat.mul_le_mul_left h hp
+  have h4 : h * (plane / h) ≤ plane := Nat.mul_div_le plane h
+  have h5 : (y + 1) * stride ≤ plane := Nat.le_trans h2 (Nat.le_trans h3 h4)
+  have h6 : (y + 1) * stride = y * stride + stride := by rw [Nat.add_mul, Nat.one_mul]
+  omega
+
+/-- The stated maxima, as concrete evaluations of the executable definitions. -/
+theorem max_strip_pair_cost :
+    pairCost ⟨2048, 256, OneBits, false, true, false, 2097152⟩
+      ⟨4096, 512, TwoBits, false, true, false, 8388608⟩ MaxStripW MaxStripH =
+        some (10485760, true) := by
+  decide
+
+theorem max_menu_pair_cost :
+    pairCost ⟨256, 256, OneBits, false, true, false, 262144⟩
+      ⟨512, 512, TwoBits, false, true, false, 1048576⟩ MaxDim MaxDim = some (1310720, true) := by
+  decide
+
+theorem largest_member_is_8_mib : memberCost MaxStripW MaxStripH ⟨4096, 512, OneBits, false, true, false, 8388608⟩ =
+    some 8388608 := by
+  decide
+
+/-- Legacy single icon: absence is free; present needs a scale of 1 through 8 inclusive
+    (unsigned bits) and a 512 × 512 member. -/
+def legacyScaleOk (bits : Nat) : Bool := decide (OneBits ≤ bits ∧ bits ≤ EightBits)
+
+def legacyCost (d : Desc) : Option Nat :=
+  if absentD d = true then some 0
+  else if (legacyScaleOk d.bits && memberOk MaxDim MaxDim d) = true then some d.len
+  else none
+
+/-- Button media: the legacy icon and the strip pair are exclusive. -/
+def buttonCost (legacy one two : Desc) : Option Nat :=
+  match legacyCost legacy, pairCost one two MaxStripW MaxStripH with
+  | some lc, some (sc, sp) => if (!absentD legacy && sp) = true then none else some (lc + sc)
+  | _, _ => none
+
+theorem button_conflict_rejected (legacy one two : Desc) (sc : Nat)
+    (hp : pairCost one two MaxStripW MaxStripH = some (sc, true)) (hl : absentD legacy = false) :
+    buttonCost legacy one two = none := by
+  unfold buttonCost
+  rw [hp]
+  cases hc : legacyCost legacy <;> simp [hl]
+
+/-! ### The aggregate budget -/
+
+/-- Remaining-budget fold over already valid costs: each cost must fit, then is debited. -/
+def debitFold : Nat → List Nat → Option Nat
+  | r, [] => some r
+  | r, c :: rest => if c ≤ r then debitFold (r - c) rest else none
+
+theorem debit_fold_eq : ∀ (cs : List Nat) (r : Nat),
+    debitFold r cs = if cs.sum ≤ r then some (r - cs.sum) else none
+  | [], r => by simp [debitFold]
+  | c :: rest, r => by
+      have ih := debit_fold_eq rest (r - c)
+      by_cases hc : c ≤ r
+      · have e : debitFold r (c :: rest) = debitFold (r - c) rest := by simp [debitFold, hc]
+        rw [e, ih, List.sum_cons]
+        by_cases h2 : rest.sum ≤ r - c
+        · have h3 : c + rest.sum ≤ r := by omega
+          rw [mite_pos h2, mite_pos h3]
+          have e2 : r - c - rest.sum = r - (c + rest.sum) := by omega
+          rw [e2]
+        · have h3 : ¬ (c + rest.sum ≤ r) := by omega
+          rw [mite_neg h2, mite_neg h3]
+      · have h3 : ¬ (c + rest.sum ≤ r) := by omega
+        rw [List.sum_cons, mite_neg h3]
+        simp [debitFold, hc]
+
+/-- Success iff the mathematical sum fits the allowance. -/
+theorem debit_fold_success_iff (cs : List Nat) (r : Nat) :
+    (debitFold r cs).isSome = true ↔ cs.sum ≤ r := by
+  rw [debit_fold_eq]
+  by_cases h : cs.sum ≤ r <;> simp [h]
+
+/-- On success the remainder is exact. -/
+theorem debit_fold_remainder (cs : List Nat) (r r' : Nat) (h : debitFold r cs = some r') :
+    r' = r - cs.sum ∧ cs.sum ≤ r := by
+  rw [debit_fold_eq] at h
+  by_cases hc : cs.sum ≤ r
+  · rw [mite_pos hc] at h
+    exact ⟨(Option.some.inj h).symm, hc⟩
+  · rw [mite_neg hc] at h
+    exact absurd h (by simp)
+
+/-- An excess in a late position is rejected whatever precedes it. -/
+theorem budget_late_row_rejected (cs : List Nat) (c r : Nat) (h : r < cs.sum + c) :
+    debitFold r (cs ++ [c]) = none := by
+  rw [debit_fold_eq, List.sum_append, List.sum_cons, List.sum_nil]
+  have hn : ¬ (cs.sum + (c + 0) ≤ r) := by omega
+  rw [mite_neg hn]
+
+/-- Costs of members, invalid ones as `none`, traversed in order. -/
+def traverseOpt : List (Option Nat) → Option (List Nat)
+  | [] => some []
+  | none :: _ => none
+  | some c :: rest => (traverseOpt rest).map (fun l => c :: l)
+
+theorem traverse_invalid_rejected : ∀ (cs : List (Option Nat)), none ∈ cs → traverseOpt cs = none
+  | [], h => absurd h (by simp)
+  | none :: _, _ => rfl
+  | some c :: rest, h => by
+      have h' : none ∈ rest := by simpa using h
+      simp [traverseOpt, traverse_invalid_rejected rest h']
+
+theorem traverse_map_some : ∀ (l : List Nat), traverseOpt (l.map some) = some l
+  | [] => rfl
+  | c :: rest => by simp [traverseOpt, traverse_map_some rest]
+
+/-- One revision: every member cost valid, then the fold over the allowance. -/
+def revisionRemaining (cs : List (Option Nat)) : Option Nat :=
+  match traverseOpt cs with
+  | none => none
+  | some l => debitFold Budget l
+
+theorem revision_invalid_rejected (cs : List (Option Nat)) (h : none ∈ cs) :
+    revisionRemaining cs = none := by
+  simp [revisionRemaining, traverse_invalid_rejected cs h]
+
+theorem revision_remainder_exact (l : List Nat) :
+    revisionRemaining (l.map some) = if l.sum ≤ Budget then some (Budget - l.sum) else none := by
+  unfold revisionRemaining
+  rw [traverse_map_some]
+  exact debit_fold_eq l Budget
+
+theorem revision_late_excess (l : List Nat) (c : Nat) (h : Budget < l.sum + c) :
+    revisionRemaining ((l.map some) ++ [some c]) = none := by
+  have e : (l.map some) ++ [some c] = (l ++ [c]).map some := by simp
+  rw [e, revision_remainder_exact, List.sum_append, List.sum_cons, List.sum_nil]
+  have hb : Budget = 16777216 := rfl
+  have hn : ¬ (l.sum + (c + 0) ≤ Budget) := by omega
+  rw [mite_neg hn]
+
+/-- Twelve maximal menu pairs and a 512 × 512 legacy icon fill 16 MiB exactly; a minimum
+    pair (20 bytes) on top is rejected. -/
+theorem exact_fill_accepted :
+    debitFold Budget (List.replicate 12 1310720 ++ [1048576]) = some 0 := by
+  rw [debit_fold_eq]
+  decide
+
+theorem exact_fill_plus_min_rejected :
+    debitFold Budget (List.replicate 12 1310720 ++ [1048576, 20]) = none := by
+  rw [debit_fold_eq]
+  decide
+
+theorem twelve_rows_accepted : (debitFold Budget (List.replicate 12 1310720)).isSome = true := by
+  rw [debit_fold_eq]
+  decide
+
+theorem thirteen_rows_rejected : debitFold Budget (List.replicate 13 1310720) = none := by
+  rw [debit_fold_eq]
+  decide
+
+theorem strip_four_rows_accepted :
+    (debitFold Budget (10485760 :: List.replicate 4 1310720)).isSome = true := by
+  rw [debit_fold_eq]
+  decide
+
+theorem strip_five_rows_rejected :
+    debitFold Budget (10485760 :: List.replicate 5 1310720) = none := by
+  rw [debit_fold_eq]
+  decide
+
+/-! ### Text -/
+
+structure Txt where
+  len : Nat
+  nul : Bool
+  valid : Bool
+
+/-- Byte limit, no NUL, well-formed UTF-8, each stated independently. -/
+def textOk (limit : Nat) (t : Txt) : Bool := decide (t.len ≤ limit) && !t.nul && t.valid
+
+theorem text_accepts_iff (limit : Nat) (t : Txt) :
+    textOk limit t = true ↔ (t.len ≤ limit ∧ t.nul = false ∧ t.valid = true) := by
+  simp [textOk, and_assoc]
+
+theorem tooltip_inclusive_limit : textOk MaxTooltip ⟨16384, false, true⟩ = true := by
+  decide
+
+theorem tooltip_over_limit_rejected (t : Txt) (h : MaxTooltip < t.len) :
+    textOk MaxTooltip t = false := by
+  have hb : MaxTooltip = 16384 := rfl
+  have hn : ¬ (t.len ≤ MaxTooltip) := by omega
+  simp [textOk, hn]
+
+/-- The label bound stays 1024 while the tooltip admits 1025 bytes. -/
+theorem label_bound_independent :
+    textOk MaxTooltip ⟨1025, false, true⟩ = true ∧ textOk MaxString ⟨1025, false, true⟩ = false ∧
+      textOk MaxString ⟨1024, false, true⟩ = true := by
+  decide
+
+/-! ### A whole revision -/
+
+structure MRow where
+  kind : Nat
+  id : Nat
+  en : Bool
+  ck : Bool
+  title : Txt
+  one : Desc
+  two : Desc
+
+structure MSpec where
+  title : Txt
+  tip : Txt
+  legacy : Desc
+  one : Desc
+  two : Desc
+  secs : List (List MRow)
+
+/-- The abstract flags of the deterministic text fixtures of the corpus: 0 ASCII fill,
+    1 valid multibyte suffix, 2 an embedded zero byte, 3 an incomplete terminal sequence,
+    4 all two-byte scalars. -/
+def txtOf (len sel : Nat) : Txt := ⟨len, sel == 2 && len != 0, !(sel == 3 && len != 0)⟩
+
+/-- Structural view of a row: a separator's title flag is "nonempty"; an action's is
+    "nonempty and within the label bound". -/
+def toR (m : MRow) : R :=
+  ⟨m.kind, m.id, m.en, m.ck,
+    if m.kind == 1 then decide (m.title.len ≠ 0)
+    else decide (m.title.len ≠ 0) && textOk MaxString m.title⟩
+
+/-- Media cost of one row: actions carry no image or one complete pair, separators nothing. -/
+def rowMedia (m : MRow) : Option Nat :=
+  if m.kind == 0 then (pairCost m.one m.two MaxDim MaxDim).map (fun p => p.1)
+  else if m.kind == 1 then (if bothAbsent m.one m.two = true then some 0 else none)
+  else none
+
+theorem separator_with_images_rejected (m : MRow) (hk : m.kind = 1)
+    (h : bothAbsent m.one m.two = false) : rowMedia m = none := by
+  simp [rowMedia, hk, h]
+
+def structOk (s : MSpec) : Option (List R) := normalize (s.secs.map (fun sec => sec.map toR))
+
+def mediaCosts (s : MSpec) : List (Option Nat) :=
+  buttonCost s.legacy s.one s.two :: (s.secs.map (fun sec => sec.map rowMedia)).flatten
+
+def mediaSpecOk (s : MSpec) : Bool :=
+  textOk MaxString s.title && textOk MaxTooltip s.tip && (revisionRemaining (mediaCosts s)).isSome &&
+    (structOk s).isSome
+
+/-- A failed media validation changes nothing of the modeled slot: generations, queued
+    actions and the sticky overflow bit. -/
+theorem media_failure_preserves_slot (s : Slot) (spec : MSpec) (h : mediaSpecOk spec = false) :
+    tryUpdate s (mediaSpecOk spec) = s := by
+  apply reject_identity
+  simp [updateGate, h]
+
+theorem media_failure_preserves_queue (s : Slot) (spec : MSpec) (h : mediaSpecOk spec = false) :
+    (tryUpdate s (mediaSpecOk spec)).queue = s.queue ∧
+      (tryUpdate s (mediaSpecOk spec)).overflow = s.overflow ∧
+      (tryUpdate s (mediaSpecOk spec)).revision = s.revision := by
+  rw [media_failure_preserves_slot s spec h]
+  exact ⟨rfl, rfl, rfl⟩
 
 end Gekko.StatusItem

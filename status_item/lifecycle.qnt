@@ -9,6 +9,10 @@
 // Spec kinds k (rendered action ids / enabled bits, 0 id = separator):
 //   0 [7]/[1]   1 [1,2]/[1,0]   2 [1,0,3]/[1,0,1] (two sections)   3 invalid (duplicate id)
 //   4 [] (zero sections)   5 [1..8]/[1,1,1,1,1,1,1,0]   6 [1,2]/[1,1]
+//   7 valid strip pair and two imaged actions [1,2]/[1,0]
+//   8 same routes, invalid second row pair (invalid)
+//   9 valid, changed pair contents, same ids [1,2]/[1,1]
+//   10 over the image budget: thirteen maximal menu pairs (invalid)
 // Handle mode hm: 0 the slot's current lifetime, 1 a wrong lifetime.
 // Send token mode tm: 0 current token, 1 captured token, 2 foreign receiver, 3 sender not found.
 //
@@ -58,13 +62,16 @@ module lifecycle {
   pure val zeros: List[int] = range(0, 16).foldl([], (l, _) => l.append(0))
   pure val emptyLists: List[List[int]] = range(0, 16).foldl([], (l, _) => l.append([]))
 
-  pure def specOk(k: int): bool = k != 3
+  // Valid kinds only: 3 (duplicate id), 8 (invalid second row pair) and 10 (over the
+  // 16 MiB image budget) are rejected by production validation as bad input.
+  pure def specOk(k: int): bool = k != 3 and k != 8 and k != 10
   pure def specIds(k: int): List[int] =
     if (k == 0) [7]
     else if (k == 1) [1, 2]
     else if (k == 2) [1, 0, 3]
     else if (k == 5) [1, 2, 3, 4, 5, 6, 7, 8]
     else if (k == 6) [1, 2]
+    else if (k == 7 or k == 9) [1, 2]
     else []
   pure def specEns(k: int): List[int] =
     if (k == 0) [1]
@@ -72,6 +79,8 @@ module lifecycle {
     else if (k == 2) [1, 0, 1]
     else if (k == 5) [1, 1, 1, 1, 1, 1, 1, 0]
     else if (k == 6) [1, 1]
+    else if (k == 7) [1, 0]
+    else if (k == 9) [1, 1]
     else []
 
   def cur: S = {
@@ -193,7 +202,7 @@ module lifecycle {
     else if (o == "hold") trHold(x)
     else trRelease(x)
 
-  action emit_op(o: str, x: int, y: int, z: int): bool = {
+  action record_op(o: str, x: int, y: int, z: int): bool = {
     val t = tr(o, x, y, z)
     all {
       op' = o, a' = x, b' = y, c' = z,
@@ -214,33 +223,33 @@ module lifecycle {
   }
 
   // ---- random steps -------------------------------------------------------------------
-  action sAttach = { nondet k = 0.to(6).oneOf()
-    emit_op("attach", k, 0, 0) }
+  action sAttach = { nondet k = 0.to(10).oneOf()
+    record_op("attach", k, 0, 0) }
   action sUpdate = { nondet s = 0.to(15).oneOf()
-    nondet k = 0.to(6).oneOf()
+    nondet k = 0.to(10).oneOf()
     nondet hm = 0.to(1).oneOf()
-    emit_op("update", s, k, hm) }
+    record_op("update", s, k, hm) }
   action sPrepfail = { nondet s = 0.to(15).oneOf()
-    nondet k = 0.to(6).oneOf()
+    nondet k = 0.to(10).oneOf()
     nondet hm = 0.to(1).oneOf()
-    emit_op("prepfail", s, k, hm) }
+    record_op("prepfail", s, k, hm) }
   action sSlot(o: str): bool = { nondet s = 0.to(15).oneOf()
     nondet hm = 0.to(1).oneOf()
-    emit_op(o, s, hm, 0) }
+    record_op(o, s, hm, 0) }
   action sSend = { nondet s = 0.to(15).oneOf()
     nondet row = 0.to(8).oneOf()
     nondet tm = 0.to(3).oneOf()
-    emit_op("send", s, row, tm) }
+    record_op("send", s, row, tm) }
   action sCapture = { nondet s = 0.to(15).oneOf()
-    emit_op("capture", s, 0, 0) }
+    record_op("capture", s, 0, 0) }
   action sGuard(o: str): bool = { nondet g = 0.to(2).oneOf()
-    emit_op(o, g, 0, 0) }
+    record_op(o, g, 0, 0) }
 
   action step = all {
     any {
       sAttach, sAttach, sUpdate, sPrepfail,
       sSlot("detach"), sSlot("poll"), sSlot("take"), sSlot("dbegin"),
-      emit_op("dend", 0, 0, 0), sSend, sSend, sSend, sSend, sCapture, emit_op("pump", 0, 0, 0),
+      record_op("dend", 0, 0, 0), sSend, sSend, sSend, sSend, sCapture, record_op("pump", 0, 0, 0),
       sGuard("hold"), sGuard("release")
     },
     pc' = pc
@@ -283,7 +292,7 @@ module lifecycle {
 
   action runScript(script: List[Op]): bool = all {
     pc < length(script),
-    emit_op(nth(script, pc).o, nth(script, pc).x, nth(script, pc).y, nth(script, pc).z),
+    record_op(nth(script, pc).o, nth(script, pc).x, nth(script, pc).y, nth(script, pc).z),
     pc' = pc + 1
   }
 
@@ -359,5 +368,30 @@ module lifecycle {
   action reset = runScript(resetScript)
   val resetDone: bool = and {
     pc == 39, res == 0, dlv == 0, nth(rev, 0) == 2, nth(ovf, 0) == 0, length(nth(q, 0)) == 0
+  }
+
+  // media: strip and imaged actions (kind 7). A disabled row, invalid pair (8) and over-budget
+  // (10) replacements and an aborted valid one (9) leave the queued event; the original
+  // event is delivered once. Then fill the queue (captured token first), overflow once and
+  // repeat the three failures with a full queue and sticky overflow. Commit 9, the captured
+  // token is stale, queue and overflow are clear, route 2 is enabled and delivered, kind 4
+  // clears everything and detach ends. 9 + 33 sends + 3 failures + 8 = 53 operations.
+  pure val mediaScript: List[Op] =
+    [
+      mk("attach", 7, 0, 0), mk("capture", 0, 0, 0), mk("send", 0, 0, 0), mk("send", 0, 1, 0),
+      mk("update", 0, 8, 0), mk("update", 0, 10, 0), mk("prepfail", 0, 9, 0),
+      mk("poll", 0, 0, 0), mk("poll", 0, 0, 0)
+    ]
+      .append(mk("send", 0, 0, 1))
+      .concat(repeatOp(31, i => mk("send", 0, 0, 0)))
+      .append(mk("send", 0, 0, 0))
+      .append(mk("update", 0, 8, 0)).append(mk("update", 0, 10, 0)).append(mk("prepfail", 0, 9, 0))
+      .append(mk("update", 0, 9, 0)).append(mk("send", 0, 0, 1)).append(mk("poll", 0, 0, 0))
+      .append(mk("take", 0, 0, 0)).append(mk("send", 0, 1, 0)).append(mk("poll", 0, 0, 0))
+      .append(mk("update", 0, 4, 0)).append(mk("detach", 0, 0, 0))
+  action media = runScript(mediaScript)
+  val mediaDone: bool = and {
+    pc == 53, res == 0, op == "detach", nth(live, 0) == 0, nth(ser, 0) == 3,
+    length(nth(q, 0)) == 0, nth(ovf, 0) == 0
   }
 }

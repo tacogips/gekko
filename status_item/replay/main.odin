@@ -19,10 +19,57 @@ import "core:strings"
 import q "../../vendor/raven/quint-odin"
 import st "../state"
 
+// Caller-owned storage of one operation. Specs borrow it; it outlives prepare, commit and
+// abort because it lives in the operation's frame. `px` holds the small asymmetric images.
 Spec_Store :: struct {
-	a:    [8]st.Row,
+	a:    [16]st.Row,
 	b:    [1]st.Row,
 	secs: [2]st.Section,
+	px:   [6][256]u8,
+}
+
+// One bounded zero-filled heap buffer (512 x 512 x 4) shared by every member of the
+// over-budget fixture; freed once at exit.
+g_backing: []u8
+
+big_backing :: proc() -> []u8 {
+	if g_backing == nil {
+		g_backing = make([]u8, 512 * 512 * 4)
+	}
+	return g_backing
+}
+
+// Deterministic translucent, asymmetric content that differs per buffer and seed.
+fill :: proc(buf: []u8, seed: int) {
+	for i in 0 ..< len(buf) {
+		buf[i] = u8(seed * 31 + i * 7 + (i / 4) * 3)
+	}
+}
+
+icon_of :: proc(buf: []u8, w, h: u32, scale: f64, template: bool) -> st.Icon {
+	return st.Icon{width = w, height = h, scale = scale, pixels = buf[:int(w) * int(h) * 4], template = template}
+}
+
+pair_of :: proc(one, two: []u8, w, h: u32, template: bool) -> st.Image_Pair {
+	return st.Image_Pair{one = icon_of(one, w, h, 1, template), two = icon_of(two, 2 * w, 2 * h, 2, template)}
+}
+
+// Kinds 7, 8 and 9: a strip pair of sw x sh (template) and two imaged actions with ids 1
+// and 2. `bad2` breaks the second row pair (second scale 3), which production rejects.
+media_spec :: proc(s: ^Spec_Store, sw, sh: u32, seed: int, en2, bad2: bool) -> st.Spec {
+	for i in 0 ..< 6 {
+		fill(s.px[i][:], seed + i)
+	}
+	strip := pair_of(s.px[0][:], s.px[1][:], sw, sh, true)
+	r1 := pair_of(s.px[2][:], s.px[3][:], 3, 2, false)
+	r2 := pair_of(s.px[4][:], s.px[5][:], 3, 2, true)
+	if bad2 {
+		r2.two.scale = 3
+	}
+	s.a[0] = st.Row{kind = .Action, id = 1, title = "x", enabled = true, images = r1}
+	s.a[1] = st.Row{kind = .Action, id = 2, title = "x", enabled = en2, images = r2}
+	s.secs[0] = {s.a[:2]}
+	return st.Spec{images = strip, sections = s.secs[:1]}
 }
 
 build_spec :: proc(k: i64, s: ^Spec_Store) -> st.Spec {
@@ -58,6 +105,21 @@ build_spec :: proc(k: i64, s: ^Spec_Store) -> st.Spec {
 		s.a[0], s.a[1] = act(1, true), act(2, true)
 		s.secs[0] = {s.a[:2]}
 		return st.Spec{sections = s.secs[:1]}
+	case 7:
+		return media_spec(s, 4, 2, 1, false, false)
+	case 8:
+		return media_spec(s, 4, 2, 1, false, true)
+	case 9:
+		return media_spec(s, 5, 3, 5, true, false)
+	case 10:
+		// Thirteen maximal menu pairs (1,310,720 bytes each) exceed the 16 MiB budget.
+		bk := big_backing()
+		img := pair_of(bk, bk, 256, 256, false)
+		for i in 0 ..< 13 {
+			s.a[i] = st.Row{kind = .Action, id = u64(i + 1), title = "x", enabled = true, images = img}
+		}
+		s.secs[0] = {s.a[:13]}
+		return st.Spec{sections = s.secs[:1]}
 	}
 	return st.Spec{}
 }
@@ -81,6 +143,9 @@ g_pairs: map[string]int
 g_steps: int
 g_traces: int
 g_updates: int
+
+MAX_KIND :: 10 // spec kinds 0..10 of lifecycle.qnt
+g_kinds: [3][MAX_KIND + 1]int // spec kind counts of attach, update and prepfail steps
 
 code_of :: proc(r: st.Result) -> i64 {
 	#partial switch r {
@@ -183,7 +248,8 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 
 // Shared by update and prepfail: a prepared candidate is committed or aborted.
 mutate :: proc(s: ^Sut, row: q.Row, name: string, commit: bool) -> bool {
-	if !begin_step(s, name, row, R15, {0, 6}, R1) {return false}
+	if !begin_step(s, name, row, R15, {0, MAX_KIND}, R1) {return false}
+	g_kinds[1 if commit else 2][s.b] += 1
 	if st.enter(s.r, .Mutation) != .Ok {
 		s.res = 6
 	} else {
@@ -209,7 +275,8 @@ mutate :: proc(s: ^Sut, row: q.Row, name: string, commit: bool) -> bool {
 }
 
 act_attach :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "attach", row, {0, 6}, R0, R0) {return false}
+	if !begin_step(s, "attach", row, {0, MAX_KIND}, R0, R0) {return false}
+	g_kinds[0][s.a] += 1
 	if st.enter(s.r, .Mutation) != .Ok {
 		s.res = 6
 	} else {
@@ -252,10 +319,15 @@ act_poll :: proc(s: ^Sut, row: q.Row) -> bool {
 	if st.enter(s.r, .Observe) != .Ok {
 		s.res = 6
 	} else {
-		ev, res := st.poll(s.r, handle_of(s, s.a, s.b))
+		h := handle_of(s, s.a, s.b)
+		live_rev := s.r.slots[s.a].revision
+		ev, res := st.poll(s.r, h)
 		s.res = code_of(res)
 		if res == .Ok {
 			s.dlv = i64(ev.id)
+			if ev.handle != h || ev.revision != live_rev {
+				s.res = 98 // the event must carry the live generation
+			}
 		}
 	}
 	end_step(s)
@@ -283,10 +355,15 @@ act_dbegin :: proc(s: ^Sut, row: q.Row) -> bool {
 	if st.enter(s.r, .Dispatch) != .Ok {
 		s.res = 6
 	} else {
-		ev, res := st.dispatch_pop(s.r, handle_of(s, s.a, s.b), true)
+		h := handle_of(s, s.a, s.b)
+		live_rev := s.r.slots[s.a].revision
+		ev, res := st.dispatch_pop(s.r, h, true)
 		s.res = code_of(res)
 		if res == .Ok {
 			s.dlv = i64(ev.id)
+			if ev.handle != h || ev.revision != live_rev {
+				s.res = 98 // the event must carry the live generation
+			}
 		} else {
 			st.leave(s.r, .Dispatch)
 		}
@@ -560,7 +637,19 @@ main :: proc() {
 		fmt.printfln("REPLAY traces=%d steps=%d updates=%d ops=%d pairs=%d", g_traces, g_steps, g_updates, len(g_ops), len(g_pairs))
 		fmt.printfln("PAIRS %s", strings.to_string(parts))
 		strings.builder_destroy(&parts)
+		// Per-kind stimulus counts: `KINDS attach:0=n,...;update:0=n,...;prepfail:0=n,...`
+		kinds: strings.Builder
+		strings.builder_init(&kinds)
+		names := [3]string{"attach", "update", "prepfail"}
+		for name, oi in names {
+			for k in 0 ..= MAX_KIND {
+				fmt.sbprintf(&kinds, "%s:%d=%d;", name, k, g_kinds[oi][k])
+			}
+		}
+		fmt.printfln("KINDS %s", strings.to_string(kinds))
+		strings.builder_destroy(&kinds)
 	}
+	delete(g_backing)
 	for key in g_pairs {
 		delete(key)
 	}

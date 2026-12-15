@@ -13,6 +13,10 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 - `ui` records a scene, resolves hits and routes focus and pointer capture.
   `window` owns the native event loop and presentation. `ime` connects
   platform text input to application state.
+- [`status_item`](status_item/media/design.md) manages macOS menu bar items,
+  paired 1× and 2× images, tooltips and menu actions. Hosts can poll for
+  events or dispatch a callback. See the [accessory app](status_item/example/main.odin)
+  and run `mise run test:status-item` to check the lifecycle and image updates.
 - [`scene_paint`](scene_paint/design.md) draws a committed UI scene and its
   ordered, clipped text labels in one render pass. Window presentation and
   offscreen capture share the same rendering path. See the
