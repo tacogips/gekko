@@ -267,3 +267,58 @@ Quint `any`/`flatten` syntax; the new Lean theorems and `inv_pTurn`'s `omega`; `
 hand-counted row numbers in `control_production`.
 
 Unexecuted: every command listed in "Unchecked commands" above.
+
+## Retry 9: replay build failure (verify attempt 8)
+
+Evidence: `.raven/resident-window-workflow.log`, run `.raven/resident-window.kh4_k_ey`. `build:raven` passed. `check.py`
+passed 14 steps (versions, `deps-window` with `--forbid-tests-under .`, both package builds, Lean prove/olean with 177
+theorems, Quint typecheck, 27 directed traces, 80 random traces and the Lean evaluation of 3,566 rows). The random traces now
+reach phases 0 to 7, including Live and Retiring, and the Lean and Quint rows agree. It then failed at step 15,
+`replay-build-debug` (exit 1):
+
+    replay_test.odin(42:1) Error: @(init) procedures must be declared as "contextless"
+
+Cause: a real compile error in the blind Retry 8 rewrite of `tests/resident_window/replay/replay_test.odin`. The
+`@(init)` argv saver `replay_save_args` was a plain `proc()`.
+
+Change: `replay_save_args` is now `proc "contextless" ()`. It only reads `os.args` and writes the two package globals
+`g_paths` and `os.args`, so it needs no context. I made no other change and weakened no check. I also re-read the rest of
+the runner against `vendor/raven/quint-odin/replay.odin` (`q.Model`, `q.Row`, `q.integer`, `q.replay`) and against
+`window/resident_hooks_test.odin` (`Resident_Harness.ready`, `resident_test_reset/step/observe/destroy`). I found no
+further signature or field mismatch.
+
+Not executed by this author: the shell refused `odin`, `python`, `mise` and `lean` (approval required), so the fix was not
+compiled. Everything after `replay-build-debug` has never run in any recorded gate pass. That covers the replay run and
+its 13 malformed-ITF negatives, the Odin/Lean row comparison, the speed-mode replay, the production mutation controls, the
+consumer builds and native scenarios in debug and speed, the Metal validation and memory checks, `control_milestones`,
+the visibility probes and the final pinned-source check. The row numbers and diagnostics in `replay_negatives` and
+`control_production` were hand-counted. The coordinator's `build:raven`, `check.py`, `verify:packages`, `test:window`
+and `test:status-item` runs are the first real execution of these parts. A first-run failure in any of them is possible.
+
+## Retry 10: consumer build failure (verify attempt 9)
+
+Evidence: `.raven/resident-window-workflow.log`, run `.raven/resident-window.ge4aqm6h`. `build:raven` passed. `check.py`
+passed 45 steps: tools, `deps-window` with `--forbid-tests-under .`, Lean prove/olean (177 theorems), Quint typecheck, 27
+directed and 80 random traces (phases 0 to 7 reached), Lean evaluation, the debug and speed replay builds and runs, all 13
+malformed-ITF negatives in both modes, and `lean-eval-controls-base`. It then failed at `consumer-build-debug` (exit 1):
+
+    consumer/driver.odin(40:23) Error: Redeclaration of foreign procedure 'objc_msgSendSuper' with different type signatures
+        (core/sys/darwin/ObjectiveC/objc.odin:103)
+
+Cause: a real compile error in the Retry 8 dealloc witness. A private `foreign` declaration of `objc_msgSendSuper` clashed
+with the one in `core:sys/darwin/ObjectiveC`. The tree already had that declaration removed when this retry began, with
+`imp_sentinel_dealloc` calling `ObjC.objc_msgSendSuper` directly.
+
+Change (no check weakened): `imp_sentinel_dealloc` now uses the pattern `status_item/native.odin` already compiles. It builds
+an `ObjC.objc_super` with `NSObject` as the super class, casts `ObjC.objc_msgSendSuper` to `proc "c" (^ObjC.objc_super,
+ObjC.SEL)`, and calls it. The dead `g_nsobject` global is removed. I also re-read `consumer/main.odin` and the rest of
+`consumer/driver.odin` against the `window`, `status_item`, `ui` and `scene_paint` signatures: `current_metrics`,
+`native_window`, `native_view`, `Host.on_close`, `take_overflow`, `dispatch_one`, `pump_once`, `Handle.lifetime`,
+`ui.window_close` and `run`/`run_resident` all exist as used. I found no other mismatch.
+
+Not executed by this author: the shell refused `odin`, `mise`, `python3` and `lean` (approval required), so the fix was
+not compiled. Everything after `consumer-build-debug` has never run in a recorded gate pass. That covers the consumer
+speed build, the native scenarios in debug and speed with Metal validation and memory checks, the dealloc witnesses,
+`control_milestones`, the production mutation controls, the visibility probes and the final pinned-source check. The
+coordinator's `build:raven`, `check.py`, `verify:packages`, `test:window` and `test:status-item` runs are the first real
+execution of these parts. A first-run failure in any of them is possible.

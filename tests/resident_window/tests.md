@@ -178,9 +178,83 @@ Not claimed: proof success, Quint or Lean trace agreement, replay, native execut
 debug or speed behaviour, or any negative control outcome. Changes in this pass are test-side only:
 `Contract.lean` (guard hypotheses) and this file. `window/` was not modified.
 
+## Pass 8 (latest tester turn): nothing executed
+
+`python3 -B -c "import ast..."` (syntax check of `check.py`) and `quint typecheck tests/resident_window/lifecycle.qnt`
+were both refused ("requires approval"). `which` shows `odin`, `mise`, `python3`, `lean` and `quint` installed.
+The only command that ran was `grep -L '^#+test'` over `window/*_test.odin` and `tests/resident_window/*/*_test.odin`,
+which listed no file, so every test-only file carries the tag. No new exit status, log or seed exists, and no gate,
+source or production file changed. The Retry 8 caveat below still applies in full: the Retry 8 Lean, Quint,
+replay, consumer and control edits have never been compiled or run. The coordinator's runs of `build:raven`, `check.py`,
+`verify:packages`, `test:window` and `test:status-item` are the first execution.
+
 ## Status (Retry 8): all new work unexecuted
 
 The Retry 7 status above predates the Retry 8 edits (B1-B5 of review.md). None of those edits was compiled or run:
 every tool invocation needed approval that was not granted. The earlier coordinator evidence does not cover the new
 Quint traces, replay runner, consumer witnesses, window tests or controls. The coordinator must run `build:raven`,
 `check.py`, `verify:packages`, `test:window` and `test:status-item`. See `implementation.md`, "Retry 8".
+
+## Pass 9 (latest tester turn): replay-build fix reviewed by reading only
+
+**Evidence from the last coordinator run** (`.raven/resident-window-check.log`, run dir `.raven/resident-window.kh4_k_ey`):
+steps 1-14 exit 0: both `window` package builds (debug, speed) and `deps-window`, `lean-prove` (177 theorems, 88 s),
+`lean-olean`, `quint-typecheck`, directed `quint test`, random seeds 20261216 and 20261217 (80 traces, every phase 0-7
+reached, 72 with reopen), and `lean-eval-all`; 3566 Lean-vs-Quint rows compared. Step 15, `replay-build-debug`, exited 1
+(`@(init) procedures must be declared as "contextless"`). Final status 1; nothing after step 15 ran.
+
+**Tried this turn:** `odin build` of the replay package, `odin version` and the `.raven/raven` and `python` gate runs
+were each refused ("requires approval"). No new exit status or log exists from this turn, and no file other than
+this one changed. `window/` and the production sources were not modified.
+
+**Read-only review of `replay_test.odin` and `window/resident_hooks_test.odin`** (checked by hand, not compiled):
+- `replay_save_args` is now `proc "contextless" ()`. It only reads `os.args` and writes two globals, so that is legal.
+- `N_STATE`=26 and `N_COLS`=37. The `ST_KEYS` order and the `columns` order agree. The record field list matches
+  `Resident_Observation`, and the previous-value block has 10 entries, which gives 26+1+10.
+- `q.Model` fields (`actions`, `matches`, `selector`) and `q.integer`/`q.replay` signatures match
+  `vendor/raven/quint-odin/replay.odin`.
+- Possible compile risk, not verified: with `-vet`, a build without `WINDOW_RESIDENT_TEST_HOOKS=true` leaves the
+  imports `json`, `strings`, `os` and `q` unused outside `when HOOKS`. The gate always builds with the define, so the
+  gate is unaffected, but the "fails explicitly without the define" claim in the file header is untested.
+- Risk: the `@(init)` shortening of `os.args` relies on `core:testing` reading the command line after init.
+  I could not read the Odin runner source (outside the allowed directory), so this is unconfirmed.
+
+**Unexecuted, and must be run by the coordinator:** `replay-build-debug` and everything after it: the replay run in
+debug and speed and its 13 malformed-ITF negatives, the four production controls, consumer native scenarios with Metal
+validation and memory checks, milestone and leak controls, visibility probes, the pinned-source check, `verify:packages`,
+`test:window` and `test:status-item`. Hand-counted row numbers and diagnostics in `replay_negatives` and
+`control_production` are the likeliest to fail on first execution.
+
+Reproduce: `mise run build:raven && mise exec -- python -B tests/resident_window/check.py` (the log goes to
+`.raven/resident-window-check.log`), then `mise run verify:packages`, `mise run test:window`, `mise run test:status-item`.
+
+## Pass 10 (latest tester turn): consumer-build fix reviewed by reading only
+
+**Evidence from the last coordinator run** (`.raven/resident-window-check.log`, run dir `.raven/resident-window.ge4aqm6h`):
+`build:raven` and 45 `check.py` steps passed. That covers Lean (177 theorems), Quint, 27 directed and 80 random traces
+(3566 rows Lean vs Quint vs production debug and speed) and the 13 malformed-ITF replay negatives in both modes. Step 46,
+`consumer-build-debug`, exited 1 (`objc_msgSendSuper` redeclared against `core:sys/darwin/ObjectiveC`). Final status 1.
+Nothing after step 46 has run.
+
+**Tried this turn:** `odin build tests/resident_window/consumer ... -out:.raven/tester/...` and `odin version` were refused
+("requires approval"). No new exit status or log exists from this turn. No production file and no gate was changed.
+
+**Read-only review of `consumer/driver.odin` lines 1-90** (not compiled):
+- The local `foreign` block now declares only `objc_setAssociatedObject`, `objc_getAssociatedObject` and
+  `object_getClass`, so the redeclaration of `objc_msgSendSuper` is gone.
+- `imp_sentinel_dealloc` calls `ObjC.objc_msgSendSuper` through a cast `proc "c"` pointer, the pattern already compiled in
+  `status_item/native.odin:461` and `:479`.
+- Unconfirmed compile risks: `receiver = cast(ObjC.id)self` and the `super_class` type taken from
+  `intrinsics.objc_find_class`; the `-vet` unused-import check for `base:runtime`; `auto_cast imp_sentinel_dealloc`
+  into `class_addMethod`.
+- The witness design is sound on paper: each sentinel class increments `g_deallocated[kind]` on dealloc, and the sentinel
+  never retains its target. Whether `NSWindow`, `MTKView`, the delegates and the menu are actually released after close is
+  only decided by the native run.
+
+**Unexecuted, and must be run by the coordinator:** `consumer-build-debug` and all later steps: consumer speed build, native
+scenarios in debug and speed with Metal API and GPU validation and memory checks, dealloc witnesses, `control_milestones`,
+the four production mutation controls, visibility probes, the pinned-source check, `verify:packages`, `test:window` and
+`test:status-item`. The hand-counted row numbers in `control_production` remain the likeliest first-run failure.
+
+Reproduce: `mise run build:raven && mise exec -- python -B tests/resident_window/check.py` (log in
+`.raven/resident-window-check.log`), then `mise run verify:packages`, `mise run test:window`, `mise run test:status-item`.

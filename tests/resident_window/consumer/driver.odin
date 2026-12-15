@@ -49,7 +49,6 @@ Witness :: enum {
 g_attached: [Witness]int
 g_deallocated: [Witness]int
 g_sentinel_class: [Witness]rawptr
-g_nsobject: rawptr
 g_witness_key: u8 // address only; distinct from the MetalKit bridge's own key
 
 imp_sentinel_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
@@ -59,12 +58,15 @@ imp_sentinel_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
 			g_deallocated[k] += 1
 		}
 	}
-	sup := ObjC.objc_super{receiver = ObjC.id(self), super_class = ObjC.Class(g_nsobject)}
-	ObjC.objc_msgSendSuper(&sup, ObjC.sel_registerName("dealloc"))
+	sup := ObjC.objc_super {
+		receiver    = cast(ObjC.id)self,
+		super_class = intrinsics.objc_find_class("NSObject"),
+	}
+	send := cast(proc "c" (_: ^ObjC.objc_super, _: ObjC.SEL))ObjC.objc_msgSendSuper
+	send(&sup, ObjC.sel_registerName("dealloc"))
 }
 
 witness_register :: proc() -> bool {
-	g_nsobject = rawptr(intrinsics.objc_find_class("NSObject"))
 	for k in Witness {
 		name := strings.clone_to_cstring(fmt.tprintf("ResidentConsumerSentinel%d", int(k)), context.temp_allocator)
 		cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), name, 0)
