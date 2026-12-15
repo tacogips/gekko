@@ -1,3 +1,4 @@
+#+test
 package bridge
 
 // Windowless tests: CPU geometry and simulated input only. No AppKit, no GPU.

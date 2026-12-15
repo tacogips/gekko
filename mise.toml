@@ -201,19 +201,25 @@ run = [
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python "$deps" status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
-python "$deps" layout --forbid-tests-under layout --forbid gpu --forbid metal --forbid window --forbid ui
-python "$deps" ui --forbid metal --forbid window
-python "$deps" gpu --require metal --forbid-tests-under gpu --forbid-tests-under metal
-python "$deps" metal --forbid-tests-under metal --forbid ui --forbid window
-python "$deps" bridge --require ui --require metal
-python "$deps" window --forbid-tests-under window --require metal --forbid bridge
-python "$deps" quad_store --require gpu --forbid window --forbid ui
-python "$deps" gputest --require gpu --forbid window --forbid ui
-python "$deps" atlas --require gpu --forbid window --forbid ui
-python "$deps" paths --forbid-tests-under paths --require metal --forbid window
-python "$deps" text --require metal --forbid window --forbid paths
-python "$deps" ime --require text --forbid window
+production_deps() {
+  python "$deps" "$@" --forbid-tests-under .
+}
+production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
+production_deps layout --forbid gpu --forbid metal --forbid window --forbid ui
+production_deps ui --forbid metal --forbid window
+production_deps gpu --require metal
+production_deps metal --forbid ui --forbid window
+production_deps bridge --require ui --require metal
+production_deps window --require metal --forbid bridge
+production_deps quad_store --require gpu --forbid window --forbid ui
+production_deps gputest --require gpu --forbid window --forbid ui
+production_deps atlas --require gpu --forbid window --forbid ui
+production_deps paths --require metal --forbid window
+production_deps text --require metal --forbid window --forbid paths
+production_deps ime --require text --forbid window
+production_deps pasteboard --require text --forbid window
+production_deps shapes --require gpu --forbid window
+production_deps images --require metal --forbid window
 mkdir -p .raven
 out=$(mktemp -d .raven/imports.XXXXXXXX)
 odin test tests/imports -vet -out:"$out/test"

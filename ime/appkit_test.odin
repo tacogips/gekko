@@ -1,3 +1,4 @@
+#+test
 package gekko_ime
 
 // Native selector dispatch tests. They register a private NSView subclass, create

@@ -1,3 +1,4 @@
+#+test
 package ui
 
 // Odin tests for geometry, clips, picking, capture and focus, the frame

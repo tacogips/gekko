@@ -1,3 +1,4 @@
+#+test
 package gekko_ime
 
 // Pure CPU tests for the composition session and the UTF-16 conversion. No Apple

@@ -1,3 +1,4 @@
+#+test
 package gputest_lifecycle
 
 import "core:testing"

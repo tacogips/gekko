@@ -1,3 +1,4 @@
+#+test
 package status_item
 
 // Facade tests. `worker_rejection` runs on a worker thread. The four scenarios (hosted,

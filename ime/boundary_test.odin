@@ -1,3 +1,4 @@
+#+test
 package gekko_ime
 
 // Boundary and differential tests. No Apple frameworks, views or events.

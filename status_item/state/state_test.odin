@@ -1,3 +1,4 @@
+#+test
 package state
 
 import "core:math"

@@ -1,3 +1,4 @@
+#+test
 package bridge
 
 // Boundary and differential tests. Windowless: CPU geometry only.
