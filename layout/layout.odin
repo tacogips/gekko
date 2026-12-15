@@ -41,6 +41,7 @@ when LAYOUT_COUNTERS {
 		probes:      int, // probe evaluations (binary search and the single breakpoint probe)
 		probe_steps: int, // child visits inside probes
 	}
+	@(thread_local)
 	counters: Counters
 }
 
