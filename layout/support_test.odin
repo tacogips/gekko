@@ -123,6 +123,9 @@ worker_proc :: proc(th: ^thread.Thread) {
 
 @(test)
 concurrent_independent_calls :: proc(tt: ^testing.T) {
+	when LAYOUT_COUNTERS {
+		counters = {}
+	}
 	nodes := mixed_tree()
 	shared := nodes[:] // immutable input shared by every thread
 	workers: [4]Worker
@@ -138,6 +141,9 @@ concurrent_independent_calls :: proc(tt: ^testing.T) {
 	for i in 0 ..< 4 {
 		thread.join(threads[i])
 		thread.destroy(threads[i])
+	}
+	when LAYOUT_COUNTERS {
+		testing.expectf(tt, counters.visits == 0, "worker updated caller counters: %d visits", counters.visits)
 	}
 	// reference on this thread
 	for sc in 1 ..= 2 {
