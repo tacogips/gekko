@@ -326,4 +326,122 @@ theorem strike_contained (l x r b y t k h off d : Int)
       omega
   omega
 
+/-- Every retained interval has a nonterminal first stop, including when
+the source endpoints fell inside a grapheme cluster. -/
+theorem projected_endpoints (ss : List Nat) (L : Nat) (hv : Stops ss L)
+    (rs : List (Run Sty)) (hw : Within L rs) :
+    ∀ r ∈ project ss rs, r.lo < r.hi ∧ r.lo ∈ ss ∧ r.hi ∈ ss := by
+  induction rs with
+  | nil => simp [project]
+  | cons q qs ih =>
+    obtain ⟨ord, hi, rest⟩ := hw
+    by_cases h : ceilStop ss q.lo < ceilStop ss q.hi
+    · rw [project_keep ss q qs h]
+      intro r hr
+      rcases List.mem_cons.mp hr with eq | m
+      · subst r
+        exact ⟨h, ceil_mem ss L _ hv (Nat.le_trans ord hi), ceil_mem ss L _ hv hi⟩
+      · exact ih rest r m
+    · rw [project_drop ss q qs h]
+      exact ih rest
+
+theorem lookup_before (d : Sty) (s : Nat) (rs : List (Run Sty))
+    (early : ∀ r ∈ rs, s < r.lo) : lookup d rs s = d := by
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    have h := early r (by simp)
+    rw [lookup, ite_eq_right (by omega)]
+    exact ih (fun q hq => early q (by simp [hq]))
+
+/-- Membership suffices for both visibility and bitwise union. A nonempty
+gap has a witness at its left endpoint, as does every retained interval. -/
+theorem segs_mem (ss : List Nat) (L : Nat) (d x : Sty) (hv : Stops ss L)
+    (rs : List (Run Sty)) (pos : Nat) (hp : pos ∈ ss)
+    (hd : Disj rs) (start : ∀ r ∈ rs, pos ≤ r.lo)
+    (ends : ∀ r ∈ rs, r.lo < r.hi ∧ r.lo ∈ ss ∧ r.hi ∈ ss) :
+    x ∈ segs d L pos rs ↔
+      ∃ s ∈ ss, pos ≤ s ∧ s < L ∧ lookup d rs s = x := by
+  induction rs generalizing pos with
+  | nil =>
+    rw [segs]
+    by_cases h : pos < L
+    · rw [ite_eq_left h]
+      constructor
+      · intro m
+        exact ⟨pos, hp, Nat.le_refl _, h, (List.mem_singleton.mp m).symm⟩
+      · rintro ⟨s, _, _, _, eq⟩
+        exact List.mem_singleton.mpr eq.symm
+    · rw [ite_eq_right h]
+      constructor
+      · simp
+      · rintro ⟨s, _, hs, lt, _⟩
+        omega
+  | cons r rs ih =>
+    obtain ⟨later, disjoint⟩ := hd
+    obtain ⟨lt, loStop, hiStop⟩ := ends r (by simp)
+    have bound := hv.bound _ hiStop
+    have le := start r (by simp)
+    have tail := ih r.hi hiStop disjoint later (fun q hq => ends q (by simp [hq]))
+    have gap (s : Nat) (h : s < r.lo) : lookup d (r :: rs) s = d := by
+      apply lookup_before
+      intro q hq
+      rcases List.mem_cons.mp hq with eq | m
+      · exact eq.symm ▸ h
+      · have := later q m
+        omega
+    rw [segs, List.mem_append, List.mem_append, List.mem_singleton, tail]
+    constructor
+    · rintro ((m | eq) | ⟨s, hs, ge, top, eq⟩)
+      · split at m
+        next h =>
+          exact ⟨pos, hp, Nat.le_refl _, by omega, (gap pos h).trans (List.mem_singleton.mp m).symm⟩
+        next => simp at m
+      · exact ⟨r.lo, loStop, le, by omega, by rw [lookup, ite_eq_left ⟨Nat.le_refl _, lt⟩, eq]⟩
+      · exact ⟨s, hs, by omega, top, by rw [lookup, ite_eq_right (by omega), eq]⟩
+    · rintro ⟨s, hs, ge, top, eq⟩
+      by_cases h : s < r.lo
+      · rw [gap s h] at eq
+        exact Or.inl (Or.inl (by rw [ite_eq_left (by omega)]; exact List.mem_singleton.mpr eq.symm))
+      by_cases inside : s < r.hi
+      · rw [lookup, ite_eq_left ⟨by omega, inside⟩] at eq
+        exact Or.inl (Or.inr eq.symm)
+      rw [lookup, ite_eq_right (by omega)] at eq
+      exact Or.inr ⟨s, hs, by omega, top, eq⟩
+
+def scanStops (ss : List Nat) (L : Nat) (d : Sty) (rs : List (Run Sty)) : List Sty :=
+  (ss.filter (· < L)).map (lookup d rs)
+
+theorem segment_membership (ss : List Nat) (L : Nat) (d x : Sty) (hv : Stops ss L)
+    (rs : List (Run Sty)) (hd : Disj rs) (hw : Within L rs) :
+    x ∈ segs d L 0 (project ss rs) ↔ x ∈ scanStops ss L d rs := by
+  rw [segs_mem ss L d x hv _ _ hv.zero (project_disj ss L hv rs hd hw)
+    (fun _ _ => Nat.zero_le _) (projected_endpoints ss L hv rs hw), scanStops, List.mem_map]
+  constructor
+  · rintro ⟨s, hs, _, lt, eq⟩
+    exact ⟨s, List.mem_filter.mpr ⟨hs, decide_eq_true lt⟩,
+      (project_style ss L d hv s hs rs hw).symm.trans eq⟩
+  · rintro ⟨s, mem, eq⟩
+    obtain ⟨hs, lt⟩ := List.mem_filter.mp mem
+    exact ⟨s, hs, Nat.zero_le _, of_decide_eq_true lt, (project_style ss L d hv s hs rs hw).trans eq⟩
+
+theorem flags_bit (xs : List Sty) (i : Nat) :
+    (visFlags xs).testBit i = xs.any (fun x => visible x && x.f.testBit i) := by
+  induction xs with
+  | nil => simp [visFlags]
+  | cons x xs ih =>
+    cases h : visible x <;> simp [visFlags, h, Nat.testBit_or, ih]
+
+theorem plan_agrees (ss : List Nat) (L : Nat) (d : Sty) (hv : Stops ss L)
+    (rs : List (Run Sty)) (hd : Disj rs) (hw : Within L rs) :
+    (segs d L 0 (project ss rs)).any visible = (scanStops ss L d rs).any visible ∧
+    visFlags (segs d L 0 (project ss rs)) = visFlags (scanStops ss L d rs) := by
+  have same (p : Sty → Bool) :
+      (segs d L 0 (project ss rs)).any p = (scanStops ss L d rs).any p := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [List.any_eq_true, segment_membership ss L d _ hv rs hd hw]
+  refine ⟨same visible, Nat.eq_of_testBit_eq (fun i => ?_)⟩
+  rw [flags_bit, flags_bit]
+  exact same _
+
 end Gekko.Text.Emphasis
