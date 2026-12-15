@@ -392,6 +392,20 @@ Emph_Plan :: struct {
 }
 
 @(private)
+Emph_Mode :: enum u8 { Empty, Uniform, Styled, Emphasized }
+
+@(private)
+emph_mode :: proc(plan: Emph_Plan) -> Emph_Mode {
+	if !plan.visible {
+		return .Empty
+	}
+	if plan.flags != {} {
+		return .Emphasized
+	}
+	return .Styled if plan.multi else .Uniform
+}
+
+@(private)
 emph_plan :: proc(line: ^Line, rgba: [4]f32, runs: []Emphasis_Run) -> (p: Emph_Plan) {
 	have_first := false
 	have_alpha := false
@@ -685,11 +699,13 @@ emph_core :: proc(
 	}
 
 	plan := emph_plan(line, rgba, runs)
-	if !plan.visible {
+	switch emph_mode(plan) {
+	case .Empty:
 		return rasterize(bm, line, {0, 0, 0, 0}, scale, allocator)
-	}
-	if plan.flags == {} && !plan.multi {
+	case .Uniform:
 		return rasterize(bm, line, plan.first.rgba, scale, allocator)
+	case .Styled, .Emphasized:
+		// Both use the same span renderer. Only visible flags add shear or a second strike.
 	}
 	if line.ct_line == nil {
 		return .Native

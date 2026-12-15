@@ -442,12 +442,13 @@ et_row_proj :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool
 	p := emph_plan(&line, dflt.rgba, runs[:])
 	fmt.sbprintf(
 		out,
-		"OUT proj %s styles=%s vis=%d multi=%d flags=%d common=%d first=%s\n",
+		"OUT proj %s styles=%s vis=%d multi=%d flags=%d mode=%d common=%d first=%s\n",
 		id,
 		strings.to_string(b),
 		int(p.visible),
 		int(p.multi),
 		transmute(u8)p.flags,
+		int(emph_mode(p)),
 		int(p.common_alpha),
 		et_sty(p.first),
 	)
@@ -458,6 +459,77 @@ et_row_proj :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool
 et_row_flags :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool {
 	bits := et_int(fields, "bits") or_return
 	fmt.sbprintf(out, "OUT flags %s ok=%d\n", id, int(emph_flags_valid(transmute(Emphasis_Flags)u8(bits))))
+	return true
+}
+
+@(private)
+et_row_range :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool {
+	prev := et_int(fields, "prev") or_return
+	lo := et_int(fields, "lo") or_return
+	hi := et_int(fields, "hi") or_return
+	bits := et_int(fields, "bits") or_return
+	line := Line{text = "A😀e\u0301日"}
+	if index_table_init(&line.table, line.text) != .None {
+		return false
+	}
+	defer index_table_destroy(&line.table)
+	color := et_style(1).rgba
+	runs := [2]Emphasis_Run{{0, prev, color, {}}, {lo, hi, color, transmute(Emphasis_Flags)u8(bits)}}
+	first := 1 if prev == 0 else 0
+	err := emph_validate(&line, color, runs[first:], {1, 1})
+	fmt.sbprintf(out, "OUT range %s err=%d\n", id, int(err))
+	return true
+}
+
+@(private)
+et_row_unit :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool {
+	unit := et_int(fields, "unit") or_return
+	table: Index_Table
+	if index_table_init(&table, "A😀e\u0301日") != .None {
+		return false
+	}
+	defer index_table_destroy(&table)
+	stops := [?]Stop{
+		{byte_offset = 0}, {byte_offset = 1}, {byte_offset = 5},
+		{byte_offset = 8}, {byte_offset = 11},
+	}
+	runs := [?]Emphasis_Run{
+		{1, 5, et_style(3).rgba, {.Bold, .Oblique}},
+		{5, 6, et_style(2).rgba, {.Oblique}},
+		{6, 8, et_style(4).rgba, {.Bold}},
+		{8, 11, et_style(6).rgba, {.Bold}},
+	}
+	m := Emph_Map{&table, stops[:], runs[:], et_style(1).rgba}
+	style, err := emph_style_at_unit(&m, unit, nil)
+	fmt.sbprintf(out, "OUT unit %s err=%d style=%s\n", id, int(err), et_sty(style))
+	return true
+}
+
+@(private)
+et_row_union :: proc(id: string, fields: []string, out: ^strings.Builder) -> bool {
+	tag := et_kv(fields, "tag") or_return
+	width := et_int(fields, "w") or_return
+	height := et_int(fields, "h") or_return
+	x, y, w, h := f64(-3), f64(-4), f64(width), f64(height)
+	switch tag {
+	case "finite":
+	case "sumX":
+		x, w = max(f64), max(f64)
+	case "sumY":
+		y, h = max(f64), max(f64)
+	case "null", "nan":
+		x = math.nan_f64()
+	case:
+		return false
+	}
+	l, r, b, t, err := emph_union(10, 8, 2, tag == "null", x, y, w, h)
+	edges := [4]f64{l, r, b, t}
+	for edge in edges {
+		if !finite(edge) || edge < -100 || edge > 100 || edge != f64(int(edge)) {
+			return false
+		}
+	}
+	fmt.sbprintf(out, "OUT union %s err=%d l=%d r=%d b=%d t=%d\n", id, int(err), int(l), int(r), int(b), int(t))
 	return true
 }
 
@@ -482,6 +554,12 @@ et_eval_rows :: proc(data: string, out: ^strings.Builder) -> (rows: int, ok: boo
 			row_ok = et_row_grp(id, rest, out)
 		case "proj":
 			row_ok = et_row_proj(id, rest, out)
+		case "range":
+			row_ok = et_row_range(id, rest, out)
+		case "unit":
+			row_ok = et_row_unit(id, rest, out)
+		case "union":
+			row_ok = et_row_union(id, rest, out)
 		case "flags":
 			row_ok = et_row_flags(id, rest, out)
 		}
@@ -971,8 +1049,41 @@ emphasis_validation_matrix :: proc(t: ^testing.T) {
 	rasterize_emphasized(&bm_b, &line, ET_BLUE, keep[:], {1, 1})
 	testing.expect(t, keep == copy_runs, "records unchanged")
 
-	// Oversized geometry reports .Too_Large before any pixel allocation.
+	// Nonempty runs on empty text are out of range; empty runs on empty text are fine.
+	empty: Line
+	if et_line(t, &empty, "", 24) {
+		defer line_destroy(&empty)
+		bm_e: Bitmap
+		testing.expect_value(t, rasterize_emphasized(&bm_e, &empty, ET_BLUE, {{0, 1, ET_RED, {.Bold}}}, {1, 1}), Error.Bad_Input)
+		testing.expect(t, et_zero(&bm_e), "empty text with runs leaves a zero destination")
+		testing.expect_value(t, rasterize_emphasized(&bm_e, &empty, ET_BLUE, {{0, 0, ET_RED, {}}}, {1, 1}), Error.Bad_Input)
+	}
+
+	// A whitespace-only emphasized line is valid and keeps its typographic extent.
+	blank: Line
+	if et_line(t, &blank, "   ", 24) {
+		defer line_destroy(&blank)
+		bm_p, bm_w: Bitmap
+		defer bitmap_destroy(&bm_p)
+		defer bitmap_destroy(&bm_w)
+		testing.expect_value(t, rasterize_emphasized(&bm_p, &blank, ET_BLUE, nil, {1, 1}), Error.None)
+		testing.expect_value(t, rasterize_emphasized(&bm_w, &blank, ET_BLUE, {{0, 3, ET_RED, {.Oblique, .Bold}}}, {1, 1}), Error.None)
+		testing.expectf(t, bm_w.width >= bm_p.width && bm_w.height >= bm_p.height && bm_w.width > 0 && bm_w.height > 0,
+			"whitespace extent %dx%d vs plain %dx%d", bm_w.width, bm_w.height, bm_p.width, bm_p.height)
+	}
+
+	// Combined errors: bad scale or default is reported before oversized geometry.
 	huge: Line
+	if et_line(t, &huge, "WWWWW", 4000) {
+		defer line_destroy(&huge)
+		bm_h: Bitmap
+		testing.expect_value(t, rasterize_emphasized(&bm_h, &huge, ET_BLUE, {{0, 5, ET_RED, {.Oblique}}}, {0, 2}), Error.Bad_Input)
+		testing.expect_value(t, rasterize_emphasized(&bm_h, &huge, {nan, 0, 0, 1}, {{0, 5, ET_RED, {.Oblique}}}, {2, 2}), Error.Bad_Input)
+		testing.expect_value(t, rasterize_emphasized(&bm_h, &huge, ET_BLUE, {{0, 6, ET_RED, {.Oblique}}}, {2, 2}), Error.Bad_Input)
+		testing.expect(t, et_zero(&bm_h), "precedence failures leave a zero destination")
+	}
+
+	// Oversized geometry reports .Too_Large before any pixel allocation.
 	if et_line(t, &huge, "WWWWW", 4000) {
 		defer line_destroy(&huge)
 		counter: Et_Alloc

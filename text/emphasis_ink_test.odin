@@ -30,6 +30,149 @@ design_bold :: proc(size: f64) -> f64 {
 	return min(1.0, size / 24.0)
 }
 
+// Keep an independent CPU reference when testing ownership transfer to Sprite.
+@(private = "file")
+ink_snapshot :: proc(src: ^Bitmap) -> Bitmap {
+	dst := src^
+	dst.pixels = make([]byte, len(src.pixels))
+	copy(dst.pixels, src.pixels)
+	return dst
+}
+
+@(test)
+emphasis_gpu_negative_bearing :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+	pen := [2]f64{32.25, 45.75}
+	for factor in ([?]int{1, 2}) {
+		w, h := int(LW) * factor, int(LH) * factor
+		scale, ok := scale_for_target(LW, LH, w, h)
+		if !testing.expect(t, ok) {continue}
+		line: Line
+		if !et_line(t, &line, "jT", 40) {continue}
+		runs := [?]Emphasis_Run{
+			{0, 1, {1, 0, 0, 0.5}, {.Oblique}},
+			{1, 2, {0, 0, 1, 0.75}, {.Bold, .Oblique}},
+		}
+		source: Bitmap
+		err := rasterize_emphasized(&source, &line, RED, runs[:], scale)
+		line_destroy(&line)
+		if !testing.expectf(t, err == .None, "negative bearing raster %v", err) {continue}
+		bm := ink_snapshot(&source)
+		defer delete(bm.pixels)
+		sprite: Sprite
+		upload_err := upload(&sprite, &g.painter, &source)
+		bitmap_destroy(&source)
+		if !testing.expectf(t, upload_err == .None, "negative bearing upload %v", upload_err) {continue}
+		defer sprite_destroy(&sprite)
+		// Cut just to the left of the pen, leaving the overhang on one side.
+		cut := int(math.floor(pen.x * scale.x + 0.5))
+		clips := [?]metal.Rect{
+			FULL_CLIP,
+			{0, 0, (f64(cut) - 0.25) / scale.x, LH},
+			{(f64(cut) + 0.25) / scale.x, 0, LW, LH},
+		}
+		clears := [?]MTL.ClearColor{{0, 0, 0, 0}, {0.25, 0.5, 0.75, 1}}
+		for clip, i in clips {
+			for clear, j in clears {
+				d := Draw{sprite = &sprite, baseline = pen, clip = clip}
+				img, rendered := render_one(t, &g, w, h, clear, d)
+				if !rendered {continue}
+				defer image_destroy(&img)
+				draws := [1]Draw{d}
+				bitmaps := [1]^Bitmap{&bm}
+				model := cpu_model(clear, LW, LH, w, h, draws[:], bitmaps[:])
+				defer delete(model)
+				expect_matches_model(t, fmt.tprintf("bearing x%d clip %d clear %d", factor, i, j), img, model, 2)
+				if j != 0 {continue}
+				left, right := 0, 0
+				for y in 0 ..< h {
+					for x in 0 ..< w {
+						off := 4 * (y*w + x)
+						if img.pixels[off+3] == 0 {continue}
+						if x < cut {left += 1} else {right += 1}
+					}
+				}
+				testing.expectf(t, (left > 0) == (i != 2) && (right > 0) == (i != 1),
+					"x%d clip %d overhang=%d body=%d", factor, i, left, right)
+			}
+		}
+	}
+}
+
+// Exercise clipped emphasized ink after releasing its source bitmap.
+@(test)
+emphasis_gpu_clipped_after_bitmap_destroy :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+	pen := [2]f64{20.25, 52.5}
+	for factor in ([?]int{1, 2}) {
+		w, h := int(LW) * factor, int(LH) * factor
+		scale, ok := scale_for_target(LW, LH, w, h)
+		if !testing.expect(t, ok) {continue}
+		line: Line
+		if !et_line(t, &line, STEMS, STEM_SIZE) {continue}
+		runs := stem_runs()
+		bm: Bitmap
+		err := rasterize_emphasized(&bm, &line, RED, runs[:], scale)
+		line_destroy(&line)
+		if !testing.expectf(t, err == .None, "rasterize %v", err) {continue}
+		x0, y0, x1, y1 := bm.width, bm.height, 0, 0
+		ink := false
+		for y in 0 ..< bm.height {
+			for x in 0 ..< bm.width {
+				if bm.pixels[y * bm.stride + 4 * x + 3] != 0 {
+					ink = true
+					x0, y0 = min(x0, x), min(y0, y)
+					x1, y1 = max(x1, x), max(y1, y)
+				}
+			}
+		}
+		if !testing.expect(t, ink, "emphasized ink exists") {bitmap_destroy(&bm); continue}
+		snapshot := ink_snapshot(&bm)
+		defer delete(snapshot.pixels)
+		sp: Sprite
+		uerr := upload(&sp, &g.painter, &bm)
+		bitmap_destroy(&bm)
+		if !testing.expectf(t, uerr == .None, "upload %v", uerr) {continue}
+		defer sprite_destroy(&sp)
+		ox := int(math.floor(pen.x * scale.x + 0.5)) + snapshot.left
+		oy := int(math.floor(pen.y * scale.y + 0.5)) + snapshot.top
+		sx := (ox + (x0 + x1) / 2) / factor * factor
+		sy := (oy + (y0 + y1) / 2) / factor * factor
+		left, right, above, below := 0, 0, 0, 0
+		for y in 0 ..< snapshot.height {
+			for x in 0 ..< snapshot.width {
+				if snapshot.pixels[y * snapshot.stride + 4 * x + 3] == 0 {continue}
+				if ox + x < sx {left += 1} else {right += 1}
+				if oy + y < sy {above += 1} else {below += 1}
+			}
+		}
+		testing.expectf(t, left > 0 && right > 0 && above > 0 && below > 0,
+			"x%d clipping must retain and exclude ink: %d %d %d %d", factor, left, right, above, below)
+		clips := [?]metal.Rect {
+			{f64(sx) / f64(factor), 0, LW, LH},
+			{0, 0, f64(sx) / f64(factor), LH},
+			{0, f64(sy) / f64(factor), LW, LH},
+			{0, 0, LW, f64(sy) / f64(factor)},
+		}
+		clear := MTL.ClearColor{0.2, 0.4, 0.6, 1}
+		for clip, i in clips {
+			d := Draw{sprite = &sp, baseline = pen, clip = clip}
+			img, rendered := render_one(t, &g, w, h, clear, d)
+			if !rendered {continue}
+			defer image_destroy(&img)
+			draws := [1]Draw{d}
+			bitmaps := [1]^Bitmap{&snapshot}
+			model := cpu_model(clear, LW, LH, w, h, draws[:], bitmaps[:])
+			defer delete(model)
+			expect_matches_model(t, fmt.tprintf("clipped x%d case %d", factor, i), img, model, 2)
+		}
+	}
+}
+
 // Five stems at bytes 0, 2, 4, 6, 8.
 @(private = "file")
 STEMS :: "I I I I I"
@@ -614,6 +757,12 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 		defer sprite_destroy(&sp_plain)
 		if err := upload(&sp_em, &g.painter, &em); !testing.expectf(t, err == .None, "upload emphasized %v", err) {continue}
 		defer sprite_destroy(&sp_em)
+		ref_p, ref_e := ink_snapshot(&plain), ink_snapshot(&em)
+		defer delete(ref_p.pixels)
+		defer delete(ref_e.pixels)
+		bitmap_destroy(&plain)
+		bitmap_destroy(&em)
+
 
 		ox := int(math.floor(pen.x * scale.x + 0.5))
 		oy := int(math.floor(pen.y * scale.y + 0.5))
@@ -626,8 +775,8 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 			if !ok_e {continue}
 			defer image_destroy(&img_e)
 			// Every channel against independently placed premultiplied source-over.
-			bms_p := [1]^Bitmap{&plain}
-			bms_e := [1]^Bitmap{&em}
+			bms_p := [1]^Bitmap{&ref_p}
+			bms_e := [1]^Bitmap{&ref_e}
 			dp := [1]Draw{{sprite = &sp_plain, baseline = pen, clip = FULL_CLIP}}
 			de := [1]Draw{{sprite = &sp_em, baseline = pen, clip = FULL_CLIP}}
 			mp := cpu_model(clear, LW, LH, w, h, dp[:], bms_p[:])
@@ -667,7 +816,7 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 				testing.expectf(t, diff == 0, "gpu x%d neighbor pixels: upright stem %d has %d changed pixels", factor, i, diff)
 			}
 			// The emphasized sprite is padded, not trimmed: its box is no smaller than plain.
-			testing.expect(t, em.width >= plain.width && em.left <= plain.left, "padded sprite box")
+			testing.expect(t, ref_e.width >= ref_p.width && ref_e.left <= ref_p.left, "padded sprite box")
 		}
 	}
 }

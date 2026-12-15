@@ -45,7 +45,7 @@ DIRECTED = [
     "crossRunTest", "abortTest", "successTest", "copySuccessTest", "lateFailureTest",
     "earlyFailuresTest", "retryAndDestroyTest",
 ]
-MIN_ROWS = {"box": 400, "grp": 1300, "proj": 100, "flags": 11}
+EXPECTED_ROWS = {"box": 520, "grp": 1368, "proj": 153, "flags": 11, "range": 1176, "unit": 9, "union": 80}
 TEST_DEFINES = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
@@ -225,9 +225,17 @@ def gate_proof(h):
         if (kind, rid) in ids:
             raise Gate(f"duplicate vector id {kind} {rid}")
         ids.add((kind, rid))
-    for kind, need in MIN_ROWS.items():
-        if counts.get(kind, 0) < need:
-            raise Gate(f"vector kind {kind}: {counts.get(kind, 0)} rows, need {need}")
+    if counts != EXPECTED_ROWS:
+        raise Gate(f"vector counts {counts} != {EXPECTED_ROWS}")
+    outcomes = {}
+    for kind, field, required in (("proj", "mode", {"0", "1", "2", "3"}),
+                                  ("range", "err", {"0", "4"}), ("unit", "err", {"0", "8"}),
+                                  ("union", "err", {"0", "7"})):
+        seen = Counter(exp[field] for k, _, _, exp in rows if k == kind)
+        if set(seen) != required:
+            raise Gate(f"{kind}: missing or unexpected {field} outcomes {seen}")
+        outcomes[kind] = dict(seen)
+    h.coverage["vector_outcomes"] = outcomes
     h.coverage["vector_rows"] = counts
     # Inputs only go to Odin; expected columns stay here.
     in_path = h.evidence / "lean" / "vector-input.txt"
@@ -550,18 +558,23 @@ def check_comparators(rows, vec_out, expected_steps, tdir, mode):
     # Baselines just passed. Perturb one expectation and reread the same Odin files
     # before the next build mode replaces them.
     broken = [(k, i, inp, dict(e)) for k, i, inp, e in rows]
-    kind, rid, _, exp = next(r for r in broken if r[0] == "box" and r[3]["err"] == "0")
-    old = exp["w"]
-    exp["w"] = str(int(old) + 1)
-    try:
-        compare_vectors(broken, vec_out, "vector-control")
-    except Gate as g:
-        expected = f"vector-control: case {kind} {rid} field w: Lean {exp['w']!r} Odin {old!r}"
-        if str(g) != expected:
-            raise Gate(f"vector control reported the wrong discrepancy: {g}")
-        say(f"CONTROL vector {mode} rejected: {g}")
-    else:
-        raise Gate("vector control survived")
+    for family, field, value in (("box", "w", None), ("proj", "mode", "2"),
+                                 ("range", "err", "4"), ("unit", "err", "8"), ("union", "err", "7")):
+        kind, rid, _, exp = next(r for r in broken if r[0] == family and
+                                 (r[3]["err"] == "0" if value is None else r[3][field] == value))
+        old = exp[field]
+        exp[field] = str(int(old) + 1)
+        try:
+            compare_vectors(broken, vec_out, "vector-control")
+        except Gate as g:
+            expected = f"vector-control: case {kind} {rid} field {field}: Lean {exp[field]!r} Odin {old!r}"
+            if str(g) != expected:
+                raise Gate(f"vector control reported the wrong discrepancy: {g}")
+            say(f"CONTROL vector {mode} rejected: {g}")
+        else:
+            raise Gate(f"{kind} vector control survived")
+        finally:
+            exp[field] = old
     key = sorted(expected_steps)[len(expected_steps) // 2]
     old = expected_steps[key]["cursor"]
     changed = str(int(old) + 1)
@@ -603,7 +616,7 @@ def gate_controls(h):
             plog.count("error:") != 1 or not mismatch or mismatch.start() < m.end()):
         raise Gate(f"unexpected failure in limit_ok control (lines {thm_start}..{thm_end}): {plog.strip()}")
     say(f"CONTROL theorem rejected: limit_ok (Emphasis.lean:{m.group(1)}, expected <= 268435455)")
-    h.coverage["controls"] = ["vector box w", "trace cursor", f"theorem limit_ok:{m.group(1)}"]
+    h.coverage["controls"] = ["box width", "projection mode", "range error", "unit error", "union error", "trace cursor", f"theorem limit_ok:{m.group(1)}"]
 
 
 def gate_bench(h):

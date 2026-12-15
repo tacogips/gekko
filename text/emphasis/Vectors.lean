@@ -167,13 +167,15 @@ def emitProj : IO Unit := do
           let segments := segs d len 0 proj
           let styles := String.intercalate "," (ss.map fun s => showSty (lookup d proj s))
           let first := segments.headD d
-          let vis := segments.any visible
+          let scan := scanStops ss len d rs
+          let vis := scan.any visible
           let multi := segments.any fun s => s.c != first.c
           let visSegs := segments.filter visible
           let common := visSegs.all fun s => alphaOf s.c = alphaOf (visSegs.headD d).c
+          let mode := if !vis then 0 else if flagsOr scan != 0 then 3 else if multi then 2 else 1
           let rawStr := String.intercalate ";" (raw.map fun (lo, hi, sid) => s!"{lo}-{hi}:{sid}")
           let stopStr := String.intercalate "," (ss.map toString)
-          IO.println s!"ROW proj {id} | len={len} stops={stopStr} def={dsid} runs={rawStr} | styles={styles} vis={b2n vis} multi={b2n multi} flags={flagsOr segments} common={b2n common} first={showSty first}"
+          IO.println s!"ROW proj {id} | len={len} stops={stopStr} def={dsid} runs={rawStr} | styles={styles} vis={b2n vis} multi={b2n multi} flags={flagsOr scan} mode={mode} common={b2n common} first={showSty first}"
           id := id + 1
 
 /-! ### Flag mask -/
@@ -184,8 +186,59 @@ def emitFlags : IO Unit := do
     IO.println s!"ROW flags {id} | bits={f} | ok={b2n (flagsValid f)}"
     id := id + 1
 
+/-! ### Scalar-aligned range validation and UTF-16 lookup
+
+The shared fixture is A, a supplementary emoji, e with a combining acute,
+and 日. The accent has a scalar prefix but no separate caret stop.
+-/
+def scalarBytes : List Int := [0, 1, 5, 6, 8, 11]
+
+def emitRanges : IO Unit := do
+  let mut id := 0
+  for prior in ([0, 1, 5] : List Int) do
+    for li in [:14] do
+      for hi in [:14] do
+        let a := (li : Int) - 1
+        let b := (hi : Int) - 1
+        for bits in ([3, 4] : List Nat) do
+          let ok := decide (prior ≤ a ∧ a < b ∧ a ∈ scalarBytes ∧ b ∈ scalarBytes) && flagsValid bits
+          let err := if ok then 0 else 4
+          IO.println s!"ROW range {id} | prev={prior} lo={a} hi={b} bits={bits} | err={err}"
+          id := id + 1
+
+def emitUnits : IO Unit := do
+  let rs := runsOf [(1, 5, 3), (5, 6, 2), (6, 8, 4), (8, 11, 6)]
+  let units : List (Int × Nat) := [(0, 0), (1, 1), (3, 5), (4, 6), (5, 8)]
+  let stops := [0, 1, 5, 8, 11]
+  for id in [:9] do
+    let u := (id : Int) - 1
+    let expected := match units.find? (fun row => row.1 == u) with
+      | none => "err=8 style=0.0"
+      | some (_, byte) =>
+        let stop := stops.foldl (fun prev x => if x ≤ byte then x else prev) 0
+        s!"err=0 style={showSty (lookup (styleOf 1) rs stop)}"
+    IO.println s!"ROW unit {id} | unit={u} | {expected}"
+
+/-- Exact integer rectangles. The tagged overflow cases model the result of
+adding two largest finite f64 values, separately on each axis. -/
+def emitUnion : IO Unit := do
+  let mut id := 0
+  for tag in ["finite", "sumX", "sumY", "null", "nan"] do
+    for w in ([-1, 0, 3, 20] : List Int) do
+      for h in ([-1, 0, 2, 18] : List Int) do
+        let expected :=
+          if tag == "null" then "err=0 l=0 r=10 b=-2 t=8"
+          else if tag != "finite" || w < 0 || h < 0 then "err=7 l=0 r=0 b=0 t=0"
+          else if w == 0 && h == 0 then "err=0 l=0 r=10 b=-2 t=8"
+          else s!"err=0 l=-3 r={max 10 (w - 3)} b=-4 t={max 8 (h - 4)}"
+        IO.println s!"ROW union {id} | tag={tag} w={w} h={h} | {expected}"
+        id := id + 1
+
 def main : IO Unit := do
   emitBoxes
   emitGroups
   emitProj
   emitFlags
+  emitRanges
+  emitUnits
+  emitUnion
