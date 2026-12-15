@@ -63,8 +63,13 @@ run = "python -B images/check.py"
 depends = ["build:raven"]
 run = "python -B pasteboard/check.py"
 
+[tasks."test:surface"]
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B surface/check.py"
+
 [tasks.test]
-depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:surface", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]

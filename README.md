@@ -74,6 +74,14 @@ Use [text.encode_composite](text/composite-design.md) for background quads
 followed by text in one render pass. Run `mise run bench:composite` for the
 paired workloads and see the [device checks](text/composite-tests.md).
 
+## Offscreen surfaces
+
+Use [surface](surface/implementation.md) to render into a reusable color
+target and composite it into a borrowed window pass. The caller owns
+frame scheduling and decides when a target is safe to reuse. Gekko owns
+allocation, encoding, submission of the producer and pixel probes.
+Run `mise run test:surface` to verify geometry, lifetime and GPU readback.
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
