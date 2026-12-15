@@ -239,8 +239,10 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 	resident_turn_op :: proc(h: ^Resident_Harness, action: Resident_Action, override: bool) {
 		h.next = resident_request(h, action, override)
 		before := h.d.rs.starts
-		if h.d.w.depth > 0 {
-			rd_apply_turn(&h.d, h.next) // a decision arriving while a callback is on the stack
+		if h.d.w.depth > 0 || h.d.rs.ph == .Stopping {
+			// A stop during the pump leaves a pending reply from the Live turn.
+			// Apply it directly, without dispatching a new turn after the stop.
+			rd_apply_turn(&h.d, h.next)
 		} else {
 			rd_turn_step(&h.d)
 		}

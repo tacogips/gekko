@@ -39,7 +39,7 @@ g_paths: []string
 
 // Saves the positional trace paths and hides them from core:testing.
 @(init)
-replay_save_args :: proc() {
+replay_save_args :: proc "contextless" () {
 	if len(os.args) > 1 {
 		g_paths = os.args[1:]
 		os.args = os.args[:1]
