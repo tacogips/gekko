@@ -31,6 +31,20 @@ theorem span_intersection (a b c d e f p : Nat) :
 theorem span_nonempty (lo hi : Nat) (h : lo < hi) : ∃ p, InSpan lo hi p :=
   ⟨lo, by unfold InSpan; omega⟩
 
+/-- Early rejection (lower edge not below upper edge, before any division, or a collapsed
+    pixel span afterwards) leaves no covered pixel, so the skip is sound for any rule. -/
+theorem span_empty (lo hi p : Nat) (h : hi ≤ lo) : ¬ InSpan lo hi p := by
+  unfold InSpan; omega
+
+/-- The collapse test `left ≥ right` on mapped pixel edges is exactly an empty pixel span. -/
+theorem collapse_iff_empty (l r : Nat) : r ≤ l ↔ ∀ p, ¬ InSpan l r p := by
+  constructor
+  · intro h p; exact span_empty l r p h
+  · intro h
+    by_cases hle : r ≤ l
+    · exact hle
+    · exact False.elim (h l (by unfold InSpan; omega))
+
 /-- Clamping an edge to the target keeps it in range. -/
 theorem clamp_in_range (v n : Nat) : min v n ≤ n := by omega
 

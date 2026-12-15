@@ -176,4 +176,122 @@ theorem batching_correct (xs : List (Option α)) :
     exact ⟨hb'.1, hb'.2, payload_lt _ hb'⟩
   · rw [finish_length _ hi, hf']
 
+/-! ## CPU packing candidate (pack.odin variants 1 and 2)
+
+  The reference maps every input through one rule that itself tests the pass-wide target
+  predicate (`gate`). The candidate tests the predicate once and skips the loop when it
+  fails, and rejects early on cheap predicates that each imply a reference miss. These
+  theorems relate sequences of `Option` records only. They say nothing about IEEE-754
+  rounding, the Odin code generator, Metal copies or blending; pack_test.odin checks those
+  by differential comparison against the scalar oracle and by device readback. -/
+
+section Packing
+
+variable {β : Type}
+
+/-- Reference per-input rule: the pass predicate is re-tested for every input. -/
+def gate (pass : Bool) (f : β → Option α) (x : β) : Option α :=
+  match pass with
+  | true => f x
+  | false => none
+
+/-- Candidate per-input rule: an early reject returns `none` before the remaining work. -/
+def early (rej : β → Bool) (f : β → Option α) (x : β) : Option α :=
+  match rej x with
+  | true => none
+  | false => f x
+
+def refItems (pass : Bool) (f : β → Option α) (xs : List β) : List (Option α) :=
+  xs.map (gate pass f)
+
+/-- Candidate loop: one outer branch on the pass predicate; a failing predicate returns
+    the initial state untouched (no batch, no flush), from any initial state. -/
+def candRun (pass : Bool) (g : β → Option α) (s : State α) (xs : List β) : State α :=
+  match pass with
+  | true => run s (xs.map g)
+  | false => s
+
+/-- Inputs that all miss leave the state unchanged. -/
+theorem run_none_list (g : β → Option α) (hg : ∀ x, g x = none) (xs : List β) :
+    ∀ s : State α, run s (xs.map g) = s := by
+  induction xs with
+  | nil => intro s; rfl
+  | cons x xs ih =>
+    intro s
+    show run (step s (g x)) (xs.map g) = s
+    rw [hg x]
+    exact ih s
+
+theorem map_congr_fn {γ : Type} (f g : β → γ) (h : ∀ x, f x = g x) (xs : List β) :
+    xs.map f = xs.map g := by
+  have : f = g := funext h
+  rw [this]
+
+/-- An early reject that implies a reference miss changes no result. -/
+theorem early_eq (rej : β → Bool) (f : β → Option α)
+    (hr : ∀ x, rej x = true → f x = none) (x : β) : early rej f x = f x := by
+  unfold early
+  cases h : rej x with
+  | true => exact (hr x h).symm
+  | false => rfl
+
+/-- Hoisting the pass predicate and rejecting early gives the reference state exactly,
+    from any initial state (including the all-`none` case, which returns immediately). -/
+theorem cand_eq_ref (pass : Bool) (rej : β → Bool) (f : β → Option α)
+    (hr : ∀ x, rej x = true → f x = none) (s : State α) (xs : List β) :
+    candRun pass (early rej f) s xs = run s (refItems pass f xs) := by
+  cases pass with
+  | true =>
+    show run s (xs.map (early rej f)) = run s (xs.map (gate true f))
+    rw [map_congr_fn (early rej f) (gate true f) (fun x => early_eq rej f hr x) xs]
+  | false =>
+    show s = run s (xs.map (gate false f))
+    exact (run_none_list (gate false f) (fun x => rfl) xs s).symm
+
+/-- The candidate's batches are exactly those of the reference: same flattened visible
+    sequence (duplicates and order kept), batch sizes 1..127 below 4 KiB, same draw count. -/
+theorem candidate_batching_correct (pass : Bool) (rej : β → Bool) (f : β → Option α)
+    (hr : ∀ x, rej x = true → f x = none) (xs : List β) :
+    flat (finish (candRun pass (early rej f) State.empty xs)) = vis (refItems pass f xs) ∧
+    (∀ b ∈ finish (candRun pass (early rej f) State.empty xs),
+        1 ≤ b.length ∧ b.length ≤ 127 ∧ b.length * 32 < 4096) ∧
+    (finish (candRun pass (early rej f) State.empty xs)).length =
+      ((vis (refItems pass f xs)).length + 126) / 127 := by
+  rw [cand_eq_ref pass rej f hr State.empty xs]
+  exact batching_correct (refItems pass f xs)
+
+/-- A cheap predicate implied by the full reference predicate may be tested first. -/
+theorem early_and_full (e r : Bool) (h : r = true → e = true) : (e && r) = r := by
+  cases e <;> cases r <;> simp_all
+
+/-- The reference accepts when the target and the five per-quad conditions hold. The
+    candidate's early alpha/extent checks (`e`) are each implied by those conditions. -/
+theorem predicate_decomposition (target rb rc cv nz e : Bool)
+    (he : (target && rb && rc && cv && nz) = true → e = true) :
+    (e && (target && rb && rc && cv && nz)) = (target && rb && rc && cv && nz) :=
+  early_and_full e _ he
+
+/-- Paired edge lanes: lane 0 carries the x axis and lane 1 the y axis. Mapping the pairs
+    (left,top) and (right,bottom) lane-wise and interleaving gives the scalar tuple
+    (L,T,R,B), for arbitrary axis functions. -/
+def lane2 {γ δ : Type} (fx fy : γ → δ) (p : γ × γ) : δ × δ := (fx p.1, fy p.2)
+
+def interleave2 {δ : Type} (lo hi : δ × δ) : δ × δ × δ × δ := (lo.1, lo.2, hi.1, hi.2)
+
+theorem paired_edges_scalar {γ δ : Type} (fx fy : γ → δ) (l t r b : γ) :
+    interleave2 (lane2 fx fy (l, t)) (lane2 fx fy (r, b)) = (fx l, fy t, fx r, fy b) := rfl
+
+/-- Four NDC lanes [left, right, top, bottom]: a shared stage `s` (2p / size) followed by
+    the x rule on lanes 0 and 1 and the y rule on lanes 2 and 3. Each lane equals the
+    scalar computation of its own input; the subtraction direction never mixes. -/
+def ndcLanes {γ δ : Type} (s : γ → γ) (px py : γ → δ) (v : Fin 4 → γ) : Fin 4 → δ :=
+  fun i => if i.val < 2 then px (s (v i)) else py (s (v i))
+
+theorem ndc_lanes_scalar {γ δ : Type} (s : γ → γ) (px py : γ → δ) (v : Fin 4 → γ) :
+    ndcLanes s px py v 0 = px (s (v 0)) ∧ ndcLanes s px py v 1 = px (s (v 1)) ∧
+    ndcLanes s px py v 2 = py (s (v 2)) ∧ ndcLanes s px py v 3 = py (s (v 3)) := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> first | rfl | simp [ndcLanes]
+
+end Packing
+
 end Gekko.Metal.Batch
