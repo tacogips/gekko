@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Real Metal readback of `encode_composite` against the standalone two-pass reference

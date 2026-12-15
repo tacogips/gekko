@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Regression tests for review findings 1 to 5: unsafe hit-test hints, malformed bitmap

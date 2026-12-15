@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Contract, boundary and differential tests.

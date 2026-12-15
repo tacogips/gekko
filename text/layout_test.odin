@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // CPU-side layout and raster tests: they need Core Text and Core Graphics (installed

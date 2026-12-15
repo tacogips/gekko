@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Offscreen GPU readback. Text is rasterized on the CPU, uploaded, composed over a

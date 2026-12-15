@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Metal readback, contract, rejection, live-encoder bracketing, state-handoff,

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package gekko_text
 
 // Tests for rasterize_styled: compatibility, per-region colors against uniform

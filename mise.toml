@@ -201,7 +201,7 @@ python "$deps" quad_store --require gpu --forbid window --forbid ui
 python "$deps" gputest --require gpu --forbid window --forbid ui
 python "$deps" atlas --require gpu --forbid window --forbid ui
 python "$deps" paths --require metal --forbid window
-python "$deps" text --require metal --forbid window
+python "$deps" text --require metal --forbid window --forbid paths
 python "$deps" ime --require text --forbid window
 mkdir -p .raven
 out=$(mktemp -d .raven/imports.XXXXXXXX)

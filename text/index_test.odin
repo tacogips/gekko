@@ -1,3 +1,4 @@
+#+test
 package gekko_text
 
 // Pure CPU tests: validation, prefix tables checked against an independent linear scan,
