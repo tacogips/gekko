@@ -15,6 +15,8 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strconv"
+import "core:strings"
 import q "../../vendor/raven/quint-odin"
 import lc "../lifecycle"
 
@@ -107,7 +109,10 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (act: Action, err: q.D
 	rec := get_record(
 		row,
 		"act",
-		{"op", "slot", "cidx", "stor", "egen", "epgen", "imm", "outcome", "opens", "cbok", "fault", "imb"},
+		{
+			"op", "slot", "cidx", "stor", "egen", "epgen", "imm", "outcome", "opens", "cbok", "fault", "imb",
+			"has_target", "pipeline_absent", "callback_nil",
+		},
 	) or_return
 	opv, _ := q.record_get(rec, "op")
 	name, e1 := q.expect_string(opv)
@@ -128,11 +133,14 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (act: Action, err: q.D
 	act.step.inp.expected_gen = get_int(rec, "egen", u64) or_return
 	act.step.inp.expected_parent_gen = get_int(rec, "epgen", u64) or_return
 	act.step.inp.identity_mismatch = get_bool(rec, "imm") or_return
-	act.step.inp.outcome = get_enum(rec, "outcome", lc.Outcome, 8) or_return
+	act.step.inp.outcome = get_enum(rec, "outcome", lc.Outcome, 9) or_return
 	act.step.inp.opens = get_int(rec, "opens", u64) or_return
 	act.step.inp.callback_ok = get_bool(rec, "cbok") or_return
 	act.step.inp.fault = get_bool(rec, "fault") or_return
 	act.step.inp.imbalance = get_bool(rec, "imb") or_return
+	act.step.inp.has_target = get_bool(rec, "has_target") or_return
+	act.step.inp.pipeline_absent = get_bool(rec, "pipeline_absent") or_return
+	act.step.inp.callback_nil = get_bool(rec, "callback_nil") or_return
 	return act, nil
 }
 
@@ -142,11 +150,14 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (e: Expected, err: q
 	e.fx = decode_effects(row, "fx") or_return
 	e.tot = decode_effects(row, "tot") or_return
 
-	f := get_record(row, "f", {"live", "gen", "next", "children"}) or_return
+	f := get_record(row, "f", {"live", "gen", "next", "children", "scope", "scope_cmd_gen", "observing_count"}) or_return
 	e.state.f.live = get_bool(f, "live") or_return
 	e.state.f.gen = get_int(f, "gen", u64) or_return
 	e.state.f.next_gen = get_int(f, "next", u64) or_return
 	e.state.f.children = get_int(f, "children", u64) or_return
+	e.state.f.scope = get_enum(f, "scope", lc.Scope, 2) or_return
+	e.state.f.scope_cmd_gen = get_int(f, "scope_cmd_gen", u64) or_return
+	e.state.f.observing_count = get_int(f, "observing_count", u64) or_return
 
 	colors := decode_list2(row, "c") or_return
 	for item, i in colors {
@@ -161,10 +172,11 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (e: Expected, err: q
 		c.pin_cmd_gen = get_int(rec, "pin", u64) or_return
 	}
 
-	d := get_record(row, "d", {"live", "gen", "fgen"}) or_return
+	d := get_record(row, "d", {"live", "gen", "fgen", "has_target"}) or_return
 	e.state.d.live = get_bool(d, "live") or_return
 	e.state.d.gen = get_int(d, "gen", u64) or_return
 	e.state.d.fixture_gen = get_int(d, "fgen", u64) or_return
+	e.state.d.has_target = get_bool(d, "has_target") or_return
 
 	cmds := decode_list2(row, "k") or_return
 	for item, i in cmds {
@@ -236,6 +248,9 @@ compare :: proc(s: ^Sut, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	cmp(diffs, &ok, "f.gen", w.f.gen, a.f.gen)
 	cmp(diffs, &ok, "f.next", w.f.next_gen, a.f.next_gen)
 	cmp(diffs, &ok, "f.children", w.f.children, a.f.children)
+	cmp(diffs, &ok, "f.scope", w.f.scope, a.f.scope)
+	cmp(diffs, &ok, "f.scope_cmd_gen", w.f.scope_cmd_gen, a.f.scope_cmd_gen)
+	cmp(diffs, &ok, "f.observing_count", w.f.observing_count, a.f.observing_count)
 	for i in 0 ..< 2 {
 		cmp(diffs, &ok, fmt.tprintf("c[%d].live", i), w.c[i].live, a.c[i].live)
 		cmp(diffs, &ok, fmt.tprintf("c[%d].gen", i), w.c[i].gen, a.c[i].gen)
@@ -246,6 +261,7 @@ compare :: proc(s: ^Sut, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	cmp(diffs, &ok, "d.live", w.d.live, a.d.live)
 	cmp(diffs, &ok, "d.gen", w.d.gen, a.d.gen)
 	cmp(diffs, &ok, "d.fgen", w.d.fixture_gen, a.d.fixture_gen)
+	cmp(diffs, &ok, "d.has_target", w.d.has_target, a.d.has_target)
 	for i in 0 ..< 2 {
 		cmp(diffs, &ok, fmt.tprintf("k[%d].phase", i), w.k[i].phase, a.k[i].phase)
 		cmp(diffs, &ok, fmt.tprintf("k[%d].gen", i), w.k[i].gen, a.k[i].gen)
@@ -309,14 +325,277 @@ run_one :: proc(path: string) -> int {
 	return code
 }
 
+// ---- guard table (--guards FILE) ----------------------------------------------------------
+//
+// One row per synthetic guard case from Readback.lean: GUARD<TAB>op<TAB>phase<TAB>scope<TAB>
+// probe<TAB>status<TAB>after_scope<TAB>after_scope_cmd_gen<TAB>after_phase<TAB>after_pin<TAB>
+// after_consumed, canonical unsigned decimals, LF terminated, no header. The key sequence is
+// the ordered Cartesian product below and is regenerated here, never taken from the file. The
+// fresh records are built from the key alone and lc.transition runs once per row. The file
+// supplies the expectation: nothing is copied from the implementation into the comparison.
+
+GUARD_OPS := [?]lc.Op{.Diag_Target, .Absent_Enter, .Absent_Exit, .Completed_Enter, .Completed_Exit, .Close, .Observe_Enter, .Observe_Exit}
+GUARD_PHASES :: 9
+GUARD_SCOPES :: 3
+GUARD_PROBES :: 13
+GUARD_TOTAL :: 8 * GUARD_PHASES * GUARD_SCOPES * GUARD_PROBES // 2,808
+GUARD_CELLS :: 11
+
+Guard_Key :: struct {
+	op:    lc.Op,
+	phase: int,
+	scope: int,
+	probe: int,
+}
+
+Guard_Row :: struct {
+	key:           Guard_Key,
+	status:        u64,
+	scope:         u64,
+	scope_cmd_gen: u64,
+	phase:         u64,
+	pin:           u64,
+	consumed:      u64,
+}
+
+guard_key_at :: proc(i: int) -> Guard_Key {
+	per_op := GUARD_PHASES * GUARD_SCOPES * GUARD_PROBES
+	return Guard_Key {
+		op = GUARD_OPS[i / per_op],
+		phase = (i / (GUARD_SCOPES * GUARD_PROBES)) % GUARD_PHASES,
+		scope = (i / GUARD_PROBES) % GUARD_SCOPES,
+		probe = i % GUARD_PROBES,
+	}
+}
+
+// A canonical unsigned decimal: digits only, no sign, no leading zero, within 64 bits.
+guard_uint :: proc(s: string) -> (n: u64, ok: bool) {
+	if len(s) == 0 || len(s) > 20 {return 0, false}
+	for i in 0 ..< len(s) {
+		if s[i] < '0' || s[i] > '9' {return 0, false}
+	}
+	if len(s) > 1 && s[0] == '0' {return 0, false}
+	return strconv.parse_u64_of_base(s, 10)
+}
+
+guard_reject :: proc(msg: string, args: ..any) -> int {
+	fmt.eprintfln("ITF decode error: %s", fmt.tprintf(msg, ..args))
+	return 3
+}
+
+decode_guards :: proc(data: []u8, rows: ^[dynamic]Guard_Row) -> int {
+	if len(data) == 0 {return guard_reject("empty guard file")}
+	if data[len(data) - 1] != '\n' {return guard_reject("guard file is not LF terminated")}
+	text := string(data)
+	n := 0
+	for line in strings.split_lines_iterator(&text) {
+		if n >= GUARD_TOTAL {return guard_reject("extra guard row %d", n + 1)}
+		cells, _ := strings.split(line, "\t", context.temp_allocator)
+		if len(cells) != GUARD_CELLS {return guard_reject("row %d has %d cells, want %d", n + 1, len(cells), GUARD_CELLS)}
+		if cells[0] != "GUARD" {return guard_reject("row %d lacks the GUARD prefix", n + 1)}
+		op, known := lc.op_from_name(cells[1])
+		if !known {return guard_reject("row %d: unknown operation %q", n + 1, cells[1])}
+		nums: [GUARD_CELLS - 2]u64
+		for j in 0 ..< len(nums) {
+			v, ok := guard_uint(cells[2 + j])
+			if !ok {return guard_reject("row %d: cell %d %q is not a canonical unsigned decimal", n + 1, 3 + j, cells[2 + j])}
+			nums[j] = v
+		}
+		key := Guard_Key{op, int(min(nums[0], 1000)), int(min(nums[1], 1000)), int(min(nums[2], 1000))}
+		want := guard_key_at(n)
+		if key != want {
+			return guard_reject("row %d: key is out of order, duplicated or foreign (got %s,%d,%d,%d)", n + 1, cells[1], nums[0], nums[1], nums[2])
+		}
+		if nums[3] > 13 || nums[4] > 2 || nums[6] > 8 || nums[8] > 1 {
+			return guard_reject("row %d: result cell out of range", n + 1)
+		}
+		append(rows, Guard_Row{key, nums[3], nums[4], nums[5], nums[6], nums[7], nums[8]})
+		n += 1
+	}
+	if n != GUARD_TOTAL {return guard_reject("incomplete guard table: %d rows, want %d", n, GUARD_TOTAL)}
+	return 0
+}
+
+guard_names :: proc(k: Guard_Key) -> string {
+	names := lc.OP_NAMES
+	return fmt.tprintf("(%s,%d,%d,%d)", names[k.op], k.phase, k.scope, k.probe)
+}
+
+// Accumulates agreement. Only the first differing field of a row is reported.
+guard_eq :: proc(prev: bool, key: Guard_Key, field: string, want, got: $T) -> bool {
+	if !prev {return false}
+	if want == got {return true}
+	fmt.eprintfln("MISMATCH guard key=%s field=%s expected=%v actual=%v", guard_names(key), field, want, got)
+	return false
+}
+
+// Fresh records of one guard case. Built from the key alone.
+guard_world :: proc(key: Guard_Key) -> (f: lc.Fixture, c: lc.Color, d: lc.Diag, k: lc.Cmd) {
+	phase := lc.Phase(key.phase)
+	empty := phase == .Empty
+	scope := lc.Scope(key.scope)
+	f = lc.Fixture {
+		live            = true,
+		gen             = 1,
+		next_gen        = 6,
+		scope           = scope,
+		scope_cmd_gen   = 0 if scope == .None else 4,
+		observing_count = 1 if phase == .Observing else 0,
+	}
+	c = lc.Color{live = true, gen = 2, fixture_gen = 1, storage = .Shared, pin_cmd_gen = 0 if empty else 4}
+	d = lc.Diag{live = true, gen = 3, fixture_gen = 1, has_target = true}
+	k = lc.Cmd {
+		phase       = phase,
+		gen         = 4,
+		fixture_gen = 0 if empty else 1,
+		color_index = -1 if empty else 0,
+		color_gen   = 0 if empty else 2,
+		staged      = false,
+		consumed    = phase == .Completed,
+	}
+	children: u64 = 2
+	if !empty {children += 1}
+	f.children = children
+	return
+}
+
+check_guard_row :: proc(row: Guard_Row) -> bool {
+	key := row.key
+	f, c, d, k := guard_world(key)
+	is_target := key.op == .Diag_Target
+	inp := lc.Input {
+		op                  = key.op,
+		expected_gen        = 3 if is_target else 4,
+		expected_parent_gen = 1,
+		outcome             = .Success,
+		callback_ok         = true,
+	}
+	switch key.probe {
+	case 1:
+		inp.identity_mismatch = true
+	case 2:
+		inp.expected_gen += 3
+	case 3:
+		inp.expected_parent_gen += 3
+	case 4:
+		c.pin_cmd_gen = 0
+	case 5:
+		if f.scope != .None {f.scope_cmd_gen = 5}
+	case 6:
+		f.observing_count += 1
+	case 7:
+		inp.callback_nil = true
+	case 8:
+		inp.pipeline_absent = true
+	case 9:
+		d.has_target = false
+	case 10:
+		d.live = false
+		d.has_target = false
+	case 11:
+		if is_target {d.fixture_gen = 5} else {k.fixture_gen = 5}
+	case 12:
+		f.live = false
+	}
+	bf, bc, bd, bk := f, c, d, k
+	r := lc.Records{f = &f}
+	if is_target {
+		r.d = &d
+	} else {
+		if bk.phase != .Empty {r.c = &c}
+		r.k = &k
+	}
+	st, fx := lc.transition(r, inp)
+
+	ok := true
+	ok = guard_eq(ok,key, "status", row.status, u64(st))
+	ok = guard_eq(ok,key, "after_scope", row.scope, u64(f.scope))
+	ok = guard_eq(ok,key, "after_scope_cmd_gen", row.scope_cmd_gen, f.scope_cmd_gen)
+	ok = guard_eq(ok,key, "after_phase", row.phase, u64(k.phase))
+	ok = guard_eq(ok,key, "after_pin", row.pin, c.pin_cmd_gen)
+	ok = guard_eq(ok,key, "after_consumed", row.consumed, u64(1 if k.consumed else 0))
+
+	// Untouched fields and effects, derived from the key and the pre-state.
+	closed := st == .Ok && key.op == .Close && bk.phase != .Empty
+	want_fx := lc.Effects{}
+	if closed {want_fx.unpin, want_fx.release = 1, 1}
+	ok = guard_eq(ok,key, "fx", want_fx, fx)
+	want_obs := bf.observing_count
+	#partial switch key.op {
+	case .Observe_Enter:
+		if st == .Ok {want_obs += 1}
+	case .Observe_Exit:
+		if (st == .Ok || st == .Observation) && want_obs > 0 {want_obs -= 1}
+	}
+	ok = guard_eq(ok,key, "f.observing_count", want_obs, f.observing_count)
+	ok = guard_eq(ok,key, "f.live", bf.live, f.live)
+	ok = guard_eq(ok,key, "f.gen", bf.gen, f.gen)
+	ok = guard_eq(ok,key, "f.next", bf.next_gen, f.next_gen)
+	ok = guard_eq(ok,key, "f.children", bf.children - u64(1 if closed else 0), f.children)
+	ok = guard_eq(ok,key, "c.live", bc.live, c.live)
+	ok = guard_eq(ok,key, "c.gen", bc.gen, c.gen)
+	ok = guard_eq(ok,key, "c.fgen", bc.fixture_gen, c.fixture_gen)
+	ok = guard_eq(ok,key, "c.stor", bc.storage, c.storage)
+	ok = guard_eq(ok,key, "d", bd, d)
+	ok = guard_eq(ok,key, "k.gen", bk.gen, k.gen)
+	if closed {
+		ok = guard_eq(ok,key, "k.fgen", u64(0), k.fixture_gen)
+		ok = guard_eq(ok,key, "k.ci", -1, k.color_index)
+		ok = guard_eq(ok,key, "k.cgen", u64(0), k.color_gen)
+		ok = guard_eq(ok,key, "k.staged", false, k.staged)
+		ok = guard_eq(ok,key, "c.pin", u64(0), c.pin_cmd_gen)
+	} else {
+		ok = guard_eq(ok,key, "k.fgen", bk.fixture_gen, k.fixture_gen)
+		ok = guard_eq(ok,key, "k.ci", bk.color_index, k.color_index)
+		ok = guard_eq(ok,key, "k.cgen", bk.color_gen, k.color_gen)
+		ok = guard_eq(ok,key, "k.staged", bk.staged, k.staged)
+		ok = guard_eq(ok,key, "c.pin", bc.pin_cmd_gen, c.pin_cmd_gen)
+		if key.op != .Observe_Enter && key.op != .Observe_Exit {
+			ok = guard_eq(ok,key, "k.phase", bk.phase, k.phase)
+			ok = guard_eq(ok,key, "k.consumed", bk.consumed, k.consumed)
+		}
+	}
+	return ok
+}
+
+// Exit 0 agreement, 2 mismatch, 3 decode rejection, 1 execution or I/O failure.
+run_guards :: proc(path: string) -> int {
+	data, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintfln("cannot read %s: %v", path, err)
+		return 1
+	}
+	defer delete(data)
+	rows := make([dynamic]Guard_Row)
+	defer delete(rows)
+	if code := decode_guards(data, &rows); code != 0 {
+		free_all(context.temp_allocator)
+		return code
+	}
+	free_all(context.temp_allocator)
+	for row in rows {
+		if !check_guard_row(row) {
+			fmt.eprintfln("MISMATCH step guard key=%s", guard_names(row.key))
+			free_all(context.temp_allocator)
+			return 2
+		}
+	}
+	free_all(context.temp_allocator)
+	fmt.printfln("MATCH %d guards", len(rows))
+	return 0
+}
+
 main :: proc() {
 	args := os.args
+	if len(args) == 3 && args[1] == "--guards" {
+		os.exit(run_guards(args[2]))
+	}
 	if len(args) == 3 && args[1] == "--itf" {
 		os.exit(run_one(args[2]))
 	}
-	if len(args) >= 2 && args[1] != "--itf" {
+	if len(args) >= 2 && args[1] != "--itf" && args[1] != "--guards" {
 		os.exit(q.run_cli(driver()))
 	}
-	fmt.eprintfln("usage: %s TRACE... | --itf FILE", args[0])
+	fmt.eprintfln("usage: %s TRACE... | --itf FILE | --guards FILE", args[0])
 	os.exit(2)
 }

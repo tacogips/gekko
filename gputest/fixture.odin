@@ -206,61 +206,115 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	}
 	switch kind {
 	case .Missing:
-	case .RGBA, .Sample_Only, .Array_2D, .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
+	case .RGBA, .Sample_Only, .Array_2D, .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size, .Memoryless:
 		if !axis_ok(size.x, size.y) {inp.outcome = .Bad_Input}
 	case:
 		inp.outcome = .Bad_Input
 	}
+	inp.has_target = kind != .Missing
 	recs := lc.Records{f = &f.rec, d = &d.rec}
 	if st := dry_run(recs, inp); st != .Ok {return st}
 
+	f.diag_stage = .None
+	f.diag_capability = 0
 	tex: ^MTL.Texture
 	desc: ^MTL.RenderPassDescriptor
-	switch {
-	case should_fail(&f.fault.descriptor):
-		inp.outcome = .Unavailable
-	case:
-		switch kind {
-		case .Missing:
-		case .Array_2D:
-			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, array_2d = true)
-		case .RGBA:
-			tex = new_texture(f, size, .RGBA8Unorm, {.RenderTarget}, .Private)
-		case .Sample_Only:
-			tex = new_texture(f, size, PIXEL, {.ShaderRead}, .Private)
-		case .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
-			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, kind == .MSAA4)
-		}
-		if kind != .Missing && tex == nil {inp.outcome = .Unavailable}
-		if inp.outcome == .Success {
-			NS.scoped_autoreleasepool()
-			desc = MTL.RenderPassDescriptor.renderPassDescriptor()
-			if desc == nil {
-				inp.outcome = .Unavailable
+
+	// Verified device capability, only after eligibility and argument checks. A refusal consumes
+	// no fault counter, acquires nothing and is applied through Make_Diag with zero effects.
+	if kind == .MSAA4 || kind == .Memoryless {
+		if f.renderer.device == nil {
+			inp.outcome = .Unavailable
+			f.diag_stage = .Device
+		} else {
+			supported: bool
+			if kind == .MSAA4 {
+				supported = bool(f.renderer.device->supportsTextureSampleCount(4))
 			} else {
-				desc->retain()
-				f.native.descriptors_made += 1
-				if tex != nil {
-					att := desc->colorAttachments()->object(0)
-					att->setTexture(tex)
-					att->setLoadAction(.Load)
-					att->setStoreAction(.Store)
-					// Validation only. Never open an encoder on these descriptors.
-					switch kind {
-					case .Resolve: att->setResolveTexture(tex)
-					case .Color1: desc->colorAttachments()->object(1)->setTexture(tex)
-					case .Level: att->setLevel(1)
-					case .Slice: att->setSlice(1)
-					case .Depth_Plane: att->setDepthPlane(1)
-					case .Width: desc->setRenderTargetWidth(NS.UInteger(size.x + 1))
-					case .Height: desc->setRenderTargetHeight(NS.UInteger(size.y + 1))
-					case .Array_Length: desc->setRenderTargetArrayLength(2)
-					case .Depth: desc->depthAttachment()->setTexture(tex)
-					case .Stencil: desc->stencilAttachment()->setTexture(tex)
-					case .Matching_Size:
-						desc->setRenderTargetWidth(NS.UInteger(size.x))
-						desc->setRenderTargetHeight(NS.UInteger(size.y))
-					case .Missing, .BGRA, .RGBA, .Sample_Only, .Array_2D, .MSAA4:
+				supported = bool(f.renderer.device->supportsFamily(.Apple1))
+			}
+			if f.fault.capability {supported = false}
+			f.diag_capability = 2 if supported else 1
+			if !supported {
+				inp.outcome = .Unsupported
+				f.diag_stage = .Capability
+			}
+		}
+	}
+
+	// Acquisition. Each failure maps to .Unavailable and the rollback below releases what exists.
+	if inp.outcome == .Success {
+		switch {
+		case should_fail(&f.fault.descriptor):
+			inp.outcome = .Unavailable
+			f.diag_stage = .Early_Descriptor
+		case:
+			switch kind {
+			case .Missing:
+			case .Array_2D:
+				tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, array_2d = true)
+			case .RGBA:
+				tex = new_texture(f, size, .RGBA8Unorm, {.RenderTarget}, .Private)
+			case .Sample_Only:
+				tex = new_texture(f, size, PIXEL, {.ShaderRead}, .Private)
+			case .Memoryless:
+				tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Memoryless)
+			case .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
+				tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, kind == .MSAA4)
+			}
+			if kind != .Missing && tex == nil {
+				inp.outcome = .Unavailable
+				f.diag_stage = .Texture
+			}
+			if inp.outcome == .Success && should_fail(&f.fault.late_descriptor) {
+				inp.outcome = .Unavailable
+				f.diag_stage = .Late_Descriptor
+			}
+			if inp.outcome == .Success {
+				NS.scoped_autoreleasepool()
+				desc = MTL.RenderPassDescriptor.renderPassDescriptor()
+				if desc == nil {
+					inp.outcome = .Unavailable
+					f.diag_stage = .Pass_Descriptor
+				} else {
+					desc->retain()
+					f.native.descriptors_made += 1
+					if tex != nil {
+						att := desc->colorAttachments()->object(0)
+						if att == nil {
+							inp.outcome = .Unavailable
+							f.diag_stage = .Attachment
+						} else {
+							att->setTexture(tex)
+							if kind == .Memoryless {
+								att->setLoadAction(.DontCare)
+								att->setStoreAction(.DontCare)
+							} else {
+								att->setLoadAction(.Load)
+								att->setStoreAction(.Store)
+							}
+							// Validation only. Never open an encoder on these descriptors.
+							switch kind {
+							case .Resolve: att->setResolveTexture(tex)
+							case .Color1: desc->colorAttachments()->object(1)->setTexture(tex)
+							case .Level: att->setLevel(1)
+							case .Slice: att->setSlice(1)
+							case .Depth_Plane: att->setDepthPlane(1)
+							case .Width: desc->setRenderTargetWidth(NS.UInteger(size.x + 1))
+							case .Height: desc->setRenderTargetHeight(NS.UInteger(size.y + 1))
+							case .Array_Length: desc->setRenderTargetArrayLength(2)
+							case .Depth: desc->depthAttachment()->setTexture(tex)
+							case .Stencil: desc->stencilAttachment()->setTexture(tex)
+							case .Matching_Size:
+								desc->setRenderTargetWidth(NS.UInteger(size.x))
+								desc->setRenderTargetHeight(NS.UInteger(size.y))
+							case .Missing, .BGRA, .RGBA, .Sample_Only, .Array_2D, .MSAA4, .Memoryless:
+							}
+						}
+					}
+					if inp.outcome == .Success && should_fail(&f.fault.post_retain) {
+						inp.outcome = .Unavailable
+						f.diag_stage = .Post_Retain
 					}
 				}
 			}
@@ -268,11 +322,11 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	}
 	st, _ := lc.transition(recs, inp)
 	if st != .Ok {
-		drop_texture(f, &tex)
 		if desc != nil {
 			desc->release()
 			f.native.descriptors_freed += 1
 		}
+		drop_texture(f, &tex)
 		return st
 	}
 	d.self = d
@@ -283,6 +337,26 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	d.kind = kind
 	d.size = size
 	return .Ok
+}
+
+// Lends the diagnostic's owned texture without transferring its +1, independent of any command
+// phase. Nil for a nil, unbound, copied, released or wrong-thread diagnostic or fixture, a
+// stale generation, or a .Missing diagnostic. Valid only while the diagnostic stays live and
+// unchanged: never cache it across release or reuse. Reads only: no dispatch, no retain.
+diagnostic_target :: proc(d: ^Diagnostic_Pass) -> ^gpu.Target {
+	if d == nil || d.self == nil || !d.rec.live || d.fixture == nil {return nil}
+	f := d.fixture
+	// Local address and thread checks come before any live link is followed.
+	if owner_bad(d.self, d, d.thread) || f.self == nil || owner_bad(f.self, f, f.thread) {return nil}
+	// The model's target presence must agree with the actual texture.
+	if d.rec.has_target != (d.texture != nil) {return nil}
+	inp := lc.Input {
+		op                  = .Diag_Target,
+		expected_gen        = d.rec.gen,
+		expected_parent_gen = d.rec.fixture_gen,
+	}
+	st, _ := lc.transition(lc.Records{f = &f.rec, d = &d.rec}, inp)
+	return d.texture if st == .Ok else nil
 }
 
 // Releases the descriptor then the texture once. Empty release succeeds.

@@ -76,6 +76,8 @@ device_name :: proc(f: ^Fixture, allocator := context.allocator) -> (string, Sta
 		identity_mismatch = owner_bad(f.self, f, f.thread),
 	}
 	if st, _ := lc.transition(lc.Records{f = &f.rec}, inp); st != .Ok {return "", st}
+	// An active scope refuses before the output fault, allocation and any Metal call.
+	if f.rec.scope != .None {return "", .Busy}
 	if should_fail(&f.fault.output) {return "", .Allocation}
 	NS.scoped_autoreleasepool()
 	name := f.renderer.device->name()->odinString()

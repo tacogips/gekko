@@ -34,7 +34,40 @@ REQUIRED_CASES = (
     "unobserved_timing", "invisible_draws", "observe_scope_rules", "invalid_inputs",
     "allocation_retry", "diagnostic_passes", "reuse_cycles", "concurrent_observation",
     "zero_allocation", "lifecycle_balance",
+    "diagnostic_targets", "absent_quad_pipeline", "completed_command",
 )
+# In-package native tests that the diagnostic target and scope work must add. Each must exist as an
+# @(test) in the package and the total run count must equal the total source count.
+REQUIRED_NATIVE_TESTS = (
+    "test_diagnostic_kinds_inspect_native_resources", "test_diagnostic_target_rejects_invalid_owners",
+    "test_diagnostic_capability_failures_and_rollback", "test_diagnostic_argument_and_exhaustion_precedence",
+    "test_memoryless_and_multisample_are_rejected_before_any_encoder",
+    "test_absent_quad_pipeline_scope_runs_observed_and_restores",
+    "test_absent_quad_pipeline_admission_and_precedence", "test_completed_command_borrow_variants",
+    "test_independent_fixtures_run_scopes_simultaneously",
+    "test_scopes_refuse_overlapping_operations_and_siblings",
+    "test_scope_nil_user_sibling_observer_and_failed_exit",
+)
+REQUIRED_LIFECYCLE_TESTS = (
+    "unsupported_is_make_diag_only", "diag_target_is_read_only_and_phase_independent",
+    "release_diag_clears_target_and_missing_has_none", "absent_scope_cycle_and_exclusion",
+    "absent_scope_sibling_observation_and_entry_busy", "completed_borrow_blocks_close_and_nesting",
+    "scope_owner_checks_precede_reservation_and_phase", "reservation_blocks_constructors_before_arguments",
+    "observer_count_never_underflows_and_exits_balance",
+)
+NEW_OPS = ("diag_target", "absent_enter", "absent_exit", "completed_enter", "completed_exit")
+GUARD_OPS = NEW_OPS + ("close", "observe_enter", "observe_exit")
+GUARD_ROWS = len(GUARD_OPS) * 9 * 3 * 13  # 2,808
+GUARD_CELLS = 11
+# Statuses each new operation must exhibit in the directed traces, so that an empty witness fails.
+REQUIRED_DIRECTED_STATUSES = {
+    "diag_target": {0, 1, 2},
+    "absent_enter": {0, 1, 2, 3, 4},
+    "absent_exit": {0, 1, 2, 3},
+    "completed_enter": {0, 1, 2, 3, 4},
+    "completed_exit": {0, 1, 2, 3},
+}
+state = {}  # facts shared between stages: guards path, hashes, coverage
 PRODUCTION = (
     "atlas", "bridge", "gpu", "ime", "layout", "metal", "pasteboard", "paths", "quad_store",
     "shapes", "surface", "text", "ui", "window", "images",
@@ -42,6 +75,9 @@ PRODUCTION = (
 DIRECTED_TESTS = (
     "privateUnstagedTest", "successReuseTest", "illegalTransitionsTest", "staleGenerationTest",
     "failedAcquisitionTest", "observedUnwindTest", "concurrentCommandsTest", "diagnosticTest",
+    "diagnosticTargetTest", "diagnosticUnsupportedTest", "absentScopeTest", "absentSiblingTest",
+    "absentUnwindTest", "completedBorrowTest", "completedCloseTest", "scopeRefusalMatrixTest",
+    "scopeCleanupReuseTest",
 )
 CLASS_NAMES = ("GekkoGputestCommandObserverV1", "GekkoGputestEncoderObserverV1")
 M = 2**63 - 1
@@ -93,7 +129,7 @@ def run_cmd(run, name, argv, env=None, timeout=900, cwd=None, expect_nonzero=Fal
     log.write_text(f"COMMAND {json.dumps(argv)}\nCWD {cwd or ROOT}\nENV_OVERRIDES {json.dumps(env or {})}\n"
                    f"---- STDOUT ----\n{out}\n---- STDERR ----\n{err}\nEXIT {code}\nSECONDS {dt:.2f}\n")
     ok = (code != 0) if expect_nonzero else (code == 0)
-    records.append({"name": name, "argv": argv, "exit": code, "ok": ok, "seconds": round(dt, 2), "log": str(log)})
+    records.append({"name": name, "argv": argv, "env_overrides": dict(env or {}), "exit": code, "ok": ok, "seconds": round(dt, 2), "log": str(log)})
     print(f"[{'ok' if ok else 'FAILED' if expect_ok else 'deferred'}] {name} exit={code} log={log}", flush=True)
     if not ok and expect_ok:
         fail(f"{name}: exit {code} (see {log})")
@@ -133,7 +169,7 @@ def direct_imports(path):
 # Names that must never be exported from package gputest.
 PRIVATE_NAMES = ("PIXEL", "Fault_Plan", "inject", "MACH_TASK_BASIC_INFO", "Mach_Time_Value",
                  "Mach_Task_Basic_Info", "mach_task_self_", "task_info", "objc_disposeClassPair",
-                 "CMD_CLASS_NAME", "ENC_CLASS_NAME")
+                 "CMD_CLASS_NAME", "ENC_CLASS_NAME", "Diag_Stage")
 
 
 def check_privacy():
@@ -175,6 +211,15 @@ def check_privacy():
                 fail(f"{src}: staging must be opaque")
         if re.search(r"^\s*(task_info|mach_task_self_)\b", text, flags=re.M) and src.name != "sample.odin":
             fail(f"{src}: Mach declarations outside sample.odin")
+
+
+def check_required_tests():
+    """Static presence of the tests the scope work requires. Run counts are checked after each odin test."""
+    for pkg, names in (("gputest", REQUIRED_NATIVE_TESTS), ("gputest/lifecycle", REQUIRED_LIFECYCLE_TESTS)):
+        text = "\n".join(p.read_text() for p in (ROOT / pkg).glob("*_test.odin"))
+        for n in names:
+            if not re.search(rf"@\(test\)\s*\n\s*{re.escape(n)}\s*::", text):
+                fail(f"{pkg}: required test {n} is missing")
 
 
 def check_imports():
@@ -567,7 +612,61 @@ def check_lean(run):
         fail(f"Lean vectors lack decision coverage: {sorted(decisions)}")
     print(f"lean vectors: {len(rows)} rows, all 15 columns match the Python oracle, decisions {sorted(decisions)}",
           flush=True)
+    if not check_guard_table(run, text, log):
+        return None
     return expected
+
+
+def python_guard_keys():
+    """The ordered Cartesian product of the design: operations, then phase 0..8, scope 0..2, probe 0..12."""
+    return [(op, ph, sc, pr) for op in GUARD_OPS for ph in range(9) for sc in range(3) for pr in range(13)]
+
+
+CANON = re.compile(r"^(0|[1-9][0-9]*)$")
+
+
+def check_guard_table(run, text, log):
+    """Lean's GUARD rows: exact key sequence and widths, canonical decimals. Only GUARD lines are saved."""
+    guards = [l for l in text.split("\n---- STDERR")[0].splitlines() if l.startswith("GUARD\t")]
+    keys = python_guard_keys()
+    if len(set(keys)) != len(keys) or len(keys) != GUARD_ROWS:
+        fail(f"python guard key generator is inconsistent: {len(keys)} keys, want {GUARD_ROWS}")
+        return False
+    if len(guards) != GUARD_ROWS:
+        fail(f"Lean emitted {len(guards)} GUARD rows, want {GUARD_ROWS} ({log})")
+        return False
+    bad = 0
+    for i, (line, key) in enumerate(zip(guards, keys)):
+        cells = line.split("\t")
+        if len(cells) != GUARD_CELLS:
+            fail(f"GUARD row {i} has {len(cells)} cells, want {GUARD_CELLS}")
+            bad += 1
+        elif not all(CANON.match(c) for c in cells[2:]):
+            fail(f"GUARD row {i} has a non-canonical unsigned decimal: {cells[2:]}")
+            bad += 1
+        elif (cells[1], int(cells[2]), int(cells[3]), int(cells[4])) != key:
+            fail(f"GUARD row {i}: key {cells[1:5]} differs from the independent sequence {key}")
+            bad += 1
+        elif int(cells[5]) > 13 or int(cells[6]) > 2 or int(cells[8]) > 8 or int(cells[10]) > 1:
+            fail(f"GUARD row {i}: result cell out of range {cells[5:]}")
+            bad += 1
+        if bad > 10:
+            break
+    if bad:
+        return False
+    path = run.art / "guards.tsv"
+    path.write_bytes(("\n".join(guards) + "\n").encode())
+    state["guards"] = path
+    state["guard_rows"] = len(guards)
+    state["guard_sha256"] = sha256(path)
+    statuses = sorted({int(l.split("\t")[5]) for l in guards})
+    for need in (0, 1, 2, 3, 4):
+        if need not in statuses:
+            fail(f"GUARD table never produces status {need}: {statuses}")
+            return False
+    print(f"lean guards: {len(guards)} rows, keys and widths match the independent generator, statuses {statuses}",
+          flush=True)
+    return True
 
 
 # ---- Gate 5: Quint ---------------------------------------------------------------------
@@ -602,6 +701,7 @@ def run_quint(run):
         witness = [s for s in states if isinstance(s.get("act"), dict) and s["act"].get("imb") is True]
         if not witness:
             fail("observedUnwindTest.itf.json has no imbalance (imb=true) witness")
+    check_directed_witnesses(directed)
     code, text, log = run_cmd(run, "quint-run-random", [
         "mise", "exec", "--", "quint", "run", spec, "--backend", "rust", "--init", "init", "--step", "step",
         "--invariant", "safe", "--seed", str(SEED), "--max-samples", "100", "--n-traces", "100",
@@ -617,6 +717,11 @@ def run_quint(run):
         ops |= {s.get("act", {}).get("op", str(s.get("act", ""))) if isinstance(s.get("act"), dict) else str(s.get("act")) for s in st}
     if len(random_files) < 50 or long_traces < len(random_files) // 2 or len(ops) < 8:
         fail(f"random ITF too trivial: {len(random_files)} files, {long_traces} long, {len(ops)} distinct acts")
+    rcov = coverage(random_files)
+    state["coverage_random"] = {op: sorted(s) for op, s in rcov.items()}
+    for op in NEW_OPS:
+        if not rcov[op]:
+            fail(f"random traces never exercised the new operation {op}")
     # quint simulate leaves its traces under .raven/traces.*; copy exactly the new ones into the evidence.
     before = {p.name for p in (ROOT / ".raven").glob("traces*")}
     code, text, log = run_cmd(run, "quint-simulate", [".raven/raven", "quint", "simulate", spec, "safe", "100", "50", str(SEED)],
@@ -636,7 +741,110 @@ def run_quint(run):
             fail(f"quint-simulate produced no trace files to copy into the evidence ({log})")
         else:
             print(f"copied {copied} simulate trace files into {qdir / 'simulate'}", flush=True)
+    state["trace_paths"] = {"directed": [str(p) for p in directed], "random": [str(p) for p in random_files],
+                            "simulate": sorted(str(p) for p in (qdir / "simulate").rglob("*") if p.is_file())}
     return [str(p) for p in directed], [str(p) for p in random_files]
+
+
+def num(v):
+    """Quint ITF integers are {"#bigint": "N"}. Everything else is returned unchanged."""
+    if isinstance(v, dict) and "#bigint" in v:
+        return int(v["#bigint"])
+    return v
+
+
+def trace_steps(path):
+    """Every non-start step of a trace with decoded op, slot, outcome, status and key snapshot fields.
+    `i` is the state index in the ITF file (state 0 is the start state)."""
+    out = []
+    for i, s in enumerate(load_states(path)):
+        act = s.get("act")
+        if not isinstance(act, dict) or act.get("op") == "start":
+            continue
+        out.append({
+            "i": i, "op": act["op"], "slot": num(act["slot"]), "outcome": num(act["outcome"]),
+            "imm": act.get("imm"), "status": num(s["status"]),
+            "f": {k: num(v) for k, v in s["f"].items()},
+            "d": {k: num(v) for k, v in s["d"].items()},
+            "k": [{k2: num(v) for k2, v in kk.items()} for kk in s["k"]],
+            "c": [{k2: num(v) for k2, v in cc.items()} for cc in s["c"]],
+        })
+    return out
+
+
+def coverage(paths):
+    """op -> set of statuses seen, for the new operations."""
+    cov = {op: set() for op in NEW_OPS}
+    for p in paths:
+        for st in trace_steps(p):
+            if st["op"] in cov:
+                cov[st["op"]].add(st["status"])
+    return cov
+
+
+def find_steps(path, pred):
+    return [st for st in trace_steps(path) if pred(st)]
+
+
+# Unique indicated action of each step control: (action name, predicate over the clean trace's steps).
+STEP_CONTROLS = {
+    "completed-close-false-success": ("close", lambda s: s["op"] == "close" and s["status"] == 3 and s["f"]["scope"] == 2),
+    "absent-sibling-observe-false-success": (
+        "observe_enter", lambda s: s["op"] == "observe_enter" and s["slot"] == 1 and s["outcome"] == 0
+        and s["status"] == 3 and s["f"]["scope"] == 1),
+    "unsupported-misclassified": ("make_diag", lambda s: s["op"] == "make_diag" and s["status"] == 13),
+}
+
+
+def check_directed_witnesses(directed):
+    """The directed traces must contain the actual transitions, not just run. A trace that is empty or
+    mislabeled fails here."""
+    by = {Path(p).name.split(".")[0]: str(p) for p in directed}
+    cov = coverage(directed)
+    state["coverage_directed"] = {op: sorted(s) for op, s in cov.items()}
+    for op, need in REQUIRED_DIRECTED_STATUSES.items():
+        if not need <= cov[op]:
+            fail(f"directed traces lack statuses {sorted(need - cov[op])} for {op} (saw {sorted(cov[op])})")
+    if not all(n in by for n in DIRECTED_TESTS):
+        return
+
+    def only(name, pred, what):
+        hits = find_steps(by[name], pred)
+        if len(hits) != 1:
+            fail(f"{name}: expected exactly one {what}, found {len(hits)}")
+            return None
+        return hits[0]
+
+    st = only("diagnosticUnsupportedTest", lambda s: s["status"] == 13, "status-13 step")
+    if st and not (st["op"] == "make_diag" and st["outcome"] == 9):
+        fail(f"diagnosticUnsupportedTest: the status-13 step is {st['op']} outcome {st['outcome']}")
+    malformed = find_steps(by["diagnosticUnsupportedTest"], lambda s: s["outcome"] == 9 and s["op"] != "make_diag")
+    if not malformed or any(m["status"] not in (1, 4) for m in malformed) or \
+            not any(m["status"] == 4 for m in malformed):
+        fail("diagnosticUnsupportedTest: outcome 9 on other operations must give Bad_Input (4)")
+    only("absentSiblingTest", STEP_CONTROLS["absent-sibling-observe-false-success"][1],
+         "sibling observe_enter refused with Busy after a successful setup")
+    only("completedCloseTest", STEP_CONTROLS["completed-close-false-success"][1],
+         "close refused with Busy on the designated Completed command")
+    unwind = find_steps(by["absentUnwindTest"], lambda s: s["op"] == "observe_exit" and s["f"]["scope"] == 1)
+    if not any(s["status"] == 9 and s["k"][0]["ph"] == 8 for s in unwind) or \
+            not any(s["status"] == 0 and s["k"][0]["ph"] == 8 for s in unwind):
+        fail("absentUnwindTest: no Discard_Required unwind (fault and read-only callback failure) under Absent")
+    exits = find_steps(by["absentUnwindTest"], lambda s: s["op"] == "absent_exit" and s["status"] == 0)
+    if not exits or not all(s["k"][0]["ph"] == 8 and s["f"]["scope"] == 0 for s in exits):
+        fail("absentUnwindTest: absent_exit must preserve Discard_Required and clear the scope")
+    borrow = find_steps(by["completedBorrowTest"], lambda s: s["f"]["scope"] == 2)
+    if len(borrow) < 8:
+        fail("completedBorrowTest: the borrow is not exercised")
+    done = find_steps(by["completedBorrowTest"], lambda s: s["op"] == "completed_exit" and s["status"] == 0)
+    if len(done) < 2 or not any(s["k"][0]["consumed"] for s in done):
+        fail("completedBorrowTest: completed_exit must succeed, also after consumption")
+    tg = find_steps(by["diagnosticTargetTest"], lambda s: s["op"] == "diag_target" and s["status"] == 0)
+    if len(tg) < 4 or not all(s["d"]["has_target"] for s in tg):
+        fail("diagnosticTargetTest: diag_target must succeed in several phases on a textured diagnostic")
+    reuse = find_steps(by["scopeCleanupReuseTest"], lambda s: s["op"] == "destroy" and s["status"] == 0)
+    if not reuse or reuse[-1]["f"]["scope"] != 0 or reuse[-1]["f"]["observing_count"] != 0:
+        fail("scopeCleanupReuseTest: balanced cleanup is missing")
 
 
 def itf_mutate_phase(src, dst):
@@ -654,26 +862,17 @@ def itf_mutate_phase(src, dst):
 
 
 def replay_all(run, binary, label, traces):
+    # The Lean guard table is checked against the real lifecycle.transition before any trace is parsed.
+    guards = state.get("guards")
+    if guards is None:
+        fail("no guard table; the guard replay cannot be skipped")
+    else:
+        code, text, log = run_cmd(run, f"replay-guards-{label}", [binary, "--guards", guards], timeout=900)
+        if code == 0 and not re.search(rf"^MATCH {GUARD_ROWS} guards$", text, flags=re.M):
+            fail(f"replay-guards-{label}: exit 0 without 'MATCH {GUARD_ROWS} guards' ({log})")
     run_cmd(run, f"replay-directed-{label}", [binary, *traces[0]], timeout=900)
     run_cmd(run, f"replay-random-{label}", [binary, *traces[1]], timeout=900)
-    # Syntax errors must fail decoding (3). Valid but false expectations must reach comparison (2).
-    bad = run.art / "bad-itf"
-    bad.mkdir(exist_ok=True)
-    mal = bad / f"malformed-{label}.itf.json"
-    mal.write_text('{"states": [')
-    code, text, log = run_cmd(run, f"replay-malformed-{label}", [binary, "--itf", mal], timeout=120, expect_nonzero=True)
-    if code != 3:
-        fail(f"malformed ITF exit {code}, want 3 ({log})")
-    base = json.loads(Path(traces[0][0]).read_text())
-    status = base["states"][1]["status"]
-    # Keep Quint's integer representation and mutate only the expected status.
-    current = int(status["#bigint"])
-    status["#bigint"] = "3" if current == 0 else "0"
-    wrong = bad / f"wrong-{label}.itf.json"
-    wrong.write_text(json.dumps(base))
-    code, text, log = run_cmd(run, f"replay-mismatch-{label}", [binary, "--itf", wrong], timeout=120, expect_nonzero=True)
-    if code != 2:
-        fail(f"state-mismatch ITF exit {code}, want 2 ({log})")
+    # Malformed and falsified inputs run only in the control stage, after every clean baseline.
 
 
 # ---- Gate 3/4: build, test, run ----------------------------------------------------------
@@ -789,17 +988,29 @@ def check_build_and_run(run, vectors, traces):
 
 # ---- Gate 6: negative controls ------------------------------------------------------------
 
+RESERVATION_GUARD = "if !(designated && (inp.op == .Observe_Enter || inp.op == .Observe_Exit)) {return .Busy, {}}"
 CONTROLS = [
-    # (name, file, old, new, runner, expected exit, diagnostic regex)
+    # (name, file, old, new, runner, expected exit, diagnostic regex, trace basename or None)
     ("stride-alignment", "readback.odin", "stride := ((row + 255) / 256) * 256",
-     "stride := ((row + 255) / 128) * 128", "vectors", 2, r"MISMATCH key=.*field=stride"),
+     "stride := ((row + 255) / 128) * 128", "vectors", 2, r"MISMATCH key=.*field=stride", None),
     ("height-bound", "readback.odin", "if h > limit / stride {", "if h >= limit / stride {",
-     "vectors", 2, r"MISMATCH key=.*field=decision"),
+     "vectors", 2, r"MISMATCH key=.*field=decision", None),
     ("add-bound", "readback.odin", "if w > (limit - 255) / 4 {", "if w > (limit - 255) / 3 {",
-     "vectors", 2, r"MISMATCH key=.*field=decision"),
+     "vectors", 2, r"MISMATCH key=.*field=decision", None),
     ("not-staged-removed", "lifecycle/lifecycle.odin",
      "if !k.staged && c.storage != .Shared {return .Not_Staged, {}}", "",
-     "replay", 2, r"(?s)kind STATE_MISMATCH.*field status: expected 12 actual 0\b"),
+     "replay", 2, r"(?s)kind STATE_MISMATCH.*field status: expected 12 actual 0\b", "privateUnstagedTest.itf.json"),
+    # The reservation guard is shared by every operation. Each mutation replaces the targeted .Busy
+    # refusal by a false success at the guard itself, so the forbidden operation never mutates and the
+    # structural invariant stays enabled: the status comparison must be what kills the mutant.
+    ("completed-close-false-success", "lifecycle/lifecycle.odin", RESERVATION_GUARD,
+     "if !(designated && (inp.op == .Observe_Enter || inp.op == .Observe_Exit)) {if inp.op == .Close {return .Ok, {}}; return .Busy, {}}",
+     "replay", 2, r"(?s)kind STATE_MISMATCH.*field status: expected 3 actual 0\b", "completedCloseTest.itf.json"),
+    ("absent-sibling-observe-false-success", "lifecycle/lifecycle.odin", RESERVATION_GUARD,
+     "if !(designated && (inp.op == .Observe_Enter || inp.op == .Observe_Exit)) {if inp.op == .Observe_Enter {return .Ok, {}}; return .Busy, {}}",
+     "replay", 2, r"(?s)kind STATE_MISMATCH.*field status: expected 3 actual 0\b", "absentSiblingTest.itf.json"),
+    ("unsupported-misclassified", "lifecycle/lifecycle.odin", "return .Unsupported", "return .Unavailable",
+     "replay", 2, r"(?s)kind STATE_MISMATCH.*field status: expected 13 actual 7\b", "diagnosticUnsupportedTest.itf.json"),
 ]
 
 
@@ -812,7 +1023,7 @@ def link_tree(root):
 
 
 def source_control(run, opt, ctrl, vectors, traces, bins):
-    name, rel, old, new, runner, want_exit, diag = ctrl
+    name, rel, old, new, runner, want_exit, diag, trace = ctrl
     root = run.art / "controls" / f"{name}-{opt}"
     link_tree(root)
     target = root / "gputest" / rel
@@ -831,9 +1042,9 @@ def source_control(run, opt, ctrl, vectors, traces, bins):
     if runner == "vectors":
         argv = ["--expect", vectors, "--keys", run.art / "keys.tsv"]
     else:
-        selected = [p for p in traces[0] if Path(p).name == "privateUnstagedTest.itf.json"]
+        selected = [p for p in traces[0] if Path(p).name == trace]
         if len(selected) != 1:
-            fail(f"control {name}: expected one privateUnstagedTest trace")
+            fail(f"control {name}: expected exactly one directed trace named {trace}, found {len(selected)}")
             return
         argv = ["--itf", selected[0]]
     base_code, _, base_log = run_cmd(run, f"control-{name}-{opt}-baseline", [bins[opt][runner], *argv], timeout=900)
@@ -843,8 +1054,22 @@ def source_control(run, opt, ctrl, vectors, traces, bins):
     code, text, log = run_cmd(run, f"control-{name}-{opt}-run", [binary, *argv], timeout=900, expect_nonzero=True)
     if code != want_exit or not re.search(diag, text):
         fail(f"control {name} {opt}: exit {code} (want {want_exit}) or diagnostic missing ({log})")
-    else:
-        print(f"control {name} {opt} killed with exit {code}", flush=True)
+        return
+    if name in STEP_CONTROLS:
+        # The first divergence must be the unique indicated action of the clean trace.
+        action, pred = STEP_CONTROLS[name]
+        hits = find_steps(selected[0], pred)
+        if len(hits) != 1:
+            fail(f"control {name}: the clean trace has {len(hits)} indicated actions, want exactly one")
+            return
+        idx = hits[0]["i"]
+        m = re.search(rf"MISMATCH step (\d+) action {action}\b", text)
+        # The replay reports the ITF state index (state 0 is start): exactly the clean trace's index.
+        if not m or int(m.group(1)) != idx:
+            fail(f"control {name} {opt}: first divergence {m.group(0) if m else 'missing'} is not the indicated "
+                 f"{action} at state {idx} ({log})")
+            return
+    print(f"control {name} {opt} killed with exit {code}", flush=True)
 
 
 def observer_control(run, opt, bins):
@@ -908,6 +1133,82 @@ def replay_input_controls(run, opt, bins, traces):
     body = Path(src[0]).read_text()
     trunc.write_text(body[: len(body) // 2])
     expect_exit(run, f"ctl-replay-{opt}-truncated", [b, "--itf", trunc], 3, r"ITF decode error")
+    # Wrong expected status (exit 2) on the first non-start step.
+    base = json.loads(Path(src[0]).read_text())
+    step = next(s for s in base["states"] if isinstance(s.get("act"), dict) and s["act"].get("op") != "start")
+    old = step["status"]
+    step["status"] = {"#bigint": "12" if num(old) != 12 else "0"}
+    wrong = cdir / "wrong-status.itf.json"
+    wrong.write_text(json.dumps(base))
+    expect_exit(run, f"ctl-replay-{opt}-wrong-status", [b, "--itf", wrong], 2, r"field status: expected")
+    # Malformed inputs (exit 3): not JSON at all, and a missing required state field.
+    (cdir / "garbage.itf.json").write_text("not json")
+    expect_exit(run, f"ctl-replay-{opt}-garbage", [b, "--itf", cdir / "garbage.itf.json"], 3, r"ITF decode error")
+    base = json.loads(Path(src[0]).read_text())
+    del base["states"][1]["status"]
+    (cdir / "no-status.itf.json").write_text(json.dumps(base))
+    expect_exit(run, f"ctl-replay-{opt}-no-status", [b, "--itf", cdir / "no-status.itf.json"], 3, r"ITF decode error")
+
+    # scope_cmd_gen on an active-scope snapshot: a changed value must mismatch, a deleted field must not decode.
+    scoped = [p for p in traces[0] if Path(p).name == "absentScopeTest.itf.json"]
+    if len(scoped) != 1:
+        fail("replay controls: absentScopeTest trace missing")
+        return
+    expect_exit(run, f"ctl-replay-{opt}-scope-clean-1", [b, "--itf", scoped[0]], 0, r"^MATCH")
+    hits = find_steps(scoped[0], lambda s: s["f"].get("scope") == 1)
+    if not hits:
+        fail("replay controls: absentScopeTest has no active-scope snapshot")
+        return
+    idx = hits[0]["i"]
+    base = json.loads(Path(scoped[0]).read_text())
+    f = base["states"][idx]["f"]
+    if "scope_cmd_gen" not in f:
+        fail("replay controls: snapshot has no f.scope_cmd_gen")
+        return
+    f["scope_cmd_gen"] = {"#bigint": str(num(f["scope_cmd_gen"]) + 1)}
+    (cdir / "scope-gen.itf.json").write_text(json.dumps(base))
+    expect_exit(run, f"ctl-replay-{opt}-scope-gen", [b, "--itf", cdir / "scope-gen.itf.json"], 2,
+                r"scope_cmd_gen")
+    base = json.loads(Path(scoped[0]).read_text())
+    del base["states"][idx]["f"]["scope_cmd_gen"]
+    (cdir / "scope-gen-deleted.itf.json").write_text(json.dumps(base))
+    expect_exit(run, f"ctl-replay-{opt}-scope-gen-deleted", [b, "--itf", cdir / "scope-gen-deleted.itf.json"], 3,
+                r"ITF decode error")
+    # New start-state fields: missing and mistyped must not decode.
+    for field in ("scope", "observing_count"):
+        base = json.loads(Path(src[0]).read_text())
+        if field not in base["states"][0]["f"]:
+            continue
+        saved = base["states"][0]["f"][field]
+        del base["states"][0]["f"][field]
+        (cdir / f"missing-{field}.itf.json").write_text(json.dumps(base))
+        expect_exit(run, f"ctl-replay-{opt}-missing-{field}", [b, "--itf", cdir / f"missing-{field}.itf.json"], 3,
+                    r"ITF decode error")
+        base["states"][0]["f"][field] = "zero"
+        (cdir / f"mistyped-{field}.itf.json").write_text(json.dumps(base))
+        expect_exit(run, f"ctl-replay-{opt}-mistyped-{field}", [b, "--itf", cdir / f"mistyped-{field}.itf.json"], 3,
+                    r"ITF decode error")
+        base["states"][0]["f"][field] = saved
+        base["states"][0]["f"]["extra_field"] = {"#bigint": "0"}
+        (cdir / f"extra-{field}.itf.json").write_text(json.dumps(base))
+        expect_exit(run, f"ctl-replay-{opt}-extra-{field}", [b, "--itf", cdir / f"extra-{field}.itf.json"], 3,
+                    r"ITF decode error")
+
+    # Guard table: falsified expected status (exit 2), truncated row (exit 3).
+    guards = state.get("guards")
+    if guards is not None:
+        expect_exit(run, f"ctl-replay-{opt}-guards-clean-1", [b, "--guards", guards], 0, rf"^MATCH {GUARD_ROWS} guards$")
+        rows = Path(guards).read_text().splitlines()
+        cells = rows[0].split("\t")
+        cells[5] = "12" if cells[5] != "12" else "0"
+        bad = cdir / "guards-status.tsv"
+        bad.write_text("\n".join(["\t".join(cells)] + rows[1:]) + "\n")
+        expect_exit(run, f"ctl-replay-{opt}-guards-status", [b, "--guards", bad], 2, r"status")
+        cut = cdir / "guards-truncated.tsv"
+        cut.write_text("\n".join(rows[:-1] + ["\t".join(rows[-1].split("\t")[:-2])]) + "\n")
+        expect_exit(run, f"ctl-replay-{opt}-guards-truncated", [b, "--guards", cut], 3, r"decode error|guard")
+        expect_exit(run, f"ctl-replay-{opt}-guards-clean-2", [b, "--guards", guards], 0, rf"^MATCH {GUARD_ROWS} guards$")
+    expect_exit(run, f"ctl-replay-{opt}-scope-clean-2", [b, "--itf", scoped[0]], 0, r"^MATCH")
     expect_exit(run, f"ctl-replay-{opt}-clean-2", [b, "--itf", src[0]], 0, r"^MATCH")
 
 
@@ -1026,6 +1327,7 @@ def main():
         if "UNAVAILABLE" in vers.values():
             fail("a tool version probe failed")
         check_imports()
+        check_required_tests()
         check_dependencies(run)
         check_production_probes(run)
         vectors = check_lean(run)
@@ -1044,6 +1346,13 @@ def main():
             fail("baseline not clean; negative controls were not run")
         (run.art / "summary.json").write_text(json.dumps(
             {"seed": SEED, "versions": vers, "artifacts": str(run.art), "binary_sha256": hashes,
+             "guard_rows": state.get("guard_rows"),
+             "guard_sha256": sha256(state["guards"]) if state.get("guards") else None,
+             "coverage_directed": state.get("coverage_directed"),
+             "coverage_random": state.get("coverage_random"),
+             "trace_paths": state.get("trace_paths"),
+             "source_sha256": {str(p.relative_to(ROOT)): sha256(p) for p in sorted((ROOT / "gputest").rglob("*"))
+                               if p.is_file() and p.suffix in (".odin", ".qnt", ".lean", ".py")},
              "checks": records, "failures": failures, "warnings": warnings},
             indent=2))
         print(f"summary: {run.art / 'summary.json'}")

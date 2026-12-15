@@ -11,6 +11,8 @@ import gpu "../gpu"
 read_upload_rgba8 :: proc(f: ^Fixture, tex: ^gpu.Texture, size: [2]int, dst: []u8) -> Status {
 	r := renderer(f)
 	if r == nil {return .Owner}
+	// An active scope refuses before arguments, faults, allocation, Metal or copies.
+	if f.rec.scope != .None {return .Busy}
 	if tex == nil || !axis_ok(size.x, size.y) {return .Bad_Input}
 	plan := plan_readback(size.x, size.y)
 	if plan.decision != .Ok {return .Overflow}

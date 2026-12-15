@@ -1177,6 +1177,214 @@ case_mixed_observed_pass :: proc(c: ^Ctx) {
 	check(c, gt.observer_live_blocks() == 0, "live observer blocks %d", gt.observer_live_blocks())
 }
 
+// ---- diagnostic targets, absent quad pipeline and completed command ------------------------------
+//
+// Public API only. gpu.check_overlay is the independent oracle. A prerequisite or capability
+// failure fails the case with its cause; nothing is skipped or substituted.
+
+FULL :: [2]int{800, 600}
+
+Diag_User :: struct {
+	f:         ^gt.Fixture,
+	d:         ^gt.Diagnostic_Pass,
+	color:     ^gt.Color,
+	calls:     int,
+	target_ok: bool,
+	overlay:   gpu.Pass_Error,
+}
+
+memoryless_observed_cb :: proc(cmd: ^gpu.Command, user: rawptr) -> bool {
+	u := (^Diag_User)(user)
+	u.calls += 1
+	// The memoryless target is borrowed fresh inside the rejection callback.
+	tgt := gt.diagnostic_target(u.d)
+	u.target_ok = tgt != nil
+	u.overlay = gpu.check_overlay(gt.renderer(u.f), cmd, tgt, FULL)
+	return tgt != nil
+}
+
+case_diagnostic_targets :: proc(c: ^Ctx) {
+	f := c.fixture
+	name, _ := gt.device_name(f, context.temp_allocator)
+	color: gt.Color
+	check(c, gt.make_color(f, &color, FULL, .Private) == .Ok, "full-size color")
+	r := gt.renderer(f)
+	check(c, gt.diagnostic_target(nil) == nil, "nil diagnostic lends nothing")
+	zero: gt.Diagnostic_Pass
+	check(c, gt.diagnostic_target(&zero) == nil, "unbound diagnostic lends nothing")
+
+	// Positive control for the oracle: the valid full-size color is accepted.
+	k0: gt.Command
+	check(c, gt.begin(f, &k0, &color, FULL) == .Ok, "begin")
+	check(c, gpu.check_overlay(r, gt.handle(&k0), gt.target(&color), FULL) == .None, "oracle accepts the valid color")
+	check(c, gt.discard(&k0) == .Ok, "discard")
+
+	// Multisample: use the target directly and require the exact invalid-target verdict.
+	{
+		d: gt.Diagnostic_Pass
+		st := gt.make_diagnostic_pass(f, &d, FULL, .MSAA4)
+		check(c, st == .Ok, "MSAA4 verification failed: device %q size %v status %v", name, FULL, st)
+		if st == .Ok {
+			tgt := gt.diagnostic_target(&d)
+			check(c, tgt != nil, "MSAA4 target is nil, so the negative oracle would be vacuous")
+			k: gt.Command
+			check(c, gt.begin(f, &k, &color, FULL) == .Ok, "begin")
+			check(c, gpu.check_overlay(r, gt.handle(&k), tgt, FULL) == .Invalid_Target, "MSAA4 target must be invalid")
+			check(c, gt.discard(&k) == .Ok, "discard before release")
+			check(c, gt.release_diagnostic_pass(&d) == .Ok, "release MSAA4")
+			check(c, gt.diagnostic_target(&d) == nil, "released diagnostic lends nothing")
+		}
+	}
+
+	// Memoryless: acquire before observation, borrow inside the rejection callback, then borrow
+	// afresh on a separate recording command for the empty-work preflight.
+	{
+		d: gt.Diagnostic_Pass
+		st := gt.make_diagnostic_pass(f, &d, FULL, .Memoryless)
+		check(c, st == .Ok, "Memoryless verification failed: device %q size %v status %v", name, FULL, st)
+		if st == .Ok {
+			k: gt.Command
+			check(c, gt.begin(f, &k, &color, FULL) == .Ok, "begin")
+			before := gt.native_counts(f)
+			u := Diag_User{f = f, d = &d, color = &color}
+			counts, _, invoked, ok, ost := gt.observe(&k, memoryless_observed_cb, &u)
+			check(c, ost == .Ok && invoked && ok && u.calls == 1, "observe status %v invoked %v ok %v calls %d", ost, invoked, ok, u.calls)
+			check(c, u.target_ok, "memoryless target is nil inside the callback")
+			check(c, u.overlay == .Unavailable, "memoryless overlay verdict %v", u.overlay)
+			after := gt.native_counts(f)
+			check(c, counts.opens == 0 && counts.ends == 0, "no encoder opened: %v", counts)
+			check(c, after.encoders_opened == before.encoders_opened && after.submits == before.submits, "no encoder or submission")
+			check(c, gt.discard(&k) == .Ok, "discard the rejected command")
+
+			check(c, gt.begin(f, &k, &color, FULL) == .Ok, "second begin")
+			tgt := gt.diagnostic_target(&d)
+			check(c, tgt != nil, "fresh memoryless borrow")
+			check(c, gpu.check_overlay(r, gt.handle(&k), tgt, FULL) == .Unavailable, "empty-work preflight must reject")
+			check(c, gt.discard(&k) == .Ok, "discard before release")
+			check(c, gt.release_diagnostic_pass(&d) == .Ok && gt.release_diagnostic_pass(&d) == .Ok, "release Memoryless")
+		}
+	}
+	// An argument error never reaches the capability query, and exhaustion of nothing changes.
+	{
+		d: gt.Diagnostic_Pass
+		check(c, gt.make_diagnostic_pass(f, &d, {0, 600}, .Memoryless) == .Bad_Input, "invalid width")
+		check(c, gt.make_diagnostic_pass(f, &d, {800, 16385}, .MSAA4) == .Bad_Input, "invalid height")
+	}
+	check(c, gt.release_color(&color) == .Ok, "release color")
+	check(c, gt.observer_live_blocks() == 0, "observer blocks %d", gt.observer_live_blocks())
+}
+
+Absent_User :: struct {
+	f:           ^gt.Fixture,
+	k:           ^gt.Command,
+	color:       ^gt.Color,
+	calls:       int,
+	ready:       bool,
+	overlay:     gpu.Pass_Error,
+	obs_status:  gt.Status,
+	obs_invoked: bool,
+	obs_ok:      bool,
+	counts:      gt.Counts,
+	begin:       gt.Status,
+	scope:       gt.Status,
+	handle_nil:  bool,
+}
+
+absent_observed_cb :: proc(cmd: ^gpu.Command, user: rawptr) -> bool {
+	u := (^Absent_User)(user)
+	u.overlay = gpu.check_overlay(gt.renderer(u.f), cmd, gt.target(u.color), FULL)
+	return true
+}
+
+absent_scope_cb :: proc(user: rawptr) {
+	u := (^Absent_User)(user)
+	u.calls += 1
+	u.ready = gpu.ready(gt.renderer(u.f))
+	u.counts, _, u.obs_invoked, u.obs_ok, u.obs_status = gt.observe(u.k, absent_observed_cb, u)
+	k2: gt.Command
+	u.begin = gt.begin(u.f, &k2, u.color, FULL)
+	u.handle_nil = gt.handle(u.k) == nil
+	u.scope = gt.with_absent_quad_pipeline(u.f, u.k, absent_scope_cb, u)
+}
+
+case_absent_quad_pipeline :: proc(c: ^Ctx) {
+	f := c.fixture
+	color: gt.Color
+	check(c, gt.make_color(f, &color, FULL, .Private) == .Ok, "full-size color")
+	r := gt.renderer(f)
+	k: gt.Command
+	check(c, gt.begin(f, &k, &color, FULL) == .Ok, "begin")
+	// Healthy renderer and valid color before the scope.
+	check(c, gpu.ready(r), "renderer ready before entry")
+	check(c, gpu.check_overlay(r, gt.handle(&k), gt.target(&color), FULL) == .None, "valid color before entry")
+	before := gt.native_counts(f)
+	u := Absent_User{f = f, k = &k, color = &color}
+	check(c, gt.with_absent_quad_pipeline(f, &k, absent_scope_cb, &u) == .Ok, "scope status")
+	check(c, u.calls == 1, "callback ran %d times", u.calls)
+	check(c, !u.ready, "renderer is not ready inside the scope")
+	check(c, u.obs_status == .Ok && u.obs_invoked && u.obs_ok, "designated observation: %v %v %v", u.obs_status, u.obs_invoked, u.obs_ok)
+	check(c, u.overlay == .Unavailable, "overlay inside the scope: %v", u.overlay)
+	check(c, u.counts.opens == 0 && u.counts.ends == 0, "no encoder opened: %v", u.counts)
+	check(c, u.begin == .Busy, "begin inside the scope: %v", u.begin)
+	check(c, u.scope == .Busy, "nested scope: %v", u.scope)
+	check(c, u.handle_nil, "handle inside the scope")
+	// After restoration the same command validates again: it was never enqueued.
+	check(c, gpu.ready(r), "renderer ready after the scope")
+	check(c, gpu.check_overlay(r, gt.handle(&k), gt.target(&color), FULL) == .None, "valid color after the scope")
+	after := gt.native_counts(f)
+	check(c, after.submits == before.submits && after.encoders_opened == before.encoders_opened, "no submission or encoder")
+	check(c, gt.with_absent_quad_pipeline(f, &k, nil, nil) == .Bad_Input, "nil callback")
+	check(c, gt.discard(&k) == .Ok, "discard")
+	check(c, gt.release_color(&color) == .Ok, "release color")
+	check(c, gt.observer_live_blocks() == 0, "observer blocks %d", gt.observer_live_blocks())
+}
+
+Completed_User :: struct {
+	f:          ^gt.Fixture,
+	k:          ^gt.Command,
+	color:      ^gt.Color,
+	calls:      int,
+	overlay:    gpu.Pass_Error,
+	handle_nil: bool,
+	close:      gt.Status,
+	take:       gt.Status,
+	nested:     gt.Status,
+}
+
+completed_scope_cb :: proc(cmd: ^gpu.Command, user: rawptr) {
+	u := (^Completed_User)(user)
+	u.calls += 1
+	u.overlay = gpu.check_overlay(gt.renderer(u.f), cmd, gt.target(u.color), FULL)
+	u.handle_nil = gt.handle(u.k) == nil
+	u.close = gt.close(u.k)
+	_, u.take = gt.take_bgra(u.k)
+	u.nested = gt.with_completed_command(u.k, completed_scope_cb, u)
+}
+
+case_completed_command :: proc(c: ^Ctx) {
+	f := c.fixture
+	color: gt.Color
+	check(c, gt.make_color(f, &color, FULL, .Shared) == .Ok, "full-size color")
+	k: gt.Command
+	check(c, gt.begin(f, &k, &color, FULL) == .Ok, "begin")
+	_, ost := gt.open(&k, .Clear, gpu.Clear_Color{0, 0, 1, 1})
+	check(c, ost == .Ok && gt.end(&k) == .Ok, "clear pass")
+	check(c, gt.commit(&k) == .Ok, "commit")
+	u := Completed_User{f = f, k = &k, color = &color}
+	check(c, gt.with_completed_command(&k, completed_scope_cb, &u) == .Phase, "refused before the wait")
+	check(c, gt.wait(&k) == .Ok, "wait")
+	check(c, gt.handle(&k) == nil, "handle is nil in Completed")
+	check(c, gt.with_completed_command(&k, nil, nil) == .Bad_Input, "nil callback")
+	check(c, gt.with_completed_command(&k, completed_scope_cb, &u) == .Ok, "scope status")
+	check(c, u.calls == 1, "callback ran %d times", u.calls)
+	check(c, u.overlay == .Already_Submitted, "completed command verdict %v", u.overlay)
+	check(c, u.handle_nil && gt.handle(&k) == nil, "handle stays nil")
+	check(c, u.close == .Busy && u.take == .Busy && u.nested == .Busy, "owner mutation inside the borrow: %v %v %v", u.close, u.take, u.nested)
+	check(c, gt.close(&k) == .Ok, "close after the borrow")
+	check(c, gt.with_completed_command(&k, completed_scope_cb, &u) == .Phase, "refused after close")
+	check(c, gt.release_color(&color) == .Ok, "release color")
+}
+
 CASES := [?]Case {
 	{"clear_channels", case_clear_channels},
 	{"shared_private_parity", case_shared_private_parity},
@@ -1195,6 +1403,9 @@ CASES := [?]Case {
 	{"reuse_cycles", case_reuse_cycles},
 	{"concurrent_observation", case_concurrent_observation},
 	{"zero_allocation", case_zero_allocation},
+	{"diagnostic_targets", case_diagnostic_targets},
+	{"absent_quad_pipeline", case_absent_quad_pipeline},
+	{"completed_command", case_completed_command},
 	{"lifecycle_balance", case_lifecycle_balance},
 }
 

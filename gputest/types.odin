@@ -47,6 +47,8 @@ Diagnostic_Kind :: enum u8 {
 	Stencil,
 	Matching_Size,
 	Array_2D, // Two private BGRA8Unorm slices, one sample per pixel.
+	// Appended. Both are real BGRA8Unorm render targets for validation only, never opened.
+	Memoryless, // single-sample memoryless 2D, attachment actions DontCare / DontCare
 }
 
 // Real native effects observed by the adapter, separately from the logical model, so tests
@@ -84,6 +86,24 @@ Fault_Plan :: struct {
 	device_mixup:  bool, // force the device compatibility predicate to report unequal devices
 	wait_error:    bool, // after a real wait, report a terminal GPU error (once)
 	wait_pending:  bool, // after a real wait, report a nonterminal result (once)
+	capability:    bool, // force the MSAA4 / Memoryless capability query to report false (does not consume counters)
+	late_descriptor: int, // after texture creation, before the pass descriptor is created
+	post_retain:   int, // after the pass descriptor is retained and its attachment configured
+}
+
+// Failing stage of the most recent diagnostic acquisition. Reporting only: set by
+// make_diagnostic_pass, read by in-package tests.
+@(private)
+Diag_Stage :: enum u8 {
+	None,
+	Device, // nil device, no dispatch
+	Capability, // verified device incapability (.Unsupported)
+	Early_Descriptor,
+	Texture,
+	Late_Descriptor,
+	Pass_Descriptor,
+	Attachment,
+	Post_Retain,
 }
 
 Fixture :: struct {
@@ -93,6 +113,8 @@ Fixture :: struct {
 	renderer: gpu.Renderer,
 	native:   Native_Counts,
 	fault:    Fault_Plan,
+	diag_stage: Diag_Stage,
+	diag_capability: u8, // 0 unqueried, 1 reported false, 2 reported true (last MSAA4 / Memoryless attempt)
 }
 
 Color :: struct {

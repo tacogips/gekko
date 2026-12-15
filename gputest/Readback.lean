@@ -317,6 +317,285 @@ def vectors : IO Unit := do
   for (w, h) in maxKeys do
     IO.println (fmtRow maxI w h)
 
+/-! ## Scope and diagnostic-target guards
+
+  Pure model of the ordered guards of `gputest/lifecycle/lifecycle.odin` for the five scope
+  operations, `close` and the observer pair (gputest/scopes/design.md, "Lean guard rows").
+  Flags are Nat 0/1 so every condition is linear arithmetic. The guard table printed by `main`
+  is computed from `status` and the `after*` update functions below; `gputest/replay --guards`
+  decodes the key independently and compares each row with the real `lifecycle.transition`.
+
+  Operation codes: 0 diag_target, 1 absent_enter, 2 absent_exit, 3 completed_enter,
+  4 completed_exit, 5 close, 6 observe_enter, 7 observe_exit.
+  Status codes: 0 ok, 1 owner, 2 phase, 3 busy, 4 bad_input.
+  Order: identity, then (diag_target: its own D checks) or (empty slot, owner and links,
+  inactive fixture, scope exits, reservation, operation guards). -/
+
+structure World where
+  fLive : Nat
+  fGen : Nat
+  next : Nat
+  scope : Nat
+  cmdGen : Nat
+  obs : Nat
+  kPhase : Nat
+  kGen : Nat
+  kFgen : Nat
+  cLive : Nat
+  cGen : Nat
+  cFgen : Nat
+  cPin : Nat
+  kCgen : Nat
+  consumed : Nat
+  dLive : Nat
+  hasTarget : Nat
+  dGen : Nat
+  dFgen : Nat
+
+structure Req where
+  op : Nat
+  egen : Nat
+  epgen : Nat
+  imm : Nat
+  cbNil : Nat
+  pAbs : Nat
+
+/-- Read-only diagnostic target: only the fixture and the diagnostic matter. -/
+def targetStatus (w : World) (r : Req) : Nat :=
+  if w.dLive = 0 then 2
+  else if r.epgen ≠ w.fGen then 1
+  else if r.egen ≠ w.dGen ∨ w.dFgen ≠ w.fGen then 1
+  else if w.dGen = 0 ∨ w.next ≤ w.dGen ∨ w.fGen = 0 ∨ w.next ≤ w.fGen then 1
+  else if w.fLive = 0 then 2
+  else if w.hasTarget = 0 then 2
+  else 0
+
+/-- Scope exits (op 2 absent, op 4 completed). Wrong kind or other generation: busy. -/
+def exitStatus (w : World) (r : Req) : Nat :=
+  if w.scope = 0 then 2
+  else if (r.op = 2 ∧ w.scope ≠ 1) ∨ (r.op ≠ 2 ∧ w.scope ≠ 2) ∨ w.kGen ≠ w.cmdGen then 3
+  else if r.op = 2 then
+    (if w.obs ≠ 0 ∨ w.kPhase = 3 then 3
+     else if w.kPhase ≠ 1 ∧ w.kPhase ≠ 8 then 2
+     else 0)
+  else
+    (if w.kPhase ≠ 6 then 2 else 0)
+
+def opStatus (w : World) (r : Req) : Nat :=
+  if r.op = 1 then
+    (if w.kPhase ≠ 1 ∨ r.pAbs = 1 then 2
+     else if w.obs ≠ 0 then 3
+     else if r.cbNil = 1 then 4
+     else 0)
+  else if r.op = 3 then
+    (if w.kPhase ≠ 6 then 2
+     else if w.obs ≠ 0 then 3
+     else if r.cbNil = 1 then 4
+     else 0)
+  else if r.op = 5 then (if w.kPhase ≠ 6 ∧ w.kPhase ≠ 7 then 2 else 0)
+  else if r.op = 6 then (if w.kPhase ≠ 1 then 2 else 0)
+  else (if w.kPhase ≠ 3 then 2 else 0)
+
+def cmdStatus (w : World) (r : Req) : Nat :=
+  if w.kPhase = 0 then (if r.op = 5 then 0 else 2)
+  else if r.egen ≠ w.kGen ∨ r.epgen ≠ w.fGen ∨ w.kFgen ≠ w.fGen ∨ w.cLive = 0 ∨
+      w.cGen ≠ w.kCgen ∨ w.cPin ≠ w.kGen ∨ w.cFgen ≠ w.fGen ∨ w.kGen = 0 ∨ w.next ≤ w.kGen ∨
+      w.fGen = 0 ∨ w.cGen = 0 ∨ w.next ≤ w.cGen then 1
+  else if w.fLive = 0 then 2
+  else if r.op = 2 ∨ r.op = 4 then exitStatus w r
+  else if w.scope ≠ 0 ∧ ¬(w.scope = 1 ∧ w.kGen = w.cmdGen ∧ (r.op = 6 ∨ r.op = 7)) then 3
+  else opStatus w r
+
+def status (w : World) (r : Req) : Nat :=
+  if r.imm = 1 then 1
+  else if r.op = 0 then targetStatus w r
+  else cmdStatus w r
+
+/-- Updates apply only to an accepted operation. diag_target and every rejection are read-only. -/
+def accepted (w : World) (r : Req) : Prop := status w r = 0 ∧ r.op ≠ 0
+
+def afterScope (w : World) (r : Req) : Nat :=
+  if status w r ≠ 0 ∨ r.op = 0 then w.scope
+  else if r.op = 1 then 1
+  else if r.op = 3 then 2
+  else if r.op = 2 ∨ r.op = 4 then 0
+  else w.scope
+
+def afterCmdGen (w : World) (r : Req) : Nat :=
+  if status w r ≠ 0 ∨ r.op = 0 then w.cmdGen
+  else if r.op = 1 ∨ r.op = 3 then w.kGen
+  else if r.op = 2 ∨ r.op = 4 then 0
+  else w.cmdGen
+
+def afterPhase (w : World) (r : Req) : Nat :=
+  if status w r ≠ 0 ∨ r.op = 0 then w.kPhase
+  else if r.op = 5 then 0
+  else if r.op = 6 then 3
+  else if r.op = 7 then 1
+  else w.kPhase
+
+def afterPin (w : World) (r : Req) : Nat :=
+  if status w r ≠ 0 ∨ r.op = 0 then w.cPin
+  else if r.op = 5 then 0
+  else w.cPin
+
+def afterConsumed (w : World) (r : Req) : Nat :=
+  if status w r ≠ 0 ∨ r.op = 0 then w.consumed
+  else if r.op = 5 then 0
+  else w.consumed
+
+/-- The owner, link and range facts a valid nonempty command satisfies. -/
+def Valid (w : World) (r : Req) : Prop :=
+  r.egen = w.kGen ∧ r.epgen = w.fGen ∧ w.kFgen = w.fGen ∧ w.cLive ≠ 0 ∧ w.cGen = w.kCgen ∧
+  w.cPin = w.kGen ∧ w.cFgen = w.fGen ∧ w.kGen ≠ 0 ∧ w.kGen < w.next ∧ w.fGen ≠ 0 ∧
+  w.cGen ≠ 0 ∧ w.cGen < w.next
+
+set_option maxHeartbeats 2000000
+
+/-- Successful completed admission implies a Completed command with its reciprocal pin and
+    no earlier reservation. -/
+theorem completed_enter_ok (w : World) (r : Req) (hop : r.op = 3) (h : status w r = 0) :
+    w.kPhase = 6 ∧ w.cPin = w.kGen ∧ w.scope = 0 := by
+  simp [status, cmdStatus, opStatus, hop] at h
+  grind (splits := 32)
+
+/-- Absent admission likewise needs a Recording command with its reciprocal pin. -/
+theorem absent_enter_ok (w : World) (r : Req) (hop : r.op = 1) (h : status w r = 0) :
+    w.kPhase = 1 ∧ w.cPin = w.kGen ∧ w.scope = 0 ∧ r.pAbs ≠ 1 ∧ r.cbNil ≠ 1 := by
+  simp [status, cmdStatus, opStatus, hop] at h
+  grind (splits := 32)
+
+/-- An active reservation excludes a nonempty close: it is busy. -/
+theorem reserved_close_busy (w : World) (r : Req) (hop : r.op = 5) (hres : w.scope ≠ 0)
+    (hne : w.kPhase ≠ 0) (hlive : w.fLive ≠ 0) (himm : r.imm ≠ 1) (hv : Valid w r) :
+    status w r = 3 := by
+  unfold Valid at hv
+  simp [status, cmdStatus, hop, hres, hne, hlive, himm] <;> grind
+
+/-- An active reservation excludes nested scope entry, whatever the callback or pipeline. -/
+theorem reserved_entry_busy (w : World) (r : Req) (hop : r.op = 1 ∨ r.op = 3) (hres : w.scope ≠ 0)
+    (hne : w.kPhase ≠ 0) (hlive : w.fLive ≠ 0) (himm : r.imm ≠ 1) (hv : Valid w r) :
+    status w r = 3 := by
+  unfold Valid at hv
+  rcases hop with hop | hop <;>
+  simp [status, cmdStatus, hop, hres, hne, hlive, himm] <;> grind
+
+/-- A successful close or entry never happens under a reservation of another command. -/
+theorem close_ok_unreserved (w : World) (r : Req) (hop : r.op = 5) (h : status w r = 0) :
+    w.scope = 0 ∨ w.kPhase = 0 := by
+  simp [status, cmdStatus, opStatus, hop] at h
+  grind (splits := 32)
+
+/-- A matching exit clears the designation without altering pin or consumption. -/
+theorem exit_clears (w : World) (r : Req) (hop : r.op = 2 ∨ r.op = 4) (h : status w r = 0) :
+    afterScope w r = 0 ∧ afterCmdGen w r = 0 ∧ afterPin w r = w.cPin ∧
+      afterConsumed w r = w.consumed ∧ afterPhase w r = w.kPhase := by
+  rcases hop with hop | hop <;> simp [afterScope, afterCmdGen, afterPin, afterConsumed, afterPhase, h, hop]
+
+/-- A successful exit needed a reservation of its own kind for the designated command. -/
+theorem exit_matches (w : World) (r : Req) (hop : r.op = 2 ∨ r.op = 4) (h : status w r = 0) :
+    w.scope ≠ 0 ∧ w.kGen = w.cmdGen ∧ w.obs = 0 ∨ (r.op = 4 ∧ w.scope = 2 ∧ w.kGen = w.cmdGen) := by
+  rcases hop with hop | hop <;> simp [status, cmdStatus, exitStatus, hop] at h <;> grind
+
+/-- Diagnostic target success implies a live textured child with the matching parent, and the
+    result does not depend on any command, color, reservation or observer field. -/
+theorem target_ok (w : World) (r : Req) (hop : r.op = 0) (h : status w r = 0) :
+    w.dLive ≠ 0 ∧ w.hasTarget ≠ 0 ∧ w.dFgen = w.fGen ∧ r.epgen = w.fGen ∧ r.egen = w.dGen ∧
+      w.fLive ≠ 0 := by
+  simp [status, targetStatus, hop] at h
+  grind (splits := 32)
+
+theorem target_ignores_command (w w' : World) (r : Req) (hop : r.op = 0)
+    (a : w.dLive = w'.dLive) (b : w.hasTarget = w'.hasTarget) (c : w.dGen = w'.dGen)
+    (d : w.dFgen = w'.dFgen) (e : w.fLive = w'.fLive) (f : w.fGen = w'.fGen)
+    (g : w.next = w'.next) : status w r = status w' r := by
+  simp [status, hop, targetStatus, a, b, c, d, e, f, g]
+
+/-! Positive witnesses on concrete worlds. -/
+
+/-- The world and request of one guard case. Mirrors the replay's independent decoding. -/
+def mkWorld (op ph sc probe : Nat) : World × Req :=
+  let empty := ph == 0
+  let target := op == 0
+  let w : World := {
+    fLive := if probe == 12 then 0 else 1
+    fGen := 1
+    next := 6
+    scope := sc
+    cmdGen := if sc == 0 then 0 else if probe == 5 then 5 else 4
+    obs := (if ph == 3 then 1 else 0) + (if probe == 6 then 1 else 0)
+    kPhase := ph
+    kGen := 4
+    kFgen := if probe == 11 && !target then 5 else if empty then 0 else 1
+    cLive := 1
+    cGen := 2
+    cFgen := 1
+    cPin := if empty || probe == 4 then 0 else 4
+    kCgen := if empty then 0 else 2
+    consumed := if ph == 6 then 1 else 0
+    dLive := if probe == 10 then 0 else 1
+    hasTarget := if probe == 9 || probe == 10 then 0 else 1
+    dGen := 3
+    dFgen := if probe == 11 && target then 5 else 1 }
+  let r : Req := {
+    op := op
+    egen := (if target then 3 else 4) + (if probe == 2 then 3 else 0)
+    epgen := 1 + (if probe == 3 then 3 else 0)
+    imm := if probe == 1 then 1 else 0
+    cbNil := if probe == 7 then 1 else 0
+    pAbs := if probe == 8 then 1 else 0 }
+  (w, r)
+
+def stOf (op ph sc probe : Nat) : Nat := status (mkWorld op ph sc probe).1 (mkWorld op ph sc probe).2
+
+theorem witness_completed_enter : stOf 3 6 0 0 = 0 := by decide
+theorem witness_absent_enter : stOf 1 1 0 0 = 0 := by decide
+theorem witness_absent_enter_busy : stOf 1 1 1 0 = 3 := by decide
+theorem witness_absent_enter_nil : stOf 1 1 0 7 = 4 := by decide
+theorem witness_absent_enter_absent : stOf 1 1 0 8 = 2 := by decide
+theorem witness_close_busy : stOf 5 6 2 0 = 3 := by decide
+theorem witness_close_ok : stOf 5 6 0 0 = 0 := by decide
+theorem witness_absent_exit : stOf 2 1 1 0 = 0 := by decide
+theorem witness_absent_exit_observing : stOf 2 1 1 6 = 3 := by decide
+theorem witness_completed_exit : stOf 4 6 2 0 = 0 := by decide
+theorem witness_wrong_kind_exit : stOf 2 6 2 0 = 3 := by decide
+theorem witness_exit_without_scope : stOf 4 6 0 0 = 2 := by decide
+theorem witness_target_ok : stOf 0 0 2 0 = 0 := by decide
+theorem witness_target_stale : stOf 0 1 0 2 = 1 := by decide
+theorem witness_target_no_texture : stOf 0 1 0 9 = 2 := by decide
+theorem witness_observe_enter_busy : stOf 6 1 2 0 = 3 := by decide
+theorem witness_observe_designated : stOf 6 1 1 0 = 0 := by decide
+theorem witness_observe_sibling : stOf 6 1 1 5 = 3 := by decide
+theorem witness_identity : stOf 3 0 0 1 = 1 := by decide
+theorem witness_empty_close : stOf 5 0 2 0 = 0 := by decide
+
+/-! ## Guard table -/
+
+def guardOps : List String :=
+  ["diag_target", "absent_enter", "absent_exit", "completed_enter", "completed_exit", "close",
+   "observe_enter", "observe_exit"]
+
+def guardRow (op : Nat) (name : String) (ph sc probe : Nat) : String :=
+  let p := mkWorld op ph sc probe
+  let w := p.1
+  let r := p.2
+  "GUARD\t" ++ String.intercalate "\t"
+    [name, toString ph, toString sc, toString probe, toString (status w r),
+     toString (afterScope w r), toString (afterCmdGen w r), toString (afterPhase w r),
+     toString (afterPin w r), toString (afterConsumed w r)]
+
+/-- Ordered Cartesian product: operation, phase 0..8, scope 0..2, probe 0..12 (2,808 rows). -/
+def guards : IO Unit := do
+  let mut op := 0
+  for name in guardOps do
+    for ph in [0:9] do
+      for sc in [0:3] do
+        for probe in [0:13] do
+          IO.println (guardRow op name ph sc probe)
+    op := op + 1
+
 end Gekko.Gputest
 
-def main : IO Unit := Gekko.Gputest.vectors
+def main : IO Unit := do
+  Gekko.Gputest.vectors
+  Gekko.Gputest.guards

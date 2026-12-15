@@ -354,11 +354,19 @@ off_thread_worker :: proc(th: ^thread.Thread) {
 
 // These leak checks inspect a process-wide counter, including objects retained
 // beyond the callback and released by a worker on another thread.
-@(private = "file")
+@(private)
 observer_test_lock: sync.Mutex
+
+// Observer blocks can be released on a different thread. Tests that assert
+// the process-wide live count need exclusive access across the entire case.
+// Worker threads within each case continue to run concurrently.
+@(private)
+observer_test_mu: sync.Mutex
 
 @(test)
 test_observer_scopes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	f: Fixture
@@ -564,6 +572,8 @@ run_scene :: proc(t: ^testing.T, mode: Mode, proxy_fault: int, want: Scene_Want,
 
 @(test)
 test_observer_command_proxy_failure :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Unended, 1, Scene_Want{status = .Observation, phase = .Recording, invoked = false, cb_ok = false, opens = 0})
@@ -572,6 +582,8 @@ test_observer_command_proxy_failure :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_encoder_proxy_failure_after_real_open :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	// The second proxy allocation (the first encoder proxy) fails after the real encoder opened:
@@ -584,6 +596,8 @@ test_observer_encoder_proxy_failure_after_real_open :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_unended_encoder_unwinds :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	// The callback returns with its encoder proxy drained from the nested pool and never ended.
@@ -593,6 +607,8 @@ test_observer_unended_encoder_unwinds :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_balanced_callback_failure :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Balanced_Fail, 0, Scene_Want{status = .Ok, phase = .Discard_Required, invoked = true, cb_ok = false, opens = 1})
@@ -601,6 +617,8 @@ test_observer_balanced_callback_failure :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_overlapping_open_is_refused :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	s: Scene
@@ -611,6 +629,8 @@ test_observer_overlapping_open_is_refused :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_duplicate_end_and_use_after_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Duplicate_End, 0, Scene_Want{status = .Observation, phase = .Discard_Required, invoked = true, cb_ok = true, opens = 1})
@@ -636,6 +656,8 @@ release_worker :: proc(th: ^thread.Thread) {
 
 @(test)
 test_observer_forwarding_rejection_and_cross_thread_release :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	s: Scene
@@ -668,6 +690,8 @@ test_observer_forwarding_rejection_and_cross_thread_release :: proc(t: ^testing.
 
 @(test)
 test_observe_checks_owner_and_phase_before_arguments :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_mu)
+	defer sync.mutex_unlock(&observer_test_mu)
 	sync.mutex_lock(&observer_test_lock)
 	defer sync.mutex_unlock(&observer_test_lock)
 	f: Fixture
