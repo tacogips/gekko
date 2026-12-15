@@ -45,8 +45,17 @@ run = [
   ".raven/raven lean prove metal/Batch.lean",
 ]
 
+[tasks."test:shapes"]
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove shapes/Span.lean",
+  "odin test shapes -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/shapes-test",
+  "odin test shapes -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/shapes-speed",
+]
+
 [tasks.test]
-depends = ["verify:packages", "test:metal", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:metal", "test:shapes", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]

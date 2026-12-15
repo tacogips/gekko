@@ -89,3 +89,20 @@ on_complete :: proc(cmd: ^Command, block: ^NS.Block) -> bool {
 completed :: proc(cmd: ^Command) -> bool {
 	return cmd != nil && cmd->status() == .Completed
 }
+
+// Restore the full target when switching between independent painters.
+restore_full :: proc(enc: ^Encoder, pixels: [2]int) {
+	enc->setViewport({0, 0, f64(pixels.x), f64(pixels.y), 0, 1})
+	enc->setScissorRect({0, 0, NS.UInteger(pixels.x), NS.UInteger(pixels.y)})
+}
+
+// Open a clear/store pass only after validating the actual attachment.
+// The caller owns the descriptor and ends a successful pass with end_overlay.
+begin_clear :: proc(r: ^Renderer, cmd: ^Command, pass: ^Pass, size: [2]int, clear: Clear_Color) -> ^Encoder {
+	if check_overlay(r, cmd, color_target(pass), size) != .None {return nil}
+	color := pass->colorAttachments()->object(0)
+	color->setLoadAction(.Clear)
+	color->setStoreAction(.Store)
+	color->setClearColor(clear)
+	return cmd->renderCommandEncoderWithDescriptor(pass)
+}
