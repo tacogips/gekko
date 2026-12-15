@@ -59,3 +59,8 @@ for Lean, Quint and native GPU checks. For A/B tests, `bench/atlas/prepare.py DE
 reconstructs the pinned single-draw reference package in a disposable directory.
 `bench/atlas/diagnose.py STAGE` instruments a private STAGE/vendor/gekko/atlas
 copy for draw, upload, binding and scissor counts. Never time an instrumented build.
+
+Use quad_store for persistent ordered batches of rectangles. It owns the
+instance buffer and validates draw ranges. The caller owns clipping, ordering,
+cache invalidation and submission. Run `mise run test:quad_store` to check the
+upload and draw contracts against the Lean and Quint models and GPU readback.
