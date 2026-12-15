@@ -52,3 +52,10 @@ encoded command. Only the window owner submits and presents it. The borrowed
 handle aliases allow existing Gekko painters to share one encoder without
 wrappers or allocations. Keep native descriptor, viewport, scissor and
 completion calls inside Gekko.
+
+The atlas package owns sprite textures, uploads and ordered draw submission.
+Applications supply placements and eviction decisions. Run `mise run test:atlas`
+for Lean, Quint and native GPU checks. For A/B tests, `bench/atlas/prepare.py DEST`
+reconstructs the pinned single-draw reference package in a disposable directory.
+`bench/atlas/diagnose.py STAGE` instruments a private STAGE/vendor/gekko/atlas
+copy for draw, upload, binding and scissor counts. Never time an instrumented build.

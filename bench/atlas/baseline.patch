@@ -1,0 +1,55 @@
+--- a/atlas.metal
++++ b/atlas.metal
+@@ -21,9 +21,2 @@
+-// Corners in TL, TR, BL, BR order. Uniform-scissor batches issue one instanced draw
+-// (vertexStart = 0, vertexCount = 4, instanceCount = n, baseInstance = 0), selecting
+-// records[iid]. Mixed-scissor batches issue one instanced draw per contiguous same-scissor
+-// run (vertexStart = 0, vertexCount = 4, instanceCount = run, baseInstance = start) or an
+-// individual strip (vertexStart = 4*i, vertexCount = 4, instanceCount = 1, iid = 0) for
+-// length-1 runs; in MSL, instance_id includes baseInstance, so (vid >> 2) + iid selects
+-// record start+k or i in bounds. Never combine a nonzero vertexStart with multiple
+-// instances. The geometry covers the whole region and the scissor clips, so texels never
+-// move or rescale.
++// Corners in TL, TR, BL, BR order; draw i of a batch uses vertexStart = i * 4. The geometry
++// covers the whole region and the scissor clips, so texels never move or rescale.
+@@ -31 +23,0 @@
+-                              uint iid [[instance_id]],
+@@ -33 +25 @@
+-    constant AtlasConstants &c = records[(vid >> 2) + iid];
++    constant AtlasConstants &c = records[vid >> 2];
+--- a/atlas.odin
++++ b/atlas.odin
+@@ -644,17 +644 @@
+-	if uniform {
+-		if scissors[0] != r.bound_sc {
+-			set_scissor(r, scissors[0])
+-		}
+-		enc->drawPrimitives(.TriangleStrip, 0, 4, NS.UInteger(n))
+-		trace(.Draw, nil, 0, 4, n, 0, 1) // overload 1: instanced
+-		r.st.draw_calls += 1
+-		r.st.instances += u64(n)
+-		return
+-	}
+-	i := 0
+-	for i < n {
+-		sc := scissors[i]
+-		run := 1
+-		for i + run < n && scissors[i + run] == sc {
+-			run += 1
+-		}
++	for sc, i in scissors {
+@@ -664,8 +648,2 @@
+-		if run == 1 {
+-			enc->drawPrimitives(.TriangleStrip, NS.UInteger(i * 4), 4)
+-			trace(.Draw, nil, i * 4, 4, 1, 0, 0) // overload 0: single strip
+-		} else {
+-			base := i // the shader selects (vertex_id >> 2) + instance_id, which includes the base
+-			enc->drawPrimitives(.TriangleStrip, 0, 4, NS.UInteger(run), NS.UInteger(base))
+-			trace(.Draw, nil, 0, 4, run, base, 2) // overload 2: base instance
+-		}
++		enc->drawPrimitives(.TriangleStrip, NS.UInteger(i * 4), 4)
++		trace(.Draw, nil, i * 4, 4, 1, 0, 0)
+@@ -673,2 +651 @@
+-		r.st.instances += u64(run)
+-		i += run
++		r.st.instances += 1

@@ -5,6 +5,7 @@ package imports
 // Odin type-checks test declarations in imported packages during downstream
 // tests. Import the public packages with the defaults a new application gets.
 import "core:testing"
+import _ "../../atlas"
 import _ "../../bridge"
 import _ "../../gpu"
 import _ "../../images"
