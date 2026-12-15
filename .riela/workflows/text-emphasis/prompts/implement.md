@@ -1,0 +1,3 @@
+Read .riela/workflows/text-emphasis/README.md in full before acting. It defines the scope, acceptance requirements and paths. Use text/emphasis/ for the documents below. Inspect the prior verdict and .raven/text-emphasis-check.log on retries. Follow AGENTS.md and the applicable Odin and Raven skills. Use .raven for evidence and the hashed build root for temporary work. No git writes. If a tool is unavailable, finish the assigned files and disclose unchecked steps. The command node verifies independently.
+
+Implement the approved design, proofs, replay, and executable gates. Repair failed verification and review issues. Preserve independent tests. Write implementation.md.
