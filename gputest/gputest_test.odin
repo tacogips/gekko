@@ -8,6 +8,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:testing"
+import "core:sync"
 import "core:thread"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
@@ -351,8 +352,15 @@ off_thread_worker :: proc(th: ^thread.Thread) {
 	j.ran = true
 }
 
+// These leak checks inspect a process-wide counter, including objects retained
+// beyond the callback and released by a worker on another thread.
+@(private = "file")
+observer_test_lock: sync.Mutex
+
 @(test)
 test_observer_scopes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	f: Fixture
 	if !live_fixture(t, &f) {return}
 	defer destroy(&f)
@@ -556,12 +564,16 @@ run_scene :: proc(t: ^testing.T, mode: Mode, proxy_fault: int, want: Scene_Want,
 
 @(test)
 test_observer_command_proxy_failure :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Unended, 1, Scene_Want{status = .Observation, phase = .Recording, invoked = false, cb_ok = false, opens = 0})
 	testing.expect_value(t, observer_live_blocks(), u64(0))
 }
 
 @(test)
 test_observer_encoder_proxy_failure_after_real_open :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	// The second proxy allocation (the first encoder proxy) fails after the real encoder opened:
 	// the real encoder is ended exactly once and the scope is faulted.
 	s: Scene
@@ -572,6 +584,8 @@ test_observer_encoder_proxy_failure_after_real_open :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_unended_encoder_unwinds :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	// The callback returns with its encoder proxy drained from the nested pool and never ended.
 	run_scene(t, .Unended, 0, Scene_Want{status = .Observation, phase = .Discard_Required, invoked = true, cb_ok = true, opens = 1})
 	testing.expect_value(t, observer_live_blocks(), u64(0))
@@ -579,12 +593,16 @@ test_observer_unended_encoder_unwinds :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_balanced_callback_failure :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Balanced_Fail, 0, Scene_Want{status = .Ok, phase = .Discard_Required, invoked = true, cb_ok = false, opens = 1})
 	testing.expect_value(t, observer_live_blocks(), u64(0))
 }
 
 @(test)
 test_observer_overlapping_open_is_refused :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	s: Scene
 	run_scene(t, .Overlap, 0, Scene_Want{status = .Observation, phase = .Discard_Required, invoked = true, cb_ok = true, opens = 1}, &s)
 	testing.expect(t, s.second_nil && !s.open_nil)
@@ -593,6 +611,8 @@ test_observer_overlapping_open_is_refused :: proc(t: ^testing.T) {
 
 @(test)
 test_observer_duplicate_end_and_use_after_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	run_scene(t, .Duplicate_End, 0, Scene_Want{status = .Observation, phase = .Discard_Required, invoked = true, cb_ok = true, opens = 1})
 	run_scene(t, .Use_After_End, 0, Scene_Want{status = .Observation, phase = .Discard_Required, invoked = true, cb_ok = true, opens = 1})
 	testing.expect_value(t, observer_live_blocks(), u64(0))
@@ -616,6 +636,8 @@ release_worker :: proc(th: ^thread.Thread) {
 
 @(test)
 test_observer_forwarding_rejection_and_cross_thread_release :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	s: Scene
 	run_scene(t, .Forward_Probe, 0, Scene_Want{status = .Ok, phase = .Recording, invoked = true, cb_ok = true, opens = 1}, &s)
 	if s.proxy == nil || s.eproxy == nil {
@@ -646,6 +668,8 @@ test_observer_forwarding_rejection_and_cross_thread_release :: proc(t: ^testing.
 
 @(test)
 test_observe_checks_owner_and_phase_before_arguments :: proc(t: ^testing.T) {
+	sync.mutex_lock(&observer_test_lock)
+	defer sync.mutex_unlock(&observer_test_lock)
 	f: Fixture
 	if !live_fixture(t, &f) {return}
 	defer destroy(&f)

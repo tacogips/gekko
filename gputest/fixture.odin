@@ -77,11 +77,15 @@ renderer :: proc(f: ^Fixture) -> ^gpu.Renderer {
 
 // Allocates one native 2D single-sample texture (+1). Honors the private texture fault seam.
 @(private)
-new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode) -> ^MTL.Texture {
+new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode, msaa4 := false) -> ^MTL.Texture {
 	if should_fail(&f.fault.texture) {return nil}
 	NS.scoped_autoreleasepool()
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(size.x), NS.UInteger(size.y), false)
 	if td == nil {return nil}
+	if msaa4 {
+		td->setTextureType(._2DMultisample)
+		td->setSampleCount(4)
+	}
 	td->setUsage(usage)
 	td->setStorageMode(storage)
 	tex := f.renderer.device->newTextureWithDescriptor(td)
@@ -199,7 +203,7 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	}
 	switch kind {
 	case .Missing:
-	case .RGBA, .Sample_Only, .BGRA:
+	case .RGBA, .Sample_Only, .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
 		if !axis_ok(size.x, size.y) {inp.outcome = .Bad_Input}
 	case:
 		inp.outcome = .Bad_Input
@@ -219,8 +223,8 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 			tex = new_texture(f, size, .RGBA8Unorm, {.RenderTarget}, .Private)
 		case .Sample_Only:
 			tex = new_texture(f, size, PIXEL, {.ShaderRead}, .Private)
-		case .BGRA:
-			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private)
+		case .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
+			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, kind == .MSAA4)
 		}
 		if kind != .Missing && tex == nil {inp.outcome = .Unavailable}
 		if inp.outcome == .Success {
@@ -236,6 +240,23 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 					att->setTexture(tex)
 					att->setLoadAction(.Load)
 					att->setStoreAction(.Store)
+					// Validation only. Never open an encoder on these descriptors.
+					switch kind {
+					case .Resolve: att->setResolveTexture(tex)
+					case .Color1: desc->colorAttachments()->object(1)->setTexture(tex)
+					case .Level: att->setLevel(1)
+					case .Slice: att->setSlice(1)
+					case .Depth_Plane: att->setDepthPlane(1)
+					case .Width: desc->setRenderTargetWidth(NS.UInteger(size.x + 1))
+					case .Height: desc->setRenderTargetHeight(NS.UInteger(size.y + 1))
+					case .Array_Length: desc->setRenderTargetArrayLength(2)
+					case .Depth: desc->depthAttachment()->setTexture(tex)
+					case .Stencil: desc->stencilAttachment()->setTexture(tex)
+					case .Matching_Size:
+						desc->setRenderTargetWidth(NS.UInteger(size.x))
+						desc->setRenderTargetHeight(NS.UInteger(size.y))
+					case .Missing, .BGRA, .RGBA, .Sample_Only, .MSAA4:
+					}
 				}
 			}
 		}

@@ -34,6 +34,18 @@ Diagnostic_Kind :: enum u8 {
 	RGBA, // RGBA8Unorm renderable
 	Sample_Only, // BGRA8Unorm shader-read only (not renderable)
 	BGRA, // BGRA8Unorm renderable at a caller-selected extent
+	MSAA4,
+	Resolve,
+	Color1,
+	Level,
+	Slice,
+	Depth_Plane,
+	Width,
+	Height,
+	Array_Length,
+	Depth,
+	Stencil,
+	Matching_Size,
 }
 
 // Real native effects observed by the adapter, separately from the logical model, so tests
