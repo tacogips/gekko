@@ -522,11 +522,19 @@ def gate_controls(h, rows, expected_steps):
     anchor = "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435456 := by"
     if src.count(anchor) != 1:
         raise Gate("proof control anchor missing")
+    src_lines = src.splitlines()
+    thm_start = next(i + 1 for i, l in enumerate(src_lines) if l.startswith("theorem limit_ok "))
+    thm_end = next((i for i in range(thm_start, len(src_lines)) if src_lines[i].startswith(("theorem ", "def ", "end "))), len(src_lines))
     clean.write_text(src.replace(anchor, "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435455 := by"))
     plog = h.run("control-theorem-mutant", [".raven/raven", "lean", "prove", str(clean)], env=env, expect_fail=True)
-    if "limit_ok" not in plog:
-        raise Gate("proof control failed without naming limit_ok")
-    h.coverage["controls"] = ["vector box w", "trace cursor", "theorem limit_ok"]
+    # Lean diagnostics identify the failing source position, sometimes without a theorem name.
+    m = re.search(r"(?m)^" + re.escape(str(clean)) + r":(\d+):\d+:\s*error: Type mismatch\s*$", plog)
+    mismatch = re.search(r"has type\s+[^\n]+≤ 268435456\s+but is expected to have type\s+[^\n]+≤ 268435455\s*$", plog)
+    if (not m or not thm_start <= int(m.group(1)) <= thm_end or
+            plog.count("error:") != 1 or not mismatch or mismatch.start() < m.end()):
+        raise Gate(f"unexpected failure in limit_ok control (lines {thm_start}..{thm_end}): {plog.strip()}")
+    say(f"CONTROL theorem rejected: limit_ok (Emphasis.lean:{m.group(1)}, expected <= 268435455)")
+    h.coverage["controls"] = ["vector box w", "trace cursor", f"theorem limit_ok:{m.group(1)}"]
 
 
 def gate_bench(h):
