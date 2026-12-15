@@ -87,8 +87,12 @@ run = "python -B gputest/check.py"
 depends = ["build:raven"]
 run = "python -B layout/check.py"
 
+[tasks."test:status-item"]
+depends = ["build:raven"]
+run = "python -B status_item/check.py"
+
 [tasks.test]
-depends = ["verify:packages", "test:layout", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:status-item", "test:layout", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -197,6 +201,7 @@ run = [
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python "$deps" status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" layout --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" ui --forbid metal --forbid window
 python "$deps" metal --forbid ui --forbid window

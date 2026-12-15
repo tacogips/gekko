@@ -1,0 +1,1097 @@
+#!/usr/bin/env python3
+"""Fail-closed acceptance gate for the Gekko status_item package.
+
+Run from the repository root, in the foreground:
+
+    mise exec -- python -B status_item/check.py
+
+It never invokes `mise run test` and never writes sources: every control runs on a copy.
+Gates, in order (a missing piece of evidence is a failure, never a skip):
+
+  tools and hygiene            versions, reviewed imports, forbidden dependencies, required
+                               theorem and test names, package-private seams
+  Lean                         `.raven/raven lean prove` (axiom audit, warnings fatal), the
+                               published olean, then the executable Lean oracle on a common corpus
+  oracle                       the Odin driver of the PRODUCTION state decisions, compared
+                               exactly with Lean in debug and speed
+  builds and closures          dependency closures with deps.py through a `-vet` forwarding
+                               wrapper, headless and framework checks, visibility negatives
+  Odin tests                   state (worker threads), facade worker_rejection, and one
+                               main-thread process per native scenario, in debug and speed,
+                               memory tracking with bad memory fatal
+  example                      the external consumer `--smoke`, in debug and speed
+  Quint and replay             typecheck, six directed scenarios and two seeded random sets
+                               (rust backend, ITF), replayed against production transitions
+  baseline then controls       a false Lean conclusion, a flipped production decision seen by
+                               the oracle comparison, a corrupted ITF post-state, and a disabled
+                               stale-token guard seen by the replay
+
+Evidence (every child's argv, seed, exit status, timeout and complete log) lives in a unique
+`.raven/status-item.XXXXXXXX` directory; `summary.log` there is published atomically as
+`.raven/status-item-check.log` on every outcome. Scratch space is a private run directory under
+the odin_paths build root; only that run is removed.
+"""
+
+import hashlib
+import json
+import os
+import platform
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+PKG = REPO / "status_item"
+DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
+MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+TEST_DEFINES = [
+    "-define:ODIN_TEST_TRACK_MEMORY=true",
+    "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+    "-define:ODIN_TEST_CLIPBOARD=false",
+]
+NATIVE_TIMEOUT = 30
+OTHER_TIMEOUT = 300
+SCENARIOS = ["hosted", "fresh_accessory", "fault_injection", "stress_witness"]
+RANDOM_SEEDS = [20261215, 20261216]
+RANDOM_SAMPLES = 50
+RANDOM_TRACES = 50
+RANDOM_STEPS = 60
+DIRECTED = [  # name, budget, seed
+    ("capacity", 24, 11), ("rollback", 32, 12), ("routes", 32, 13),
+    ("fifo", 100, 14), ("callback", 40, 15), ("reset", 48, 16),
+]
+U64 = 2**64 - 1
+SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
+
+REQUIRED_THEOREMS = [
+    "publish_serial_gt", "publish_lifetime", "publish_clears", "publish_in_u64", "reject_identity",
+    "exhausted_cannot_update", "reuse_excludes_old", "choose_all_live", "chooseCode_full",
+    "choose_skips_exhausted", "send_busy_first", "send_accepted_iff", "send_stale_before_foreign",
+    "send_full_sets_only_overflow", "send_rejected_preserves", "accepted_bounded", "pop_head",
+    "pop_empty", "take_returns_prior_and_clears", "take_invalid_preserves", "icon_bounded",
+    "zero_sections_empty", "empty_section_rejected", "separator_after_separator_rejected",
+    "trailing_separator_rejected", "dispatch_busy_implies_pump_busy",
+    "choose_exhausted_none", "chooseCode_exhausted", "take_busy_preserves", "take_keeps_fifo",
+    "icon_offset_bounded", "normalize_length_le", "normalize_no_leading_sep",
+    "normalize_no_trailing_sep", "normalize_no_consecutive_sep", "normalize_ids_unique_nonzero",
+    "normalize_row_kinds", "inv_publish", "inv_detach", "inv_pop", "inv_send", "send_step_inv",
+]
+REQUIRED_STATE_TESTS = [
+    "string_limits", "icon_rules", "section_normalization", "count_limits", "publication_and_serials",
+    "rejected_update_preserves_everything", "capacity_and_exhaustion", "fifo_semantics",
+    "send_precedence_and_identity", "guard_masks", "dispatch_state_precedence", "independent_slots",
+    "candidate_commit_guards",
+]
+# Production decisions the oracle and replay drivers must call, never re-implement.
+DECISION_PROCS = ["busy", "enter", "leave", "normalize", "validate_spec", "valid_icon", "valid_string",
+                  "choose_slot", "prepare_attach", "prepare_update", "commit", "detach", "push", "pop", "poll",
+                  "take_overflow", "send_entered", "send", "slot_of"]
+REQUIRED_NATIVE_TESTS = ["worker_rejection"] + SCENARIOS
+
+# Reviewed direct imports per source file.
+IMPORTS = {
+    "status_item/state/state.odin": {"core:unicode/utf8"},
+    "status_item/state/state_test.odin": {"core:math", "core:testing"},
+    "status_item/status_item.odin": {"base:intrinsics", "state", "core:sys/darwin/Foundation"},
+    "status_item/native.odin": {"base:intrinsics", "base:runtime", "core:mem", "state",
+                                "core:sys/darwin/Foundation", "core:sys/darwin/ObjectiveC"},
+    "status_item/native_test.odin": {"base:intrinsics", "core:testing", "state", "core:sys/darwin/Foundation"},
+    "status_item/example/main.odin": {"core:fmt", "core:mem", "core:os", "../"},
+    "status_item/oracle/main.odin": {"core:fmt", "core:mem", "core:os", "core:strconv", "core:strings", "../state"},
+    "status_item/replay/main.odin": {"core:encoding/json", "core:fmt", "core:mem", "core:os", "core:strings",
+                                    "../../vendor/raven/quint-odin", "../state"},
+}
+FORBIDDEN_FACADE = re.compile(r"\b(window|metal|Metal|MetalKit|bridge|gputest)\b|vendor:darwin/Metal")
+FORBIDDEN_DIRS = ["window", "metal", "ui", "bridge", "text", "ime"]
+CLOSURES = {
+    "state": {"status_item/state"},
+    "facade": {"status_item", "status_item/state"},
+    "replay": {"status_item/replay", "status_item/state", "vendor/raven/quint-odin"},
+    "oracle": {"status_item/oracle", "status_item/state"},
+    "example": {"status_item/example", "status_item", "status_item/state"},
+}
+
+
+class Gate(Exception):
+    pass
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def no_duplicate_keys(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate key {k}")
+        out[k] = v
+    return out
+
+
+def itf_int(v):
+    return int(v["#bigint"]) if isinstance(v, dict) else int(v)
+
+
+# ---- harness -----------------------------------------------------------------------------------
+
+class Harness:
+    def __init__(self):
+        self.started = time.time()
+        os.chdir(REPO)
+        self.prior_summary = None
+        old = REPO / ".raven" / "status-item-check.log"
+        if old.is_file():
+            # Retry discipline: read the previous summary (and its logs) before replacing it.
+            self.prior_summary = old.read_text()
+            print("previous .raven/status-item-check.log (tail):", flush=True)
+            print("".join(self.prior_summary.splitlines(True)[-12:]), flush=True)
+        if shutil.which("mise") is not None:
+            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
+            lean_root = where.stdout.strip()
+            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
+                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        for tool in ("odin", "quint", "lean", "otool", "python3"):
+            if shutil.which(tool) is None:
+                raise Gate(f"missing tool: {tool}")
+        scratch_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True,
+                                      text=True, check=True).stdout.strip()
+        if not scratch_root:
+            raise Gate("scripts/odin_paths.py printed no build root")
+        Path(".raven").mkdir(exist_ok=True)
+        self.run_dir = Path(tempfile.mkdtemp(prefix="status-item.", dir=".raven")).resolve()
+        Path(scratch_root).mkdir(parents=True, exist_ok=True)
+        self.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=scratch_root)).resolve()
+        self.env = dict(os.environ, TMPDIR=str(self.scratch), TMP=str(self.scratch), TEMP=str(self.scratch))
+        for sub in ("logs", "bin", "lean", "oracle", "quint", "neg", "controls"):
+            (self.run_dir / sub).mkdir()
+        self.commands = []
+        self.coverage = {}
+        self.notes = {}
+        self.counter = 0
+        self.odin_root = None
+        self.summary = open(self.run_dir / "summary.log", "w")
+        self.say(f"status_item check run directory: {self.run_dir}")
+        self.say(f"scratch: {self.scratch}")
+
+    def say(self, line):
+        self.summary.write(line + "\n")
+        self.summary.flush()
+        print(line, flush=True)
+
+    def run(self, name, argv, timeout=OTHER_TIMEOUT, expect_fail=False, env=None, seed=None, mode=None,
+            stdout_to=None):
+        """Runs one foreground child in its own process group. On timeout the group is killed and
+        reaped, the failure is recorded and the partial log is kept. Returns (stdout, stderr)."""
+        self.counter += 1
+        log = self.run_dir / "logs" / f"{self.counter:03d}-{name}.log"
+        argv = [str(a) for a in argv]
+        t0 = time.time()
+        timed_out = False
+        proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
+        rc = proc.returncode
+        out_s, err_s = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        with open(log, "w") as f:
+            f.write("$ " + " ".join(argv) + "\n")
+            f.write("--- STDOUT ---\n")
+            f.write(out_s if stdout_to is None else f"(written to {stdout_to})\n")
+            f.write("--- STDERR ---\n")
+            f.write(err_s)
+            f.write(f"\n--- EXIT {'TIMEOUT' if timed_out else rc} after {time.time() - t0:.1f}s ---\n")
+        if stdout_to is not None:
+            Path(stdout_to).write_text(out_s)
+        status = "timeout" if timed_out else ("signal" if rc is not None and rc < 0 else str(rc))
+        self.commands.append({"name": name, "argv": argv, "seed": seed, "mode": mode, "exit": rc,
+                              "status": status, "log": str(log), "expected_failure": expect_fail,
+                              "seconds": round(time.time() - t0, 2)})
+        self.say(f"[{self.counter:03d}] {name}: exit={status} seed={seed} log={log}")
+        if timed_out:
+            raise Gate(f"{name}: timeout after {timeout}s, partial log {log}")
+        if rc is not None and rc < 0 and not expect_fail:
+            raise Gate(f"{name}: killed by signal {-rc}, log {log}")
+        if (rc != 0) != expect_fail:
+            raise Gate(f"{name}: exit {rc} (expected {'failure' if expect_fail else 'success'}), log {log}")
+        return out_s, err_s
+
+    def finish(self, ok, error):
+        try:
+            shutil.rmtree(self.scratch)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            ok = False
+            error = f"{error + '; ' if error else ''}cleanup of {self.scratch} failed: {e}"
+        self.say("")
+        self.say("commands:")
+        for c in self.commands:
+            self.say(f"  {c['name']}: argv={' '.join(c['argv'])}")
+            self.say(f"    seed={c['seed']} mode={c['mode']} exit={c['status']} seconds={c['seconds']} log={c['log']}")
+        self.say("coverage: " + json.dumps(self.coverage, sort_keys=True))
+        self.say("notes: " + json.dumps(self.notes, sort_keys=True))
+        self.say(f"RESULT {'PASS' if ok else 'FAIL'}: {error or ''}")
+        self.say(f"FINAL EXIT STATUS {0 if ok else 1}")
+        self.summary.close()
+        manifest = {"overall_exit": 0 if ok else 1, "error": error, "commands": self.commands,
+                    "coverage": self.coverage, "notes": self.notes, "evidence": str(self.run_dir)}
+        (self.run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
+        tmp = REPO / ".raven" / f"status-item-check.log.{os.getpid()}"
+        shutil.copyfile(self.run_dir / "summary.log", tmp)
+        os.replace(tmp, REPO / ".raven" / "status-item-check.log")
+        return ok, error
+
+
+# ---- hygiene -----------------------------------------------------------------------------------
+
+def imports_of(text):
+    return set(re.findall(r'^\s*import\s+(?:\w+\s+)?"([^"]+)"', text, re.M))
+
+
+def strip_lean_comments(text):
+    text = re.sub(r"/-.*?-/", "", text, flags=re.S)
+    return re.sub(r"--[^\n]*", "", text)
+
+
+def test_names(path):
+    return re.findall(r"^@\(test\)\s*\n(\w+) :: proc\(t: \^testing\.T\)", Path(path).read_text(), re.M)
+
+
+def check_hygiene(h):
+    for rel, allowed in IMPORTS.items():
+        got = imports_of((REPO / rel).read_text())
+        if got != allowed:
+            raise Gate(f"{rel}: imports {sorted(got)} differ from the reviewed set {sorted(allowed)}")
+    for rel in IMPORTS:
+        if "status_item/state" in rel or "replay" in rel or "oracle" in rel:
+            text = re.sub(r"//[^\n]*", "", (REPO / rel).read_text())
+            if re.search(r"vendor:darwin|sys/darwin|AppKit|foreign import", text):
+                raise Gate(f"{rel}: headless code must not reach AppKit, Foundation or foreign libraries")
+        if FORBIDDEN_FACADE.search(re.sub(r"//[^\n]*", "", (REPO / rel).read_text())) and not rel.endswith("_test.odin"):
+            raise Gate(f"{rel}: forbidden window/metal reference")
+    for rel in ("status_item/oracle/main.odin", "status_item/replay/main.odin"):
+        text = (REPO / rel).read_text()
+        for name in DECISION_PROCS:
+            if re.search(rf"^{name}\s*::\s*proc", text, re.M):
+                raise Gate(f"{rel} re-implements the production decision `{name}`; it must call state")
+    state_src = (REPO / "status_item/state/state.odin").read_text()
+    if re.search(r"^g_\w+\s*:", state_src, re.M):
+        raise Gate("state must have no mutable globals")
+    native = (REPO / "status_item/native.odin").read_text()
+    for name in ("g_registry", "g_target_class"):
+        if not re.search(rf'@\(private = "package"\)\n{name}:', native):
+            raise Gate(f"{name} must be declared @(private = \"package\") in native.odin")
+    state_tests = test_names(PKG / "state/state_test.odin")
+    native_tests = test_names(PKG / "native_test.odin")
+    for need in REQUIRED_STATE_TESTS:
+        if need not in state_tests:
+            raise Gate(f"state_test.odin lacks the required test {need}")
+    for need in REQUIRED_NATIVE_TESTS:
+        if need not in native_tests:
+            raise Gate(f"native_test.odin lacks the required test {need}")
+    h.coverage["state_tests"] = len(state_tests)
+    h.coverage["native_tests"] = len(native_tests)
+    lean = strip_lean_comments((PKG / "Contract.lean").read_text())
+    for token in ("sorry", "axiom", "partial", "unsafe", "native_decide", "extern", "implemented_by", "csimp",
+                  "admit", "opaque"):
+        if re.search(rf"\b{token}\b", lean):
+            raise Gate(f"status_item/Contract.lean uses forbidden `{token}`")
+    if re.search(r"\bIO\b|\bdef main\b", lean):
+        raise Gate("status_item/Contract.lean must stay pure")
+    for thm in REQUIRED_THEOREMS:
+        if not re.search(rf"\btheorem {thm}\b", lean):
+            raise Gate(f"status_item/Contract.lean lacks theorem {thm}")
+    if "import status_item.Contract" not in (PKG / "Eval.lean").read_text():
+        raise Gate("Eval.lean must import status_item.Contract")
+    for rel in ("lifecycle.qnt",):
+        if not (PKG / rel).is_file():
+            raise Gate(f"missing {rel}")
+    h.coverage["theorems_required"] = len(REQUIRED_THEOREMS)
+
+
+def gate_tools(h):
+    if platform.system() != "Darwin":
+        raise Gate("macOS is required")
+    out, _ = h.run("odin-version", ["odin", "version"])
+    if "dev-2026-12" not in out:
+        raise Gate(f"Odin dev-2026-12 required, got {out.strip()!r}")
+    raven = REPO / ".raven" / "raven"
+    if not raven.is_file() or not os.access(raven, os.X_OK):
+        raise Gate("missing .raven/raven: the coordinator must run `mise run build:raven` first")
+    if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
+        raise Gate("missing pinned vendor/raven sources")
+    q, _ = h.run("quint-version", ["quint", "--version"])
+    lean_v, _ = h.run("lean-version", ["lean", "--version"])
+    if not q.strip().startswith("0.35"):
+        raise Gate(f"Quint 0.35.x required, got {q.strip()!r}")
+    h.notes["versions"] = {"odin": out.strip(), "quint": q.strip(), "lean": lean_v.strip(),
+                           "python": platform.python_version(), "machine": platform.platform()}
+
+
+# ---- corpus (deterministic) ----------------------------------------------------------------------
+
+def corpus_rows():
+    rows = []
+    rng = random.Random(20261215)
+
+    def add(kind, ints):
+        rows.append((kind, [int(x) for x in ints]))
+
+    def slots_vec(spec):
+        v = []
+        for live, serial in spec:
+            v += [live, serial]
+        return v
+
+    patterns = [[(1, 0)] * 16, [(0, 0)] * 16, [(0, U64)] * 16, [(1, U64)] * 16]
+    for i in range(16):
+        base = [(1, 0)] * 16
+        base[i] = (0, 0)
+        patterns.append(base)
+        ex = [(1, 0)] * 16
+        ex[i] = (0, U64)
+        patterns.append(ex)
+        m = [(1, 3)] * 16
+        m[i] = (0, U64 - 1)
+        patterns.append(m)
+        for j in range(i + 1, 16, 5):
+            both = [(1, 0)] * 16
+            both[i], both[j] = (0, U64), (0, 7)
+            patterns.append(both)
+            both2 = [(1, 0)] * 16
+            both2[i], both2[j] = (0, U64), (0, U64)
+            patterns.append(both2)
+    for _ in range(80):
+        patterns.append([(rng.randint(0, 1), rng.choice([0, 1, 5, U64 - 1, U64])) for _ in range(16)])
+    for p in patterns:
+        add("sel", slots_vec(p))
+        add("att", slots_vec(p) + [1])
+        add("att", slots_vec(p) + [0])
+    for valid in (0, 1):
+        for life, serial in ((1, 1), (1, 5), (3, 3), (1, U64 - 1), (U64 - 1, U64 - 1), (U64, U64), (1, U64), (5, U64)):
+            for spec_ok in (0, 1):
+                add("upd", [valid, life, serial, spec_ok])
+    send_cases = [(0, 0, 0), (31, 5, 0), (32, 31, 1), (32, 0, 0), (5, 30, 1)]
+    for mask in range(16):
+        for bits in range(256):
+            live, lt, rev, recv, kind, found, en, idnz = [(bits >> k) & 1 for k in range(8)]
+            for count, head, ovf in send_cases:
+                add("send", [mask, live, lt, rev, recv, kind, 3 if idnz else 0, en, found, count, head, ovf])
+    # take_overflow: every guard mask x valid/invalid handle x empty/partial/full queue x bit
+    for mask in range(16):
+        for valid in (0, 1):
+            for count in (0, 5, 32):
+                for ovf in (0, 1):
+                    add("take", [mask, valid, count, ovf])
+    # fifo: directed and random
+    add("fifo", [0] + [1] * 32 + [1, 0, 0, 1])
+    add("fifo", [31] + [1, 2, 3] * 12 + [0] * 5 + [4] * 3 + [0] * 40)
+    add("fifo", [17] + [0, 0, 1, 0, 0])
+    add("fifo", [5] + [128, 129 - 1, 3] + [0] * 3)
+    for _ in range(300):
+        n = rng.randint(1, 90)
+        ops = [0 if rng.random() < 0.4 else rng.randint(1, 7) for _ in range(n)]
+        add("fifo", [rng.randint(0, 31)] + ops)
+    # norm: exhaustive short single sections, two small sections, boundaries
+    alpha = {"A1": (0, 1, 5), "A2": (0, 2, 6), "A1d": (0, 1, 1 | 4), "Z": (0, 0, 5), "NT": (0, 3, 1), "S": (1, 0, 0),
+             "SI": (1, 1, 0), "ST": (1, 0, 4), "SE": (1, 0, 1), "K": (2, 1, 5)}
+    names = list(alpha)
+
+    def sec(seq):
+        return [len(seq)] + [x for s in seq for x in alpha[s]]
+
+    singles = [[]]
+    frontier = [[]]
+    for _ in range(3):
+        frontier = [s + [c] for s in frontier for c in names]
+        singles += frontier
+    for s in singles:
+        add("norm", [1] + sec(s))
+    small = ["A1", "A2", "S", "Z", "A1d"]
+    two = [[]]
+    fr = [[]]
+    for _ in range(2):
+        fr = [s + [c] for s in fr for c in small]
+        two += fr
+    for a in two:
+        for b in two:
+            add("norm", [2] + sec(a) + sec(b))
+    add("norm", [0])
+    add("norm", [3] + sec(["A1"]) + sec(["A2"]) + sec(["A1", "S", "S"]))
+    big = lambda n, start: [n] + [x for i in range(n) for x in (0, start + i, 5)]
+    add("norm", [1] + big(128, 1))
+    add("norm", [1] + big(129, 1))
+    add("norm", [2] + big(64, 1) + big(63, 100))
+    add("norm", [2] + big(64, 1) + big(64, 100))
+    for n in (16, 17):
+        add("norm", [n] + [x for i in range(n) for x in (1, 0, i + 1, 5)])
+    add("norm", [1, 2, 0, U64, 5, 0, 1, 5])
+    # icon
+    dims = [0, 1, 2, 3, 511, 512, 513, 65535, 4294967295]
+    for w in dims:
+        for hh in dims:
+            lens = {0, 4, 1048576, 1048592}
+            if w * hh * 4 <= 1048592:
+                lens |= {w * hh * 4, w * hh * 4 + 1, max(0, w * hh * 4 - 1)}
+            for ln in sorted(lens):
+                if ln <= 1048592:
+                    add("icon", [w, hh, ln])
+    for mask in range(16):
+        for entry in range(5):
+            add("guard", [mask, entry])
+    for serial in (0, 1, 2, U64 - 3, U64 - 2, U64 - 1):
+        add("reuse", [serial])
+    return rows
+
+
+def corpus_text(rows):
+    return "".join(f"{i} {kind} {' '.join(str(x) for x in ints)}\n" for i, (kind, ints) in enumerate(rows))
+
+
+def check_oracle_coverage(h, lines, rows):
+    ids = [int(line.split(" ", 1)[0]) for line in lines]
+    if ids != list(range(len(rows))) or len(set(ids)) != len(rows):
+        raise Gate("oracle ids are not the distinct complete case list")
+    seen = {}
+    for line in lines:
+        parts = line.split(" ")
+        kind = parts[1]
+        kv = dict(p.split("=", 1) for p in parts[2:] if "=" in p)
+        seen.setdefault(kind, []).append(kv)
+    need = {
+        "sel": ("res", {"0", "3", "4"}), "att": ("res", {"0", "2", "3", "4"}), "upd": ("res", {"0", "1", "2", "4"}),
+        "send": ("out", {str(i) for i in range(7)}), "norm": ("ok", {"0", "1"}), "icon": ("ok", {"0", "1"}),
+        "guard": ("busy", {"0", "1"}), "take": ("res", {"0", "1", "6"}), "reuse": ("r2", {"0", "4"}), "fifo": ("ovf", {"0", "1"}),
+    }
+    for kind, (key, want) in need.items():
+        got = {kv[key] for kv in seen.get(kind, [])}
+        if not want <= got:
+            raise Gate(f"oracle coverage: {kind} {key} outcomes {sorted(got)} lack {sorted(want - got)}")
+    takes = seen.get("take", [])
+    for want in ({"res": "0", "ret": "1", "ovf": "0"}, {"res": "0", "ret": "0", "ovf": "0"},
+                 {"res": "6", "ret": "0", "ovf": "1"}, {"res": "1", "ret": "0", "ovf": "1"}):
+        if not any(all(kv[k] == v for k, v in want.items()) for kv in takes):
+            raise Gate(f"oracle coverage: no take case with {want}")
+    if {kv["count"] for kv in takes} != {"0", "5", "32"}:
+        raise Gate("oracle coverage: take cases do not cross empty, partial and full queues")
+    if len(takes) != 16 * 2 * 3 * 2:
+        raise Gate("oracle coverage: take cases do not cover all 16 guard masks")
+    if not any("-1" in kv["out"].split(",") for kv in seen["fifo"]):
+        raise Gate("oracle coverage: no empty pop in the fifo cases")
+    h.coverage["oracle_cases"] = len(rows)
+    h.coverage["oracle_kinds"] = {k: len(v) for k, v in sorted(seen.items())}
+
+
+# ---- odin helpers ----------------------------------------------------------------------------------
+
+def odin_root(h):
+    if h.odin_root is None:
+        out, _ = h.run("odin-root", ["odin", "root"])
+        h.odin_root = Path(os.path.realpath(out.strip()))
+    return h.odin_root
+
+
+def odin_build(pkg, mode, out, dep=None, extra=()):
+    cmd = ["odin", "build", str(pkg), "-vet", *MODES[mode], *extra, f"-out:{out}"]
+    if dep is not None:
+        cmd += ["-export-dependencies:json", f"-export-dependencies-file:{dep}"]
+    return cmd
+
+
+def odin_test(pkg, mode, out, dep=None, extra=()):
+    cmd = ["odin", "test", str(pkg), "-vet", *MODES[mode], *TEST_DEFINES, *extra, f"-out:{out}"]
+    if dep is not None:
+        cmd += ["-export-dependencies:json", f"-export-dependencies-file:{dep}"]
+    return cmd
+
+
+def fresh(path):
+    path = Path(path)
+    for stale in (path, Path(str(path) + ".deps.json")):
+        if stale.exists():
+            stale.unlink()
+    return path
+
+
+def check_closure(h, depfile, kind, label, base=None):
+    if not Path(depfile).is_file():
+        raise Gate(f"{label}: no dependency export {depfile}")
+    sources = json.loads(Path(depfile).read_text())["source_files"]
+    base = Path(os.path.realpath(base or REPO))
+    odin = odin_root(h)
+    dirs = set()
+    for src in sources:
+        real = Path(os.path.realpath(src))
+        if real.is_relative_to(base):
+            rel = real.relative_to(base)
+            if str(rel).startswith(".raven/"):
+                raise Gate(f"{label}: evidence source {rel} in the closure")
+            dirs.add(str(rel.parent))
+        elif not real.is_relative_to(odin):
+            raise Gate(f"{label}: unexpected external source {real}")
+    if dirs != CLOSURES[kind]:
+        raise Gate(f"{label}: local closure {sorted(dirs)} != {sorted(CLOSURES[kind])}")
+    if kind in ("state", "replay", "oracle") and "status_item" in dirs:
+        raise Gate(f"{label}: a headless build reaches the AppKit facade")
+    h.notes.setdefault("closures", {})[label] = sorted(dirs)
+
+
+def check_otool(h, binary, label, allow_appkit):
+    out, _ = h.run(f"otool-{label}", ["otool", "-L", binary])
+    libs = [line.split(" (")[0].strip() for line in out.splitlines()[1:] if line.startswith("\t")]
+    bad = [lib for lib in libs if not lib.startswith(SYSTEM_PREFIXES)]
+    if bad:
+        raise Gate(f"{label}: dependency paths outside system locations: {bad}")
+    if any(re.search(r"Metal|MetalKit|QuartzCore", lib) for lib in libs):
+        raise Gate(f"{label}: links a GPU framework: {libs}")
+    if not allow_appkit and any(re.search(r"AppKit|Foundation", lib) for lib in libs):
+        raise Gate(f"{label}: headless build links a UI framework: {libs}")
+    if allow_appkit and not any("AppKit" in lib for lib in libs):
+        raise Gate(f"{label}: the native build does not link AppKit: {libs}")
+
+
+def check_test_log(text, expected, label):
+    m = re.search(r"Finished (\d+) tests?", text)
+    if not m or int(m.group(1)) != expected or expected == 0:
+        raise Gate(f"{label}: expected {expected} executed tests, saw {m.group(0) if m else None}")
+    if re.search(r"(?i)memory leak|bad free|incorrect free|failed assertion|skipp|leaked", text):
+        raise Gate(f"{label}: memory or skip diagnostics in the log")
+    if re.search(r"(?i)\b(was|were) not successful|test failed|tests failed|\bFAILED\b", text):
+        raise Gate(f"{label}: failing tests")
+
+
+# ---- Lean and oracle -------------------------------------------------------------------------------
+
+def gate_lean(h, rows):
+    lean_dir = h.run_dir / "lean"
+    corpus = lean_dir / "corpus.txt"
+    corpus.write_text(corpus_text(rows))
+    source, evalsrc = PKG / "Contract.lean", PKG / "Eval.lean"
+    digests = {p: sha256(p) for p in (source, evalsrc)}
+    prove_olean = lean_dir / "prove-olean"
+    prove_olean.mkdir()
+    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "status_item/Contract.lean"],
+                     env=dict(h.env, RAVEN_LEAN_OLEAN=str(prove_olean)))
+    text = out + err
+    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
+    if not m or int(m.group(2)) < len(REQUIRED_THEOREMS):
+        raise Gate("Lean axiom audit evidence missing or too few theorems")
+    if re.search(r"(?i)\bwarning\b", text):
+        raise Gate("Lean proof compiled with warnings")
+    h.coverage["lean_theorems"] = int(m.group(2))
+    olean = lean_dir / "olean"
+    olean.mkdir()
+    env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
+    h.run("lean-olean", [".raven/raven", "lean", "olean", "status_item/Contract.lean"], env=env)
+    if not (olean / "status_item" / "Contract.olean").is_file():
+        raise Gate("the audited status_item/Contract.olean was not published")
+    raw = lean_dir / "oracle.raw.txt"
+    h.run("lean-eval", ["lean", "-DwarningAsError=true", "--run", "status_item/Eval.lean", corpus], env=env,
+          stdout_to=raw)
+    for path, digest in digests.items():
+        if sha256(path) != digest:
+            raise Gate(f"{path.name} changed during proof")
+    lines = raw.read_text().split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    if len(lines) != len(rows):
+        raise Gate(f"Lean oracle printed {len(lines)} lines for {len(rows)} cases")
+    check_oracle_coverage(h, lines, rows)
+    return corpus, lines, env
+
+
+def compare_lines(label, got, want):
+    if len(got) != len(want):
+        raise Gate(f"{label}: {len(got)} lines for {len(want)} Lean lines")
+    bad = [i for i, (a, b) in enumerate(zip(got, want)) if a != b]
+    if bad:
+        i = bad[0]
+        kind = want[i].split(" ")[1]
+        raise Gate(f"{label}: {len(bad)} divergent cases; first id {i} kind {kind}: production {got[i][:240]!r} "
+                   f"Lean {want[i][:240]!r}")
+
+
+def gate_oracle(h, corpus, lean_lines):
+    for mode in MODES:
+        exe = fresh(h.run_dir / "bin" / f"oracle-{mode}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"oracle-build-{mode}", odin_build("status_item/oracle", mode, exe, dep), mode=mode)
+        check_closure(h, dep, "oracle", f"oracle-{mode}")
+        check_otool(h, exe, f"oracle-{mode}", allow_appkit=False)
+        out, err = h.run(f"oracle-run-{mode}", [exe, corpus], mode=mode)
+        if "memory error" in err or f"ORACLE cases={len(lean_lines)}" not in err:
+            raise Gate(f"oracle-run-{mode}: missing case count or memory error")
+        got = out.split("\n")
+        if got and got[-1] == "":
+            got.pop()
+        compare_lines(f"oracle-{mode}", got, lean_lines)
+        h.coverage[f"oracle_compared_{mode}"] = len(got)
+
+
+# ---- builds, closures, visibility ----------------------------------------------------------------------
+
+def gate_builds(h):
+    wrap = h.scratch / "wrap"
+    wrap.mkdir()
+    real = shutil.which("odin")
+    wrapper = wrap / "odin"
+    wrapper.write_text(f'#!{sys.executable}\nimport os, sys\nos.execv({real!r}, [{real!r}] + sys.argv[1:] + ["-vet"])\n')
+    wrapper.chmod(0o755)
+    wenv = dict(h.env, PATH=f"{wrap}{os.pathsep}{h.env.get('PATH', '')}")
+    forbid = []
+    for d in FORBIDDEN_DIRS:
+        if (REPO / d).is_dir():
+            forbid += ["--forbid", d]
+    plans = {
+        "state": ("status_item/state", [], []),
+        "facade": ("status_item", ["--require", "status_item/state"], []),
+        "oracle": ("status_item/oracle", ["--require", "status_item/state"], []),
+        "replay": ("status_item/replay", ["--require", "status_item/state", "--require", "vendor/raven/quint-odin"], []),
+        "example": ("status_item/example", ["--require", "status_item", "--require", "status_item/state"], []),
+    }
+    for kind, (entry, req, _) in plans.items():
+        out, _ = h.run(f"deps-{kind}", [sys.executable, "-B", DEPS, entry, *req, *forbid], env=wenv)
+        printed = {line.strip() for line in out.splitlines() if line.strip()}
+        if printed != CLOSURES[kind]:
+            raise Gate(f"deps {kind}: printed {sorted(printed)} != {sorted(CLOSURES[kind])}")
+        if kind in ("state", "oracle", "replay") and "status_item" in printed:
+            raise Gate(f"deps {kind}: the facade is in a headless closure")
+    for mode in MODES:
+        for kind, entry in (("state", "status_item/state"), ("facade", "status_item")):
+            obj = fresh(h.run_dir / "bin" / f"{kind}-{mode}.o")
+            dep = Path(str(obj) + ".deps.json")
+            h.run(f"package-{kind}-{mode}", odin_build(entry, mode, obj, dep, ["-build-mode:obj", "-no-entry-point"]),
+                  mode=mode)
+            check_closure(h, dep, kind, f"{kind}-{mode}")
+    # reverse edges: nothing outside status_item reaches it
+    for pkg in ("window", "metal"):
+        if (REPO / pkg).is_dir():
+            dep = fresh(h.run_dir / "bin" / f"reverse-{pkg}.o")
+            dep = Path(str(dep) + ".deps.json")
+            h.run(f"reverse-{pkg}", ["odin", "build", pkg, "-build-mode:obj", "-no-entry-point",
+                                    f"-out:{h.run_dir}/bin/reverse-{pkg}.o", "-export-dependencies:json",
+                                    f"-export-dependencies-file:{dep}"])
+            if any("/status_item/" in os.path.realpath(s) for s in json.loads(dep.read_text())["source_files"]):
+                raise Gate(f"{pkg} reaches status_item (reverse edge)")
+    # visibility: an external main with a collection pointing at the checkout
+    neg = h.run_dir / "neg"
+    ok = neg / "baseline"
+    ok.mkdir()
+    (ok / "main.odin").write_text('package main\n\nimport si "gekko:status_item"\n\nmain :: proc() {\n\th: si.Handle\n\t_ = h\n}\n')
+    common = ["-vet", "-o:none", f"-collection:gekko={REPO}"]
+    h.run("negative-baseline", ["odin", "build", ok, *common, f"-out:{ok}/bin"])
+    for symbol in ("g_registry", "g_target_class"):
+        d = neg / symbol
+        d.mkdir()
+        (d / "main.odin").write_text(
+            f'package main\n\nimport si "gekko:status_item"\n\nmain :: proc() {{\n\t_ = &si.{symbol}\n}}\n')
+        out, err = h.run(f"negative-{symbol}", ["odin", "build", d, *common, f"-out:{d}/bin"], expect_fail=True)
+        diag = [ln for ln in (out + err).splitlines() if "Error" in ln or "error" in ln]
+        if not any(symbol in ln for ln in diag):
+            raise Gate(f"negative {symbol}: no diagnostic naming the package-private symbol")
+        if not any(re.search(r"export|private|undeclared", ln) for ln in diag):
+            raise Gate(f"negative {symbol}: the diagnostic is not a visibility rejection: {diag[:3]}")
+
+
+# ---- odin tests --------------------------------------------------------------------------------------------
+
+def gate_tests(h):
+    n_state = h.coverage["state_tests"]
+    for mode in MODES:
+        exe = fresh(h.run_dir / "bin" / f"state-test-{mode}")
+        dep = Path(str(exe) + ".deps.json")
+        out, err = h.run(f"test-state-{mode}",
+                         odin_test("status_item/state", mode, exe, dep, ["-define:ODIN_TEST_INLINE=false"]), mode=mode)
+        check_test_log(out + err, n_state, f"test-state-{mode}")
+        check_closure(h, dep, "state", f"test-state-{mode}")
+        exe = fresh(h.run_dir / "bin" / f"worker-{mode}")
+        out, err = h.run(f"test-worker-{mode}",
+                         odin_test("status_item", mode, exe, None,
+                                   ["-define:ODIN_TEST_INLINE=false",
+                                    "-define:ODIN_TEST_NAMES=status_item.worker_rejection"]),
+                         mode=mode, timeout=NATIVE_TIMEOUT * 10)
+        check_test_log(out + err, 1, f"test-worker-{mode}")
+        for scenario in SCENARIOS:
+            exe = fresh(h.run_dir / "bin" / f"native-{scenario}-{mode}")
+            out, err = h.run(f"test-native-{scenario}-{mode}",
+                             odin_test("status_item", mode, exe, None,
+                                       ["-define:ODIN_TEST_INLINE=true",
+                                        f"-define:ODIN_TEST_NAMES=status_item.{scenario}"]),
+                             mode=mode, timeout=NATIVE_TIMEOUT * 10)
+            check_test_log(out + err, 1, f"test-native-{scenario}-{mode}")
+        h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
+
+
+def gate_example(h):
+    for mode in MODES:
+        exe = fresh(h.run_dir / "bin" / f"example-{mode}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"example-build-{mode}", odin_build("status_item/example", mode, exe, dep), mode=mode)
+        check_closure(h, dep, "example", f"example-{mode}")
+        check_otool(h, exe, f"example-{mode}", allow_appkit=True)
+        out, err = h.run(f"example-smoke-{mode}", [exe, "--smoke"], mode=mode, timeout=NATIVE_TIMEOUT)
+        m = re.search(r"^SMOKE ok=1 steps=(\d+) failures=0 updates=(\d+)$", out, re.M)
+        if not m or int(m.group(1)) < 25 or int(m.group(2)) < 6 or "memory error" in err:
+            raise Gate(f"example-smoke-{mode}: {out.strip()!r} {err.strip()[:200]!r}")
+        h.coverage[f"smoke_{mode}"] = m.group(0)
+
+
+# ---- quint and replay ----------------------------------------------------------------------------------------
+
+# Independently written expected (op, result) sequences of the directed scenarios.
+def expected_sequences():
+    cap = [("attach", 0)] * 16 + [("attach", 3), ("detach", 0), ("detach", 0), ("attach", 0), ("attach", 0)]
+    rollback = [("attach", 0), ("send", 16), ("update", 2), ("prepfail", 8), ("dbegin", 0), ("dend", 0),
+                ("poll", 5), ("detach", 1), ("detach", 0), ("send", 11), ("update", 1)]
+    routes = [("attach", 0), ("attach", 0), ("send", 14), ("send", 12), ("send", 12), ("send", 12),
+              ("capture", 0), ("update", 0), ("send", 11), ("capture", 0), ("detach", 0), ("send", 11),
+              ("attach", 0), ("send", 11), ("send", 16)]
+    fifo = ([("attach", 0)] + [("send", 16)] * 32 + [("send", 15), ("send", 14), ("take", 0), ("take", 0),
+                                                    ("poll", 0), ("send", 16)] + [("poll", 0)] * 32 +
+            [("poll", 5), ("send", 16), ("poll", 0)])
+    callback = [("attach", 0), ("send", 16), ("dbegin", 0), ("dbegin", 6), ("pump", 6), ("poll", 5), ("update", 0),
+                ("send", 16), ("hold", 0), ("update", 6), ("send", 10), ("release", 0), ("hold", 0), ("attach", 6),
+                ("dbegin", 6), ("release", 0), ("detach", 0), ("attach", 0), ("dend", 0), ("dbegin", 5),
+                ("send", 16), ("dbegin", 0), ("dend", 0)]
+    reset = ([("attach", 0)] + [("send", 16)] * 32 + [("send", 15), ("update", 2), ("prepfail", 8), ("update", 0),
+                                                     ("poll", 5), ("take", 0)])
+    return {"capacity": cap, "rollback": rollback, "routes": routes, "fifo": fifo, "callback": callback,
+            "reset": reset}
+
+
+def load_trace(path):
+    data = json.loads(Path(path).read_text(), object_pairs_hook=no_duplicate_keys)
+    states = data["states"]
+    if not states or states[0]["op"] != "init" or any(s["op"] == "init" for s in states[1:]):
+        raise Gate(f"{path}: malformed trace")
+    return states
+
+
+def quint_run(h, name, extra, outdir, seed):
+    outdir.mkdir(parents=True, exist_ok=True)
+    argv = ["quint", "run", "status_item/lifecycle.qnt", "--backend", "rust", "--invariant", "safe",
+            "--init", "init", *extra, "--seed", str(seed), "--out-itf", f"{outdir}/{{seq}}.itf.json"]
+    return h.run(name, argv, seed=seed)
+
+
+def gate_quint(h):
+    h.run("quint-typecheck", ["quint", "typecheck", "status_item/lifecycle.qnt"])
+    expected = expected_sequences()
+    qdir = h.run_dir / "quint"
+    traces = {"directed": [], "random": []}
+    for name, budget, seed in DIRECTED:
+        d = qdir / "directed" / name
+        quint_run(h, f"quint-directed-{name}",
+                  ["--step", name, "--max-samples", "1", "--n-traces", "1", "--max-steps", str(budget),
+                   "--observation", f"{name}Done"], d, seed)
+        files = sorted(d.glob("*.itf.json"))
+        if len(files) != 1:
+            raise Gate(f"directed {name}: expected exactly one trace, got {len(files)}")
+        states = load_trace(files[0])
+        want = expected[name]
+        got = [(s["op"], itf_int(s["res"])) for s in states[1:]]
+        if got != want:
+            at = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+            raise Gate(f"directed {name}: operation/result sequence diverges from the independent expectation at "
+                       f"step {at + 1}: got {got[at:at + 2]} want {want[at:at + 2]}")
+        if itf_int(states[-1]["pc"]) != len(want):
+            raise Gate(f"directed {name}: terminal pc {itf_int(states[-1]['pc'])} != {len(want)}")
+        traces["directed"].append((name, str(files[0]), len(states)))
+    for seed in RANDOM_SEEDS:
+        d = qdir / "random" / str(seed)
+        quint_run(h, f"quint-random-{seed}",
+                  ["--step", "step", "--max-samples", str(RANDOM_SAMPLES), "--n-traces", str(RANDOM_TRACES),
+                   "--max-steps", str(RANDOM_STEPS)], d, seed)
+        files = sorted(d.glob("*.itf.json"))
+        if len(files) < RANDOM_TRACES:
+            raise Gate(f"random seed {seed}: {len(files)} traces, {RANDOM_TRACES} required")
+        for f in files:
+            states = load_trace(f)
+            if len(states) != RANDOM_STEPS + 1:
+                raise Gate(f"random trace {f}: {len(states)} states, init plus {RANDOM_STEPS} transitions required")
+            traces["random"].append((str(seed), str(f), len(states)))
+    if len(traces["random"]) < 100:
+        raise Gate("fewer than 100 random traces")
+    h.notes["random_seeds"] = RANDOM_SEEDS
+    h.coverage["directed_traces"] = len(traces["directed"])
+    h.coverage["random_traces"] = len(traces["random"])
+    return traces
+
+
+def parse_pairs(text):
+    m = re.search(r"^PAIRS (.*)$", text, re.M)
+    if not m:
+        raise Gate("replay printed no PAIRS line")
+    pairs = {}
+    for item in m.group(1).split(";"):
+        if item:
+            k, v = item.rsplit("=", 1)
+            pairs[k] = int(v)
+    return pairs
+
+
+def gate_replay(h, traces):
+    required_pairs = {"attach:0", "attach:3", "attach:6", "update:0", "update:1", "update:2", "update:6",
+                      "prepfail:8", "detach:0", "detach:1", "poll:0", "poll:5", "take:0", "dbegin:0", "dbegin:6",
+                      "pump:6", "hold:0", "release:0", "capture:0", "send:10", "send:11", "send:12", "send:14",
+                      "send:15", "send:16"}
+    for mode in MODES:
+        exe = fresh(h.run_dir / "bin" / f"replay-{mode}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"replay-build-{mode}", odin_build("status_item/replay", mode, exe, dep), mode=mode)
+        check_closure(h, dep, "replay", f"replay-{mode}")
+        check_otool(h, exe, f"replay-{mode}", allow_appkit=False)
+        directed = [p for _, p, _ in traces["directed"]]
+        out, err = h.run(f"replay-directed-{mode}", [exe, *directed], mode=mode)
+        m = re.search(r"^REPLAY traces=(\d+) steps=(\d+) updates=(\d+) ops=(\d+) pairs=(\d+)$", out, re.M)
+        want_steps = sum(n - 1 for _, _, n in traces["directed"])
+        if not m or int(m.group(1)) != len(directed) or int(m.group(2)) != want_steps or "memory error" in err:
+            raise Gate(f"replay-directed-{mode}: {m.group(0) if m else None}, wanted {want_steps} steps")
+        expected = expected_sequences()
+        logs = re.findall(r"^TRACE (\S+) steps=(\d+) log=(.*)$", out, re.M)
+        by_path = {p: name for name, p, _ in traces["directed"]}
+        for path, steps, log in logs:
+            ops = [tuple(x.split(":")[:2]) for x in log.split(",") if x]
+            got = [(o, int(r)) for o, r in ops]
+            if got != expected[by_path[path]]:
+                raise Gate(f"replay-directed-{mode}: executed sequence of {by_path[path]} differs from the model's")
+        pairs = parse_pairs(out)
+        missing = required_pairs - set(pairs)
+        if missing:
+            raise Gate(f"replay-directed-{mode}: outcome pairs never executed: {sorted(missing)}")
+        h.coverage[f"replay_directed_{mode}"] = m.group(0)
+        rand = [p for _, p, _ in traces["random"]]
+        out, err = h.run(f"replay-random-{mode}", [exe, *rand], mode=mode, seed=RANDOM_SEEDS[0])
+        m = re.search(r"^REPLAY traces=(\d+) steps=(\d+) updates=(\d+) ops=(\d+) pairs=(\d+)$", out, re.M)
+        if not m or int(m.group(1)) != len(rand) or int(m.group(2)) != len(rand) * RANDOM_STEPS or "memory error" in err:
+            raise Gate(f"replay-random-{mode}: {m.group(0) if m else None}")
+        if int(m.group(4)) < 8 or int(m.group(5)) < 12:
+            raise Gate(f"replay-random-{mode}: random traces are trivial: {m.group(0)}")
+        h.coverage[f"replay_random_{mode}"] = m.group(0)
+    h.replay_exe = h.run_dir / "bin" / "replay-debug"
+    replay_negatives(h, h.replay_exe, traces)
+
+
+def replay_negatives(h, exe, traces):
+    ndir = h.run_dir / "quint" / "negative"
+    ndir.mkdir(exist_ok=True)
+    name, base, _ = next(t for t in traces["directed"] if t[0] == "routes")
+    text = Path(base).read_text()
+    h.run("replay-negative-baseline", [exe, base])
+
+    def variant(vname, mutate, needle, raw=None):
+        d = json.loads(text)
+        if raw is None:
+            mutate(d)
+        path = ndir / f"{vname}.itf.json"
+        path.write_text(raw if raw is not None else json.dumps(d))
+        out, err = h.run(f"replay-negative-{vname}", [exe, path], expect_fail=True)
+        if h.commands[-1]["exit"] != 1:
+            raise Gate(f"replay-negative-{vname}: expected a replay failure (exit 1), not a crash or usage error")
+        if needle not in out + err:
+            raise Gate(f"replay-negative-{vname}: expected diagnostic {needle!r}")
+
+    variant("unknown-op", lambda d: d["states"][2].__setitem__("op", "bogus"), "step 2")
+    variant("missing-column", lambda d: d["states"][2].pop("res"), "Missing_Field: res")
+    variant("extra-column", lambda d: d["states"][2].__setitem__("extra", 1), "Unexpected_Field: extra")
+    variant("wrong-res", lambda d: d["states"][3].__setitem__("res", 99), "field res: expected 99")
+    variant("wrong-live", lambda d: d["states"][1].__setitem__("live", [0] * 16), "field live")
+    variant("bad-arg", lambda d: d["states"][3].__setitem__("a", 99), "bad argument a")
+    variant("no-init", lambda d: d["states"].pop(0), "step 0")
+    variant("empty", lambda d: d.__setitem__("states", []), "missing states")
+    variant("truncated", None, "", raw=text[: len(text) // 2])
+
+
+# ---- baseline and controls -----------------------------------------------------------------------------------------
+
+def stage_copy(h, case, subdirs):
+    root = h.run_dir / "controls" / case
+    (root / "status_item").mkdir(parents=True)
+    for sub in subdirs:
+        shutil.copytree(PKG / sub, root / "status_item" / sub, ignore=shutil.ignore_patterns("__pycache__"))
+    return root
+
+
+def replace_once(path, old, new):
+    text = Path(path).read_text()
+    if text.count(old) != 1:
+        raise Gate(f"mutation anchor in {path} occurs {text.count(old)} times, required exactly once")
+    Path(path).write_text(text.replace(old, new))
+
+
+def control_lean(h):
+    root = h.run_dir / "controls" / "lean"
+    (root / "status_item").mkdir(parents=True)
+    target = root / "status_item" / "Contract.lean"
+    shutil.copyfile(PKG / "Contract.lean", target)
+    replace_once(target, "theorem publish_serial_gt (s : Slot) : s.serial < (publish s).serial := by\n  show s.serial < s.serial + 1",
+                 "theorem publish_serial_gt (s : Slot) : (publish s).serial < s.serial := by\n  show s.serial + 1 < s.serial")
+    lines = target.read_text().splitlines()
+    line_no = next(i for i, ln in enumerate(lines, 1) if ln.startswith("theorem publish_serial_gt"))
+    olean = root / "olean"
+    olean.mkdir()
+    out, err = h.run("control-lean-false-conclusion",
+                     [".raven/raven", "lean", "prove", target], expect_fail=True,
+                     env=dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=str(root)))
+    text = out + err
+    hits = [int(m.group(1)) for m in re.finditer(r"Contract\.lean:(\d+):\d+", text)]
+    if not any(line_no <= n <= line_no + 3 for n in hits):
+        raise Gate(f"control lean: no diagnostic at the mutated theorem publish_serial_gt (line {line_no}): "
+                   f"{sorted(set(hits))}")
+    h.coverage.setdefault("controls", []).append("lean-false-theorem")
+
+
+def control_oracle(h, corpus, lean_lines):
+    root = stage_copy(h, "oracle", ["state", "oracle"])
+    state = root / "status_item" / "state" / "state.odin"
+    exe = fresh(root / "oracle-mutant")
+    dep = Path(str(exe) + ".deps.json")
+    pristine = root / "oracle-pristine"
+    h.run("control-oracle-build-baseline", odin_build(root / "status_item" / "oracle", "debug", pristine, dep))
+    srcs = json.loads(dep.read_text())["source_files"]
+    if not all(Path(os.path.realpath(s)).is_relative_to(Path(os.path.realpath(root))) for s in srcs
+               if "/status_item/" in os.path.realpath(s)):
+        raise Gate("control oracle: the compiler did not select the staged copy")
+    out, _ = h.run("control-oracle-run-baseline", [pristine, corpus])
+    base_lines = out.split("\n")
+    if base_lines and base_lines[-1] == "":
+        base_lines.pop()
+    compare_lines("control-oracle-baseline", base_lines, lean_lines)
+    replace_once(state, "if route.kind != .Action || route.id == 0 {", "if route.kind != .Action {")
+    h.run("control-oracle-build-mutant", odin_build(root / "status_item" / "oracle", "debug", exe, dep))
+    out, _ = h.run("control-oracle-run-mutant", [exe, corpus])
+    got = out.split("\n")
+    if got and got[-1] == "":
+        got.pop()
+    try:
+        compare_lines("control-oracle-mutant", got, lean_lines)
+    except Gate as e:
+        if "kind send" not in str(e):
+            raise Gate(f"control oracle: divergence not identified as a send case: {e}")
+    else:
+        raise Gate("control oracle: the flipped decision still matches Lean")
+    h.coverage["controls"].append("oracle-decision-flip")
+
+
+def control_itf(h, traces):
+    _, base, _ = next(t for t in traces["directed"] if t[0] == "routes")
+    data = json.loads(Path(base).read_text())
+    idx = next(i for i, s in enumerate(data["states"]) if i > 0 and s["op"] == "send" and itf_int(s["res"]) == 16)
+    wrong = 7
+    data["states"][idx]["res"] = wrong
+    cdir = h.run_dir / "controls" / "itf"
+    cdir.mkdir(parents=True)
+    path = cdir / "mutated.itf.json"
+    path.write_text(json.dumps(data))
+    out, err = h.run("control-itf-post-state", [h.replay_exe, path], expect_fail=True)
+    if h.commands[-1]["exit"] != 1 or f"field res: expected {wrong} actual 16" not in out + err or f"step {idx}" not in out + err:
+        raise Gate(f"control itf: the replay did not name field res at step {idx}")
+    h.coverage["controls"].append("itf-post-state")
+
+
+def control_stale(h, traces):
+    root = h.run_dir / "controls" / "stale"
+    (root / "status_item").mkdir(parents=True)
+    for sub in ("state", "replay"):
+        shutil.copytree(PKG / sub, root / "status_item" / sub, ignore=shutil.ignore_patterns("__pycache__"))
+    (root / "vendor" / "raven").mkdir(parents=True)
+    (root / "vendor" / "raven" / "quint-odin").symlink_to(REPO / "vendor" / "raven" / "quint-odin")
+    guard = root / "status_item" / "state" / "state.odin"
+    routes = next(t for t in traces["directed"] if t[0] == "routes")[1]
+
+    def build(label):
+        exe = fresh(root / f"replay-{label}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"control-stale-build-{label}", odin_build(root / "status_item" / "replay", "debug", exe, dep))
+        real_root = Path(os.path.realpath(root))
+        files = {Path(os.path.realpath(s)) for s in json.loads(dep.read_text())["source_files"]}
+        if real_root / "status_item" / "state" / "state.odin" not in files or \
+                real_root / "status_item" / "replay" / "main.odin" not in files:
+            raise Gate("control stale: the staged guard file and replay sources were not selected")
+        for rel in ("state/state.odin", "replay/main.odin"):
+            if (REPO / "status_item" / rel).resolve() in files:
+                raise Gate(f"control stale: the checkout {rel} leaked into the staged build")
+        return exe, files
+
+    pristine, _ = build("pristine")
+    digest_before = sha256(guard)
+    out, _ = h.run("control-stale-replay-baseline", [pristine, routes])
+    if "REPLAY traces=1" not in out:
+        raise Gate("control stale: the pristine staged replay did not pass the routes trace")
+    replace_once(guard, "!s.live || s.lifetime != t.lifetime || s.revision != t.revision",
+                 "!s.live || s.lifetime != t.lifetime")
+    if sha256(guard) == digest_before:
+        raise Gate("control stale: the staged guard file did not change")
+    mutant, _ = build("mutant")
+    out, err = h.run("control-stale-replay-mutant", [mutant, routes], expect_fail=True)
+    if h.commands[-1]["exit"] != 1 or "field res: expected 11 actual 16" not in out + err or "step 9" not in out + err:
+        raise Gate("control stale: the replay did not catch the stale same-lifetime revision row (step 9)")
+    h.coverage["controls"].append("stale-token-guard")
+
+
+def gate_controls(h, corpus, lean_lines, traces):
+    control_lean(h)
+    control_oracle(h, corpus, lean_lines)
+    control_itf(h, traces)
+    control_stale(h, traces)
+    if len(h.coverage["controls"]) != 4:
+        raise Gate(f"expected four negative controls, ran {h.coverage['controls']}")
+
+
+def main():
+    h = None
+    ok, error = False, None
+    try:
+        h = Harness()
+        pinned = {str(p.relative_to(REPO)): sha256(p) for p in PKG.rglob("*")
+                  if p.is_file() and p.suffix in (".odin", ".lean", ".qnt", ".py", ".md")}
+        gate_tools(h)
+        check_hygiene(h)
+        rows = corpus_rows()
+        corpus, lean_lines, _ = gate_lean(h, rows)
+        gate_oracle(h, corpus, lean_lines)
+        gate_builds(h)
+        gate_tests(h)
+        gate_example(h)
+        traces = gate_quint(h)
+        gate_replay(h, traces)
+        gate_controls(h, corpus, lean_lines, traces)  # every baseline passed before and per control
+        for rel, digest in pinned.items():
+            p = REPO / rel
+            if not p.is_file() or sha256(p) != digest:
+                raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")
+        h.coverage["pinned_sources"] = len(pinned)
+        ok = True
+    except Gate as e:
+        error = str(e)
+        print(f"FAIL: {error}", file=sys.stderr)
+    except Exception as e:  # fail closed on anything unexpected
+        error = f"{type(e).__name__}: {e}"
+        print(f"FAIL: {error}", file=sys.stderr)
+    finally:
+        if h is not None:
+            ok, error = h.finish(ok, error)
+            if error:
+                print(f"FAIL: {error}", file=sys.stderr)
+            print(f"evidence: {h.run_dir}")
+            print(f"summary: {REPO / '.raven' / 'status-item-check.log'}")
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

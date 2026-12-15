@@ -1,0 +1,272 @@
+package status_item
+
+// Generic macOS menu-bar status items. Main thread only. Attach, update and detach are
+// explicit; every successful publication invalidates the previous routes and queued
+// events; a rejected replacement changes nothing. Decisions live in `state` (shared
+// with the replay and oracle drivers); this package adds the AppKit side and the
+// resident event pump for accessory-only clients. See status_item/design.md.
+
+import "base:intrinsics"
+import st "state"
+import NS "core:sys/darwin/Foundation"
+
+MAX_SLOTS :: st.MAX_SLOTS
+Icon :: st.Icon
+Row_Kind :: st.Row_Kind
+Row :: st.Row
+Section :: st.Section
+Spec :: st.Spec
+Handle :: st.Handle
+Event :: st.Event
+Result :: st.Result
+Pump_Status :: st.Pump_Status
+
+// The application that `begin_accessory` created, if any.
+@(private = "file")
+g_owner: Id
+
+// ---- guarded entry ------------------------------------------------------------------
+
+// Runs the checks every operation starts with: the thread, then the busy matrix. On Ok
+// the guard of the class is held and the caller must `leave` it after draining its pool.
+@(private = "file")
+begin :: proc(e: st.Entry) -> Result {
+	if !on_main() {
+		return .Wrong_Thread
+	}
+	return st.enter(&g_registry, e)
+}
+
+// ---- attach / update / detach ---------------------------------------------------------
+
+attach :: proc(spec: Spec) -> (Handle, Result) {
+	if res := begin(.Mutation); res != .Ok {
+		return {}, res
+	}
+	defer st.leave(&g_registry, .Mutation)
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	if existing_app() == nil {
+		return {}, .Missing_App
+	}
+	cand: st.Candidate
+	if res := st.prepare_attach(&g_registry, spec, &cand); res != .Ok {
+		return {}, res
+	}
+	staged: Graph
+	tok := st.Token{cand.slot, cand.lifetime, cand.revision}
+	if !build_graph(&staged, spec, &cand.plan, tok) {
+		graph_destroy(&staged)
+		st.abort(&cand)
+		return {}, .Native_Failure
+	}
+	// The status item is acquired last; any later failure removes it again.
+	if fault() {
+		graph_destroy(&staged)
+		st.abort(&cand)
+		return {}, .Native_Failure
+	}
+	bar := retain(.Status_Bar, intrinsics.objc_send(Id, class_id("NSStatusBar"), "systemStatusBar"))
+	staged.bar = bar
+	if bar != nil {
+		item := intrinsics.objc_send(Id, bar, "statusItemWithLength:", f64(VARIABLE_LENGTH))
+		if item != nil {
+			g_status_registered += 1
+			staged.item = retain(.Status_Item, item)
+		}
+	}
+	button: Id
+	if staged.item != nil && !fault() {
+		button = intrinsics.objc_send(Id, staged.item, "button")
+	}
+	if button == nil {
+		graph_destroy(&staged)
+		st.abort(&cand)
+		return {}, .Native_Failure
+	}
+	// Commit: no allocation, client hook or recoverable branch from here.
+	h, ok := st.commit(&g_registry, &cand)
+	if !ok {
+		graph_destroy(&staged)
+		return {}, .Native_Failure
+	}
+	install_graph(staged.item, button, &staged)
+	graph_release_temps(&staged)
+	g_graphs[h.slot] = staged
+	return h, .Ok
+}
+
+update :: proc(h: Handle, spec: Spec) -> Result {
+	if res := begin(.Mutation); res != .Ok {
+		return res
+	}
+	defer st.leave(&g_registry, .Mutation)
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	cand: st.Candidate
+	if res := st.prepare_update(&g_registry, h, spec, &cand); res != .Ok {
+		return res
+	}
+	old := &g_graphs[h.slot]
+	staged: Graph
+	tok := st.Token{cand.slot, cand.lifetime, cand.revision}
+	if !build_graph(&staged, spec, &cand.plan, tok) {
+		graph_destroy(&staged)
+		st.abort(&cand)
+		return .Native_Failure
+	}
+	button: Id
+	if old.item != nil && !fault() {
+		button = intrinsics.objc_send(Id, old.item, "button")
+	}
+	if button == nil {
+		graph_destroy(&staged)
+		st.abort(&cand)
+		return .Native_Failure
+	}
+	if _, ok := st.commit(&g_registry, &cand); !ok {
+		graph_destroy(&staged)
+		return .Native_Failure
+	}
+	// The retained item and creating bar move to the new revision.
+	staged.item, staged.bar = old.item, old.bar
+	old.item, old.bar = nil, nil
+	install_graph(staged.item, button, &staged)
+	graph_release_temps(&staged)
+	retired := old^
+	old^ = staged
+	graph_release_parts(&retired) // disconnect, then release the previous revision
+	return .Ok
+}
+
+detach :: proc(h: Handle) -> Result {
+	if res := begin(.Mutation); res != .Ok {
+		return res
+	}
+	defer st.leave(&g_registry, .Mutation)
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	if res := st.detach(&g_registry, h); res != .Ok {
+		return res
+	}
+	g := &g_graphs[h.slot]
+	retired := g^
+	g^ = {}
+	graph_destroy(&retired)
+	return .Ok
+}
+
+// ---- events ---------------------------------------------------------------------------
+
+poll :: proc(h: Handle) -> (Event, Result) {
+	if res := begin(.Observe); res != .Ok {
+		return {}, res
+	}
+	return st.poll(&g_registry, h)
+}
+
+take_overflow :: proc(h: Handle) -> (bool, Result) {
+	if res := begin(.Observe); res != .Ok {
+		return false, res
+	}
+	return st.take_overflow(&g_registry, h)
+}
+
+// Pops one event and calls `callback` synchronously before returning. The callback may
+// poll, update, detach or attach, but not dispatch or pump.
+dispatch_one :: proc(h: Handle, callback: proc(Event, rawptr), user: rawptr) -> Result {
+	if res := begin(.Dispatch); res != .Ok {
+		return res
+	}
+	defer st.leave(&g_registry, .Dispatch)
+	ev, res := st.dispatch_pop(&g_registry, h, callback != nil)
+	if res != .Ok {
+		return res
+	}
+	callback(ev, user) // the value is historical: it carries no authority
+	return .Ok
+}
+
+// ---- accessory application and resident pump -------------------------------------------
+
+// Creates the shared application of a fresh process as an accessory (no Dock icon, no
+// activation, no delegate). Rejects an existing application.
+begin_accessory :: proc() -> Result {
+	if res := begin(.Mutation); res != .Ok {
+		return res
+	}
+	defer st.leave(&g_registry, .Mutation)
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	if existing_app() != nil {
+		return .Existing_App
+	}
+	app := intrinsics.objc_send(Id, class_id("NSApplication"), "sharedApplication")
+	if app == nil {
+		return .Native_Failure
+	}
+	if !intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(POLICY_ACCESSORY)) {
+		return .Native_Failure // pumping stays disabled; launch is never retried on the singleton
+	}
+	intrinsics.objc_send(nil, app, "finishLaunching")
+	g_owner = app
+	return .Ok
+}
+
+// Ordered pump refusals; a package seam so tests can present a running loop.
+@(private = "package")
+pump_preflight :: proc(owned, running: bool, timeout_ms: int) -> Result {
+	if !owned {
+		return .Not_Owner
+	}
+	if running {
+		return .Running
+	}
+	if !st.valid_timeout(timeout_ms) {
+		return .Bad_Input
+	}
+	return .Ok
+}
+
+// One bounded turn of the event loop for the application `begin_accessory` created.
+pump_once :: proc(timeout_ms: int) -> (Pump_Status, Result) {
+	if res := begin(.Pump); res != .Ok {
+		return .Idle, res
+	}
+	defer st.leave(&g_registry, .Pump)
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	app := existing_app()
+	owned := g_owner != nil && app == g_owner
+	running := owned && intrinsics.objc_send(bool, app, "isRunning")
+	if res := pump_preflight(owned, running, timeout_ms); res != .Ok {
+		return .Idle, res
+	}
+	date: Id
+	if timeout_ms == 0 {
+		date = intrinsics.objc_send(Id, class_id("NSDate"), "distantPast")
+	} else {
+		date = intrinsics.objc_send(Id, class_id("NSDate"), "dateWithTimeIntervalSinceNow:", f64(timeout_ms) / 1000.0)
+	}
+	if fault() {
+		date = nil // injected deadline-setup failure
+	}
+	mode := ns_string("kCFRunLoopDefaultMode") // NSDefaultRunLoopMode
+	if date == nil || mode == nil {
+		release(.String, mode)
+		return .Idle, .Native_Failure
+	}
+	defer release(.String, mode)
+	ev := intrinsics.objc_send(Id, app, "nextEventMatchingMask:untilDate:inMode:dequeue:", NS.UInteger(~u64(0)), date, mode, bool(true))
+	if ev == nil {
+		return .Idle, .Ok
+	}
+	intrinsics.objc_send(nil, app, "sendEvent:", ev)
+	intrinsics.objc_send(nil, app, "updateWindows")
+	return .Dispatched, .Ok
+}

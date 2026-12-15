@@ -1,0 +1,639 @@
+#+private
+package status_item
+
+// AppKit backend: owned native graphs, the registered action target class, counted
+// acquisitions with fault injection, and the retained row table. Main thread only.
+// Raw typed Objective-C sends keep every selector explicit and reviewable. Nothing here
+// stores an Odin pointer inside a native object: targets carry numeric tokens only.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:mem"
+import st "state"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+
+foreign import objc_lib "system:objc"
+foreign import system_lib "system:System.framework"
+
+@(private = "file", default_calling_convention = "c")
+foreign objc_lib {
+	class_addIvar :: proc(cls: NS.Class, name: cstring, size: uint, alignment: u8, types: cstring) -> bool ---
+	class_getInstanceVariable :: proc(cls: NS.Class, name: cstring) -> rawptr ---
+	class_getInstanceSize :: proc(cls: NS.Class) -> uint ---
+	class_getInstanceMethod :: proc(cls: NS.Class, sel: NS.SEL) -> rawptr ---
+	class_getSuperclass :: proc(cls: NS.Class) -> NS.Class ---
+	method_getImplementation :: proc(m: rawptr) -> rawptr ---
+	ivar_getOffset :: proc(iv: rawptr) -> int ---
+	object_getClass :: proc(obj: rawptr) -> NS.Class ---
+	objc_setAssociatedObject :: proc(obj: rawptr, key: rawptr, value: rawptr, policy: uint) ---
+}
+
+@(private = "file", default_calling_convention = "c")
+foreign system_lib {
+	pthread_main_np :: proc() -> i32 ---
+	dlsym :: proc(handle: rawptr, name: cstring) -> rawptr ---
+}
+
+foreign import appkit_lib "system:AppKit.framework"
+
+@(private = "file", default_calling_convention = "c")
+foreign appkit_lib {
+	NSApplicationMain :: proc(argc: i32, argv: [^]cstring) -> i32 ---
+}
+
+// Referencing an AppKit symbol keeps the framework linked: the Objective-C class lookups
+// below (NSStatusBar, NSMenu, NSBitmapImageRep, ...) need it loaded.
+appkit_linked :: proc() -> bool {
+	return NSApplicationMain != nil
+}
+
+
+Id :: ^NS.Object
+
+Size :: struct {
+	width, height: f64,
+}
+
+TOKEN_IVAR: cstring : "gekko_token"
+TARGET_CLASS_NAME: cstring : "GekkoStatusItemTarget"
+WITNESS_CLASS_NAME: cstring : "GekkoStatusItemWitness"
+UTF8_ENCODING :: 4
+ALPHA_NONPREMULTIPLIED :: 2 // NSBitmapFormatAlphaNonpremultiplied; alpha last means no AlphaFirst bit
+IMAGE_NONE :: 0 // NSNoImage
+IMAGE_ONLY :: 1 // NSImageOnly
+IMAGE_LEFT :: 2 // NSImageLeft
+POLICY_ACCESSORY :: 1
+VARIABLE_LENGTH :: -1.0
+
+// ---- thread ------------------------------------------------------------------------
+
+on_main :: proc "contextless" () -> bool {
+	return pthread_main_np() == 1
+}
+
+// ---- counted acquisitions and fault injection -------------------------------------
+
+Kind :: enum {
+	String,
+	Image,
+	Rep,
+	Target,
+	Menu,
+	Menu_Item,
+	Status_Item,
+	Status_Bar,
+	Witness,
+}
+
+@(private = "package")
+g_acquired: [Kind]int
+@(private = "package")
+g_released: [Kind]int
+@(private = "package")
+g_status_registered: int
+@(private = "package")
+g_status_removed: int
+@(private = "package")
+g_dealloc: [Kind]int // deallocation witnesses (test seam)
+@(private = "package")
+g_witness_on: bool
+@(private = "package")
+g_fault_at: int // 0 disabled; otherwise the 1-based acquisition that fails
+@(private = "package")
+g_fault_n: int
+@(private = "package")
+g_outcomes: [st.Send_Outcome]int // internal diagnostics of native action decisions
+
+// Counts one acquisition attempt and reports whether this one is injected to fail.
+fault :: proc() -> bool {
+	g_fault_n += 1
+	return g_fault_at != 0 && g_fault_n == g_fault_at
+}
+
+fault_reset :: proc(at: int) {
+	g_fault_at = at
+	g_fault_n = 0
+}
+
+own :: proc(k: Kind, o: Id) -> Id {
+	if o != nil {
+		g_acquired[k] += 1
+	}
+	return o
+}
+
+release :: proc(k: Kind, o: Id) {
+	if o != nil {
+		intrinsics.objc_send(nil, o, "release")
+		g_released[k] += 1
+	}
+}
+
+retain :: proc(k: Kind, o: Id) -> Id {
+	if o == nil {
+		return nil
+	}
+	intrinsics.objc_send(Id, o, "retain")
+	g_acquired[k] += 1
+	return o
+}
+
+class_id :: proc(name: cstring) -> Id {
+	return (Id)(ObjC.objc_lookUpClass(name))
+}
+
+// ---- strings -------------------------------------------------------------------------
+
+// A +1 NSString copied from the caller's bytes (never a no-copy borrow), or nil.
+ns_string :: proc(s: string) -> Id {
+	if fault() {
+		return nil
+	}
+	raw := intrinsics.objc_send(Id, class_id("NSString"), "alloc")
+	if raw == nil {
+		return nil
+	}
+	obj: Id
+	if len(s) == 0 {
+		obj = intrinsics.objc_send(Id, raw, "init")
+	} else {
+		obj = intrinsics.objc_send(Id, raw, "initWithBytes:length:encoding:", rawptr(raw_data(s)), NS.UInteger(len(s)), NS.UInteger(UTF8_ENCODING))
+	}
+	return own(.String, obj)
+}
+
+// ---- images -------------------------------------------------------------------------
+
+// Builds an NSImage from caller RGBA bytes. Returns +1 or nil. Caller validated the icon.
+make_image :: proc(ic: st.Icon, space: Id) -> Id {
+	if fault() {
+		return nil
+	}
+	w, h := int(ic.width), int(ic.height)
+	raw := intrinsics.objc_send(Id, class_id("NSBitmapImageRep"), "alloc")
+	if raw == nil {
+		return nil
+	}
+	rep := own(
+		.Rep,
+		intrinsics.objc_send(
+			Id,
+			raw,
+			"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:",
+			rawptr(nil),
+			NS.Integer(w),
+			NS.Integer(h),
+			NS.Integer(8),
+			NS.Integer(4),
+			bool(true),
+			bool(false),
+			space,
+			NS.UInteger(ALPHA_NONPREMULTIPLIED),
+			NS.Integer(0),
+			NS.Integer(0),
+		),
+	)
+	if rep == nil {
+		return nil
+	}
+	data := intrinsics.objc_send([^]u8, rep, "bitmapData")
+	planar := intrinsics.objc_send(bool, rep, "isPlanar")
+	spp := intrinsics.objc_send(NS.Integer, rep, "samplesPerPixel")
+	bps := intrinsics.objc_send(NS.Integer, rep, "bitsPerSample")
+	bpp := intrinsics.objc_send(NS.Integer, rep, "bitsPerPixel")
+	alpha := intrinsics.objc_send(bool, rep, "hasAlpha")
+	format := intrinsics.objc_send(NS.UInteger, rep, "bitmapFormat")
+	stride := int(intrinsics.objc_send(NS.Integer, rep, "bytesPerRow"))
+	plane := int(intrinsics.objc_send(NS.Integer, rep, "bytesPerPlane"))
+	row_bytes := w * 4
+	if data == nil || planar || spp != 4 || bps != 8 || bpp != 32 || !alpha || format & 1 != 0 || format & ALPHA_NONPREMULTIPLIED == 0 || stride < row_bytes || plane < 0 || h <= 0 || plane / h < stride {
+		release(.Rep, rep)
+		return nil
+	}
+	for y in 0 ..< h {
+		mem.copy(rawptr(&data[y * stride]), rawptr(&ic.pixels[y * row_bytes]), row_bytes)
+	}
+	points := Size{f64(ic.width) / ic.scale, f64(ic.height) / ic.scale}
+	intrinsics.objc_send(nil, rep, "setSize:", points)
+	img_raw := intrinsics.objc_send(Id, class_id("NSImage"), "alloc")
+	if img_raw == nil {
+		release(.Rep, rep)
+		return nil
+	}
+	img := own(.Image, intrinsics.objc_send(Id, img_raw, "initWithSize:", points))
+	if img == nil {
+		release(.Rep, rep)
+		return nil
+	}
+	intrinsics.objc_send(nil, img, "addRepresentation:", rep)
+	release(.Rep, rep)
+	intrinsics.objc_send(nil, img, "setTemplate:", bool(ic.template))
+	return img
+}
+
+// ---- native graphs --------------------------------------------------------------------
+
+// Everything one committed revision owns. All references are +1 and released exactly
+// once by `graph_destroy`. The row table is parallel to the state routes.
+Graph :: struct {
+	bar:     Id,
+	item:    Id,
+	empty:   Id,
+	title:   Id, // temporaries: released when the operation ends, never retained here
+	tip:     Id,
+	image:   Id,
+	target:  Id,
+	menu:    Id,
+	nrows:   int,
+	rows:    [st.MAX_ROWS]Id,
+	has_img: bool,
+	has_ttl: bool,
+}
+
+@(private = "package")
+g_registry: st.Registry
+@(private = "package")
+g_graphs: [st.MAX_SLOTS]Graph
+@(private = "package")
+g_target_class: NS.Class
+
+// Releases the temporaries a build keeps only until commit.
+graph_release_temps :: proc(g: ^Graph) {
+	release(.String, g.title)
+	release(.String, g.tip)
+	g.title, g.tip = nil, nil
+}
+
+// Disconnects action then target on every row, drops the table references, then the
+// menu, target, image and empty string. Does not touch the status item.
+graph_release_parts :: proc(g: ^Graph) {
+	for i in 0 ..< g.nrows {
+		if r := g.rows[i]; r != nil {
+			intrinsics.objc_send(nil, r, "setAction:", NS.SEL(nil))
+			intrinsics.objc_send(nil, r, "setTarget:", Id(nil))
+		}
+	}
+	for i in 0 ..< g.nrows {
+		release(.Menu_Item, g.rows[i])
+		g.rows[i] = nil
+	}
+	g.nrows = 0
+	release(.Menu, g.menu)
+	release(.Target, g.target)
+	release(.Image, g.image)
+	release(.String, g.empty)
+	graph_release_temps(g)
+	g.menu, g.target, g.image, g.empty = nil, nil, nil, nil
+}
+
+// Removes the status item from the creating bar exactly once and releases both.
+graph_remove_item :: proc(g: ^Graph) {
+	if g.item != nil {
+		if b := intrinsics.objc_send(Id, g.item, "button"); b != nil {
+			intrinsics.objc_send(nil, b, "setImage:", Id(nil)) // drop AppKit's reference
+		}
+		intrinsics.objc_send(nil, g.item, "setMenu:", Id(nil))
+		if g.bar != nil {
+			intrinsics.objc_send(nil, g.bar, "removeStatusItem:", g.item)
+			g_status_removed += 1
+		}
+		release(.Status_Item, g.item)
+		g.item = nil
+	}
+	release(.Status_Bar, g.bar)
+	g.bar = nil
+}
+
+graph_destroy :: proc(g: ^Graph) {
+	graph_remove_item(g)
+	graph_release_parts(g)
+}
+
+// ---- target class ---------------------------------------------------------------------
+
+token_slot :: proc "contextless" (obj: rawptr) -> ^st.Token {
+	if obj == nil {
+		return nil
+	}
+	cls := object_getClass(obj)
+	if cls == nil || cls != g_target_class {
+		return nil
+	}
+	iv := class_getInstanceVariable(cls, TOKEN_IVAR)
+	if iv == nil {
+		return nil
+	}
+	off := ivar_getOffset(iv)
+	if off < 0 || uint(off) + size_of(st.Token) > class_getInstanceSize(cls) {
+		return nil
+	}
+	return (^st.Token)(rawptr(uintptr(obj) + uintptr(off)))
+}
+
+// The registered action. Rejects off-main calls before any state access.
+imp_action :: proc "c" (self: ^NS.Object, _: NS.SEL, sender: ^NS.Object) {
+	if !on_main() {
+		return
+	}
+	context = runtime.default_context()
+	action_received(self, sender)
+}
+
+// Bounded identity lookup and queue decision. Never messages the sender or runs client code.
+action_received :: proc(self: Id, sender: Id) -> st.Send_Outcome {
+	r := &g_registry
+	if st.enter(r, .Action) != .Ok {
+		g_outcomes[.Busy] += 1
+		return .Busy
+	}
+	defer st.leave(r, .Action)
+	tok: st.Token
+	recv_ok := false
+	row := -1
+	if p := token_slot(self); p != nil {
+		tok = p^
+		if tok.slot < st.MAX_SLOTS {
+			g := &g_graphs[tok.slot]
+			if g.target == self && self != nil {
+				recv_ok = true
+				if sender != nil {
+					for i in 0 ..< g.nrows {
+						if g.rows[i] == sender {
+							row = i
+							break
+						}
+					}
+				}
+			}
+		}
+	} else {
+		tok.slot = st.MAX_SLOTS // malformed receiver: judged after the busy preflight
+	}
+	out := st.send_entered(r, tok, recv_ok, row)
+	if tok.slot == st.MAX_SLOTS {
+		out = .Foreign
+	}
+	g_outcomes[out] += 1
+	return out
+}
+
+imp_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
+	context = runtime.default_context()
+	g_dealloc[.Target] += 1
+	sup := ObjC.objc_super {
+		receiver    = cast(ObjC.id)self,
+		super_class = intrinsics.objc_find_class("NSObject"),
+	}
+	send := cast(proc "c" (_: ^ObjC.objc_super, _: ObjC.SEL))ObjC.objc_msgSendSuper
+	send(&sup, ObjC.sel_registerName("dealloc"))
+}
+
+// Witness objects (tests): associated to a native object so its deallocation is counted.
+imp_witness_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
+	context = runtime.default_context()
+	if iv := class_getInstanceVariable(object_getClass(self), TOKEN_IVAR); iv != nil {
+		off := ivar_getOffset(iv)
+		k := (^u64)(rawptr(uintptr(self) + uintptr(off)))^
+		if k < u64(len(Kind)) {
+			g_dealloc[Kind(k)] += 1
+		}
+	}
+	sup := ObjC.objc_super {
+		receiver    = cast(ObjC.id)self,
+		super_class = intrinsics.objc_find_class("NSObject"),
+	}
+	send := cast(proc "c" (_: ^ObjC.objc_super, _: ObjC.SEL))ObjC.objc_msgSendSuper
+	send(&sup, ObjC.sel_registerName("dealloc"))
+}
+
+// Registers a private NSObject subclass once; fails closed on a name collision or any
+// layout mismatch. The pair is disposed when it was never registered.
+build_class :: proc(name: cstring, ivar_size: uint, action: bool) -> NS.Class {
+	if ObjC.objc_lookUpClass(name) != nil {
+		return nil
+	}
+	super := intrinsics.objc_find_class("NSObject")
+	c := ObjC.objc_allocateClassPair(super, name, 0)
+	if c == nil {
+		return nil
+	}
+	ok := class_addIvar(c, TOKEN_IVAR, ivar_size, 3, "^v")
+	if action {
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("menuAction:"), auto_cast imp_action, "v@:@")) && ok
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_dealloc, "v@:")) && ok
+	} else {
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_witness_dealloc, "v@:")) && ok
+	}
+	if !ok || class_getSuperclass(c) != super || class_getInstanceVariable(c, TOKEN_IVAR) == nil {
+		ObjC.objc_disposeClassPair(c)
+		return nil
+	}
+	want: rawptr
+	sel: NS.SEL
+	if action {
+		want = rawptr(imp_action)
+		sel = ObjC.sel_registerName("menuAction:")
+	} else {
+		want = rawptr(imp_witness_dealloc)
+		sel = ObjC.sel_registerName("dealloc")
+	}
+	m := class_getInstanceMethod(c, sel)
+	if m == nil || method_getImplementation(m) != want {
+		ObjC.objc_disposeClassPair(c)
+		return nil
+	}
+	ObjC.objc_registerClassPair(c)
+	iv := class_getInstanceVariable(c, TOKEN_IVAR)
+	if iv == nil || ivar_getOffset(iv) < 0 || uint(ivar_getOffset(iv)) + ivar_size > class_getInstanceSize(c) {
+		return nil // registered but unusable: never used, name stays reserved
+	}
+	return c
+}
+
+ensure_target_class :: proc() -> bool {
+	if g_target_class != nil {
+		return true
+	}
+	if !appkit_linked() {
+		return false
+	}
+	g_target_class = build_class(TARGET_CLASS_NAME, size_of(st.Token), true)
+	return g_target_class != nil
+}
+
+@(private = "package")
+g_witness_class: NS.Class
+
+ensure_witness_class :: proc() -> bool {
+	if g_witness_class != nil {
+		return true
+	}
+	g_witness_class = build_class(WITNESS_CLASS_NAME, size_of(u64), false)
+	return g_witness_class != nil
+}
+
+witness_key: u8
+
+// Associates a counting witness with `obj` (menu, image); the local reference is dropped.
+attach_witness :: proc(obj: Id, k: Kind) {
+	if !g_witness_on || obj == nil || !ensure_witness_class() {
+		return
+	}
+	raw := intrinsics.objc_send(Id, (Id)(g_witness_class), "alloc")
+	w := intrinsics.objc_send(Id, raw, "init")
+	if w == nil {
+		return
+	}
+	iv := class_getInstanceVariable(g_witness_class, TOKEN_IVAR)
+	if iv == nil {
+		intrinsics.objc_send(nil, w, "release")
+		return
+	}
+	(^u64)(rawptr(uintptr(w) + uintptr(ivar_getOffset(iv))))^ = u64(k)
+	objc_setAssociatedObject(rawptr(obj), &witness_key, rawptr(w), 1) // OBJC_ASSOCIATION_RETAIN_NONATOMIC
+	intrinsics.objc_send(nil, w, "release")
+}
+
+make_target :: proc(tok: st.Token) -> Id {
+	if fault() || !ensure_target_class() {
+		return nil
+	}
+	raw := intrinsics.objc_send(Id, (Id)(g_target_class), "alloc")
+	t := own(.Target, intrinsics.objc_send(Id, raw, "init"))
+	if t == nil {
+		return nil
+	}
+	if p := token_slot(t); p != nil {
+		p^ = tok
+	} else {
+		release(.Target, t)
+		return nil
+	}
+	return t
+}
+
+// ---- menu ---------------------------------------------------------------------------------
+
+make_row :: proc(g: ^Graph, f: st.Flat, sel: NS.SEL) -> Id {
+	if fault() {
+		return nil
+	}
+	if f.kind == .Separator {
+		sep := intrinsics.objc_send(Id, class_id("NSMenuItem"), "separatorItem")
+		return own(.Menu_Item, retain_plain(sep))
+	}
+	title := ns_string(f.title)
+	if title == nil {
+		return nil
+	}
+	defer release(.String, title)
+	raw := intrinsics.objc_send(Id, class_id("NSMenuItem"), "alloc")
+	item := own(.Menu_Item, intrinsics.objc_send(Id, raw, "initWithTitle:action:keyEquivalent:", title, sel, g.empty))
+	return item
+}
+
+// Takes +1 ownership of a +0 result (counted by the caller's `own`).
+retain_plain :: proc(o: Id) -> Id {
+	if o == nil {
+		return nil
+	}
+	intrinsics.objc_send(Id, o, "retain")
+	return o
+}
+
+// Builds the menu, target and row table of one revision into `g` (not yet installed).
+// On false the caller destroys the partial graph.
+build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
+	if plan.n == 0 {
+		return true
+	}
+	g.target = make_target(tok)
+	if g.target == nil {
+		return false
+	}
+	if fault() {
+		return false
+	}
+	raw := intrinsics.objc_send(Id, class_id("NSMenu"), "alloc")
+	g.menu = own(.Menu, intrinsics.objc_send(Id, raw, "initWithTitle:", g.empty))
+	if g.menu == nil {
+		return false
+	}
+	attach_witness(g.menu, .Menu)
+	intrinsics.objc_send(nil, g.menu, "setAutoenablesItems:", bool(false))
+	sel := ObjC.sel_registerName("menuAction:")
+	for i in 0 ..< plan.n {
+		f := plan.rows[i]
+		item := make_row(g, f, sel)
+		if item == nil {
+			return false
+		}
+		g.rows[i] = item
+		g.nrows = i + 1
+		if f.kind == .Action {
+			intrinsics.objc_send(nil, item, "setTarget:", g.target)
+			intrinsics.objc_send(nil, item, "setEnabled:", bool(f.enabled))
+			intrinsics.objc_send(nil, item, "setState:", NS.Integer(1 if f.checked else 0))
+		}
+		intrinsics.objc_send(nil, g.menu, "addItem:", item)
+	}
+	return true
+}
+
+// Builds every fallible object of a revision off the live graph.
+build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> bool {
+	g.empty = ns_string("")
+	if g.empty == nil {
+		return false
+	}
+	g.has_ttl = len(spec.title) > 0
+	if g.has_ttl {
+		g.title = ns_string(spec.title)
+		if g.title == nil {
+			return false
+		}
+	}
+	if len(spec.tooltip) > 0 {
+		g.tip = ns_string(spec.tooltip)
+		if g.tip == nil {
+			return false
+		}
+	}
+	if !st.icon_absent(spec.icon) {
+		space := ns_string("NSCalibratedRGBColorSpace")
+		if space == nil {
+			return false
+		}
+		g.image = make_image(spec.icon, space)
+		release(.String, space)
+		if g.image == nil {
+			return false
+		}
+		g.has_img = true
+		attach_witness(g.image, .Image)
+	}
+	return build_menu(g, plan, tok)
+}
+
+// Installs prepared fields with void setters. No allocation or recoverable branch.
+install_graph :: proc(item: Id, button: Id, g: ^Graph) {
+	intrinsics.objc_send(nil, button, "setTitle:", g.title if g.title != nil else g.empty)
+	intrinsics.objc_send(nil, button, "setToolTip:", g.tip)
+	intrinsics.objc_send(nil, button, "setImage:", g.image)
+	pos := IMAGE_NONE
+	if g.has_img {
+		pos = IMAGE_LEFT if g.has_ttl else IMAGE_ONLY
+	}
+	intrinsics.objc_send(nil, button, "setImagePosition:", NS.Integer(pos))
+	intrinsics.objc_send(nil, item, "setMenu:", g.menu)
+}
+
+// NSApp when it exists. Never creates the shared application.
+existing_app :: proc() -> Id {
+	p := dlsym(rawptr(~uintptr(1)), "NSApp") // RTLD_DEFAULT
+	if p == nil {
+		return nil
+	}
+	return (^Id)(p)^
+}
