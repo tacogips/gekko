@@ -9,3 +9,5 @@ Provide tests/frame_handles/check.py, fail closed, using the local .raven/raven 
 Use tests/frame_handles/ for all new design, review and evidence documents. Read prior review and .raven/frame-handles-check.log on retries. Follow AGENTS.md, odin-coding and odin-package-design. No git writes. Keep scratch under .raven, never in the home directory. No dependencies outside existing submodules. If your own commands are refused keep writing the assigned files and mark checks unverified. The command node runs verification independently.
 
 Implement the approved design, proofs, replay, and executable gates. Repair failed verification and review issues. Preserve independent tests. Write implementation.md.
+
+Use scripts/odin_paths.py with the inherited build root and a fresh run directory. Do not override ODIN_BUILD_ROOT with a deep path under the checkout. Confirm a real Odin build before long checks. Diagnose the window/types.odin native import and gpu/native.odin pointer-cast checks against the design. Keep the Metal boundary strict. Stop on failed prerequisite builds or source checks before expensive downstream gates, retaining all checks on successful baselines.
