@@ -44,3 +44,12 @@ demand, text sprite admission and eviction, selection changes, copy
 commands and document state there. Neither application is a dependency
 of Gekko. Tests may compare against frozen fixtures without importing
 application packages.
+
+Use `gpu` for application overlays on borrowed frames. Validate the command,
+target and pixel size before opening a pass. Validate painters and the full
+draw list before encoding. Under the same autorelease pool, end each opened
+pass once, including on partial failure. The caller must discard a partially
+encoded command. Only the window owner submits and presents it. The borrowed
+handle aliases allow existing Gekko painters to share one encoder without
+wrappers or allocations. Keep native descriptor, viewport, scissor and
+completion calls inside Gekko.

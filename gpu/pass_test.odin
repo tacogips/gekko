@@ -1,0 +1,48 @@
+#+build darwin
+package gekko_gpu
+
+import "core:testing"
+import m "../metal"
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+
+@(test)
+overlay_preserves_background :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+	d := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(m.PIXEL_FORMAT, 3, 1, false)
+	d->setStorageMode(.Shared)
+	d->setUsage({.RenderTarget})
+	target := r.device->newTextureWithDescriptor(d)
+	if !testing.expect(t, target != nil) {return}
+	defer target->release()
+	cmd := r.queue->commandBuffer()
+	testing.expect_value(t, check_overlay(&r, cmd, target, {2, 1}), Pass_Error.Invalid_Target)
+	testing.expect_value(t, check_overlay(nil, cmd, target, {3, 1}), Pass_Error.Unavailable)
+	testing.expect(t, !on_complete(cmd, nil))
+	testing.expect(t, !completed(nil))
+	testing.expect(t, begin_overlay(cmd, nil) == nil)
+	ok, _ := encode_quads(&r, cmd, overlay_pass(target), 3, 1, nil, {0, 0, 1, 1})
+	if !testing.expect(t, ok) {return}
+	testing.expect_value(t, check_overlay(&r, cmd, target, {3, 1}), Pass_Error.None)
+	pass := overlay_pass(target)
+	testing.expect(t, color_target(pass) == target)
+	enc := begin_overlay(cmd, pass)
+	if !testing.expect(t, enc != nil) {return}
+	quads := [1]Quad{{bounds = {1, 0, 1, 1}, clip = {0, 0, 3, 1}, rgba = {1, 0, 0, 1}}}
+	emit_quads(&r, enc, {3, 1}, {3, 1}, quads[:], nil)
+	end_overlay(enc)
+	cmd->commit()
+	cmd->waitUntilCompleted()
+	testing.expect(t, completed(cmd))
+	testing.expect_value(t, check_overlay(&r, cmd, target, {3, 1}), Pass_Error.Already_Submitted)
+	pixels: [3][4]u8
+	target->getBytes_bytesPerRow_fromRegion_mipmapLevel(&pixels, 12, {origin = {}, size = {3, 1, 1}}, 0)
+	testing.expect_value(t, pixels, [3][4]u8{{255, 0, 0, 255}, {0, 0, 255, 255}, {255, 0, 0, 255}})
+}

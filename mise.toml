@@ -38,6 +38,8 @@ run = [
 depends = ["build:raven"]
 run = [
   "odin test metal -out:.raven/metal-test",
+  "MTL_DEBUG_LAYER=1 odin test gpu -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-test",
+  "MTL_DEBUG_LAYER=1 odin test gpu -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-speed",
   "odin build metal/demo -out:.raven/metal-demo",
   ".raven/raven lean prove metal/Geometry.lean",
   ".raven/raven lean prove metal/Batch.lean",
