@@ -53,10 +53,27 @@ bind_prepared :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder) -> bool {
 // Requires successful validate_prepared and bind_prepared with unchanged
 // inputs. Leaves the sprite clip active. Restore it before another painter.
 emit_prevalidated :: proc(enc: ^MTL.RenderCommandEncoder, s: ^Sprite, draw: ^Prepared_Sprite) {
+	upload_prepared_constants(enc, ([^]Sprite_Constants)(&draw.consts)[:1])
+	draw_prevalidated_at(enc, s, draw, 0)
+}
+
+// One contiguous upload per chunk. The caller preflights every placement
+// and restarts the record index at zero on each new upload.
+PREPARED_BATCH_CAP :: SPRITE_BATCH_CAP
+
+upload_prepared_constants :: proc(enc: ^MTL.RenderCommandEncoder, consts: []Sprite_Constants) {
+	if enc == nil || len(consts) == 0 || len(consts) > PREPARED_BATCH_CAP {return}
+	n := len(consts) * size_of(Sprite_Constants)
+	enc->setVertexBytes(([^]byte)(raw_data(consts))[:n], 0)
+}
+
+// Requires index < the number of records in the last upload. The vertex
+// shader selects its record with vertex_id / 4 and its corner with % 4.
+draw_prevalidated_at :: proc(enc: ^MTL.RenderCommandEncoder, s: ^Sprite, draw: ^Prepared_Sprite, index: int) {
+	if enc == nil || s == nil || s.texture == nil || draw == nil || index < 0 || index >= PREPARED_BATCH_CAP {return}
 	sc := draw.scissor
-	enc->setVertexBytes(([^]byte)(&draw.consts)[:size_of(Sprite_Constants)], 0)
 	enc->setFragmentTexture(s.texture, 0)
 	enc->setScissorRect({NS.UInteger(sc[0]), NS.UInteger(sc[1]),
 	                     NS.UInteger(sc[2] - sc[0]), NS.UInteger(sc[3] - sc[1])})
-	enc->drawPrimitives(.TriangleStrip, 0, 4)
+	enc->drawPrimitives(.TriangleStrip, NS.UInteger(4 * index), 4)
 }
