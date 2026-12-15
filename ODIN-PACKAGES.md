@@ -30,3 +30,17 @@ mise exec -- python "$deps" metal --forbid ui --forbid window
 mise exec -- python "$deps" bridge --require ui --require metal
 mise exec -- python "$deps" window --require metal --forbid bridge
 ```
+
+## Platform boundary
+
+Gekko provides low-level GPUI capabilities and convenient Odin interfaces
+for macOS. Keep texture upload, encoding into borrowed render passes,
+text conversion and AppKit pasteboard access independent of application
+types. Document thread, allocation and GPU completion requirements at
+the public interface. Tests of clipboard I/O use a private pasteboard.
+
+Both applications use Emaki for shared application behavior. Keep page
+demand, text sprite admission and eviction, selection changes, copy
+commands and document state there. Neither application is a dependency
+of Gekko. Tests may compare against frozen fixtures without importing
+application packages.
