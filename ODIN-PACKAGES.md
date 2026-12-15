@@ -21,7 +21,7 @@ metal. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only
 import alone does not justify moving the rendering code.
 
-Run `mise run verify:packages` to check all seven packages. For individual checks use the following commands.
+Run `mise run verify:packages` to check package boundaries. For individual checks use the following commands.
 
 ```sh
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -33,17 +33,16 @@ mise exec -- python "$deps" window --require metal --forbid bridge
 
 ## Platform boundary
 
-Gekko provides low-level GPUI capabilities and convenient Odin interfaces
-for macOS. Keep texture upload, encoding into borrowed render passes,
-text conversion and AppKit pasteboard access independent of application
-types. Document thread, allocation and GPU completion requirements at
-the public interface. Tests of clipboard I/O use a private pasteboard.
+Gekko is a general-purpose UI framework. The public layer owns the
+mechanisms for scene construction, layout, invalidation, input routing,
+text and window lifetime. Keep the renderer and all native GPU operations
+behind that layer. A new application must be able to use Gekko directly.
 
-Both applications use Emaki for shared application behavior. Keep page
-demand, text sprite admission and eviction, selection changes, copy
-commands and document state there. Neither application is a dependency
-of Gekko. Tests may compare against frozen fixtures without importing
-application packages.
+For example, the framework routes a pointer event and identifies the
+target. A toolkit interprets the drag as a text selection. An application
+decides what the selection means for a document. Keep controls, document
+state and product commands outside Gekko. Never import a consumer package
+for a demo or test. Frozen test inputs may be used as independent oracles.
 
 Use `gpu` for application overlays on borrowed frames. Validate the command,
 target and pixel size before opening a pass. Validate painters and the full

@@ -1,8 +1,25 @@
 # Gekko
 
-Native Odin UI toolkit for Emaki and Bukko. Targets Odin dev-2026-12.
+Gekko is a GPU-accelerated UI framework for Odin. Use it directly to build
+an application or as the foundation for a widget toolkit. The current
+backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 
-Gekko currently targets macOS only, with AppKit and Metal.
+## Framework boundary
+
+- `ui` records a scene, resolves hits and routes focus and pointer capture.
+  `window` owns the native event loop and presentation. `ime` connects
+  platform text input to application state.
+- `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
+  The Metal implementation lives inside Gekko. Consumers should use
+  Gekko operations on borrowed handles and leave native calls to Gekko.
+- A toolkit can build reusable controls, editing surfaces and interaction
+  policies on top. Applications choose their own components and data model.
+  Neither a toolkit nor a specific application is required to use Gekko.
+
+[GPUI](https://gpui.rs/) is the reference for the framework's scope.
+The longer-term goal includes state-driven views, layout and invalidation.
+Today callers can build scenes explicitly. The examples below describe
+the APIs available now.
 
 ## Metal renderer
 
