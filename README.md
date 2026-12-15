@@ -13,6 +13,11 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 - `ui` records a scene, resolves hits and routes focus and pointer capture.
   `window` owns the native event loop and presentation. `ime` connects
   platform text input to application state.
+- [`scene_paint`](scene_paint/design.md) draws a committed UI scene and its
+  ordered, clipped text labels in one render pass. Window presentation and
+  offscreen capture share the same rendering path. See the
+  [consumer example](scene_paint/consumer/main.odin) and run
+  `mise run test:scene-paint` to verify the painter.
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.

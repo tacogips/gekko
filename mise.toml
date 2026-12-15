@@ -83,6 +83,11 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B gputest/check.py"
 
+[tasks."test:scene-paint"]
+description = "Verify text composition, capture, native presentation and scene painter lifetime"
+depends = ["build:raven"]
+run = "python -B scene_paint/check.py"
+
 [tasks."test:layout"]
 depends = ["build:raven"]
 run = "python -B layout/check.py"
@@ -92,7 +97,7 @@ depends = ["build:raven"]
 run = "python -B status_item/check.py"
 
 [tasks.test]
-depends = ["verify:packages", "test:status-item", "test:layout", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -217,6 +222,8 @@ production_deps atlas --require gpu --forbid window --forbid ui
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths
 production_deps ime --require text --forbid window
+production_deps scene_paint --require bridge --require text --require window --forbid gputest --forbid gpu
+production_deps scene_paint/consumer --require scene_paint --forbid gputest
 production_deps pasteboard --require text --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window

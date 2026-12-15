@@ -1,0 +1,22 @@
+{
+  "_comment": "Compile each file alone: odin check scene_paint/probes/<file> -file -vet (hooks NOT defined). ok.odin must pass; every fail_*.odin must fail with a diagnostic matching diag_regex (case-insensitive, dot matches newline). Symbol names are matched as whole words next to a not-declared/undeclared/private/not-exported phrase.",
+  "ok.odin": {"symbol": "", "diag_regex": ""},
+  "fail_private_layout_for.odin": {"symbol": "layout_for", "diag_regex": "(layout_for.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*layout_for)"},
+  "fail_private_first_failure.odin": {"symbol": "first_failure", "diag_regex": "(first_failure.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*first_failure)"},
+  "fail_private_plan_storage.odin": {"symbol": "plan_storage", "diag_regex": "(plan_storage.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*plan_storage)"},
+  "fail_type_state.odin": {"symbol": "State", "diag_regex": "(\\bState\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bState\\b)"},
+  "fail_type_slot.odin": {"symbol": "Slot", "diag_regex": "(\\bSlot\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bSlot\\b)"},
+  "fail_type_key.odin": {"symbol": "Key", "diag_regex": "(\\bKey\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bKey\\b)"},
+  "fail_flag.odin": {"symbol": "SCENE_PAINT_TEST_HOOKS", "diag_regex": "(SCENE_PAINT_TEST_HOOKS.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*SCENE_PAINT_TEST_HOOKS)"},
+  "fail_hooks_arm.odin": {"symbol": "hooks_arm", "diag_regex": "(hooks_arm.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*hooks_arm)"},
+  "fail_hooks_reset.odin": {"symbol": "hooks_reset", "diag_regex": "(hooks_reset.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*hooks_reset)"},
+  "fail_hooks_counts.odin": {"symbol": "hooks_counts", "diag_regex": "(hooks_counts.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*hooks_counts)"},
+  "fail_observe.odin": {"symbol": "observe", "diag_regex": "(\\bobserve\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bobserve\\b)"},
+  "fail_observe_key.odin": {"symbol": "observe_key", "diag_regex": "(observe_key.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*observe_key)"},
+  "fail_type_observation.odin": {"symbol": "Observation", "diag_regex": "(Observation.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*Observation)"},
+  "fail_type_site.odin": {"symbol": "Site", "diag_regex": "(\\bSite\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bSite\\b)"},
+  "fail_hooks_armed.odin": {"symbol": "hooks_armed", "diag_regex": "(hooks_armed.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*hooks_armed)"},
+  "fail_type_mode_observed.odin": {"symbol": "Mode_Observed", "diag_regex": "(Mode_Observed.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*Mode_Observed)"},
+  "fail_type_key_observed.odin": {"symbol": "Key_Observed", "diag_regex": "(Key_Observed.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*Key_Observed)"},
+  "fail_type_event.odin": {"symbol": "Event", "diag_regex": "(\\bEvent\\b.*(not declared|undeclared|private|not exported))|((not declared|undeclared|private|not exported).*\\bEvent\\b)"}
+}
