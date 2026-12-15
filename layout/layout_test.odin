@@ -1,3 +1,4 @@
+#+test
 package layout
 
 // Package tests. Expected values here are written from the design's worked examples and from

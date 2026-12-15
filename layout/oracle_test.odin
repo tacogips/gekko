@@ -1,3 +1,4 @@
+#+test
 package layout
 
 // Compares the public `update` with the rows Lean evaluates from the audited layout/Layout.lean.

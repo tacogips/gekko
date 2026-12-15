@@ -202,7 +202,7 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
-python "$deps" layout --forbid gpu --forbid metal --forbid window --forbid ui
+python "$deps" layout --forbid-tests-under layout --forbid gpu --forbid metal --forbid window --forbid ui
 python "$deps" ui --forbid metal --forbid window
 python "$deps" metal --forbid ui --forbid window
 python "$deps" bridge --require ui --require metal

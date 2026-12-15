@@ -1,3 +1,4 @@
+#+test
 package layout
 
 // Allocation, concurrency and bounded-work evidence.

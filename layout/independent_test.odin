@@ -1,3 +1,4 @@
+#+test
 package layout
 
 // Independent tests. Every expectation is derived from the stated inputs by arithmetic written
