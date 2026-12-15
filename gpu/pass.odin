@@ -18,6 +18,7 @@ Clear_Color :: MTL.ClearColor
 
 rect_valid :: m.rect_valid
 color_valid :: m.color_valid
+quad_pixel_box :: m.quad_pixel_box
 emit_quads :: m.emit_quads
 encode_quads :: m.encode_quads
 

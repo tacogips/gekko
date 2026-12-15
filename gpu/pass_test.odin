@@ -21,8 +21,15 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	d->setUsage({.RenderTarget})
 	target := r.device->newTextureWithDescriptor(d)
 	if !testing.expect(t, target != nil) {return}
-	defer target->release()
+	defer release_texture(&target)
+	device := retain_device(borrow_device(&r))
+	testing.expect(t, device == r.device)
+	release_device(&device)
+	release_device(&device)
+	testing.expect(t, device == nil && borrow_device(nil) == nil)
+	testing.expect(t, owns_texture(&r, target) && !owns_texture(nil, target))
 	cmd := r.queue->commandBuffer()
+	testing.expect(t, owns_command(&r, cmd) && !owns_command(&r, nil))
 	testing.expect_value(t, check_overlay(&r, cmd, target, {2, 1}), Pass_Error.Invalid_Target)
 	testing.expect_value(t, check_overlay(nil, cmd, target, {3, 1}), Pass_Error.Unavailable)
 	testing.expect(t, !on_complete(cmd, nil))
@@ -35,6 +42,10 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	testing.expect(t, color_target(pass) == target)
 	enc := begin_overlay(cmd, pass)
 	if !testing.expect(t, enc != nil) {return}
+	size, valid := encoder_extent(&r, enc, target)
+	testing.expect(t, valid && size == [2]int{3, 1})
+	_, missing := encoder_extent(&r, enc, nil)
+	testing.expect(t, !missing)
 	quads := [1]Quad{{bounds = {1, 0, 1, 1}, clip = {0, 0, 3, 1}, rgba = {1, 0, 0, 1}}}
 	emit_quads(&r, enc, {3, 1}, {3, 1}, quads[:], nil)
 	end_overlay(enc)
