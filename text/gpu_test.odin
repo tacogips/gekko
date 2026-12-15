@@ -631,3 +631,64 @@ gpu_painter_rejects_invalid_use :: proc(t: ^testing.T) {
 	testing.expect_value(t, pl.origin.x, int(math.floor(20.25 * 2 + 0.5)) + f.bitmap.left)
 	testing.expect_value(t, pl.origin.y, int(math.floor(44.5 * 2 + 0.5)) + f.bitmap.top)
 }
+
+@(test)
+retained_sprite_matches_immediate_pixels :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+	f: Fixture
+	if !fixture_init(t, &g, &f, "Fg", 28, FG, {2, 2}) {return}
+	defer fixture_destroy(&f)
+	draws := [?]Draw{{sprite = &f.sprite, baseline = {20.25, 44.5}, clip = {26, 22, 18, 31}}}
+	w, h := 320, 128
+	pixels := [2]int{w, h}
+	prepared, visible, err := prepare_sprite(draws[0], {LW, LH}, pixels, {2, 2})
+	if !testing.expect(t, visible && err == .None) {return}
+	if !testing.expect_value(t, validate_prepared(&g.painter, &f.sprite, &prepared, pixels), Error.None) {return}
+	for bounds in ([][4]int{{-1,0,1,1}, {0,0,0,1}, {0,0,1,0}, {0,0,w+1,h}, {0,0,w,h+1}}) {
+		bad := prepared
+		bad.scissor = bounds
+		testing.expect_value(t, validate_prepared(&g.painter, &f.sprite, &bad, pixels), Error.Bad_Input)
+	}
+	bad := prepared
+	bad.consts.size.x += 1
+	testing.expect_value(t, validate_prepared(&g.painter, &f.sprite, &bad, pixels), Error.Bad_Input)
+	testing.expect(t, !bind_prepared(&g.painter, nil))
+	clear := MTL.ClearColor{0,0,0,1}
+	ref, ok := render(t, &g, LW, LH, w, h, clear, draws[:])
+	if !ok {return}
+	defer image_destroy(&ref)
+	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
+	td->setUsage({.RenderTarget})
+	td->setStorageMode(.Shared)
+	tex := g.renderer.device->newTextureWithDescriptor(td)
+	if !testing.expect(t, tex != nil) {return}
+	defer tex->release()
+	pass := MTL.RenderPassDescriptor.renderPassDescriptor()
+	color := pass->colorAttachments()->object(0)
+	color->setTexture(tex)
+	color->setLoadAction(.Clear)
+	color->setStoreAction(.Store)
+	color->setClearColor(clear)
+	cmd := g.renderer.queue->commandBuffer()
+	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	if !testing.expect(t, enc != nil) {return}
+	if testing.expect(t, bind_prepared(&g.painter, enc)) {
+		emit_prevalidated(enc, &f.sprite, &prepared)
+	}
+	enc->endEncoding()
+	cmd->commit()
+	cmd->waitUntilCompleted()
+	if !testing.expect(t, cmd->status() == .Completed) {return}
+	got := make([]byte, w*h*4)
+	defer delete(got)
+	tex->getBytes_bytesPerRow_fromRegion_mipmapLevel(raw_data(got), NS.UInteger(w*4), {origin={},size={NS.UInteger(w),NS.UInteger(h),1}}, 0)
+	ink := false
+	for b, i in got {
+		if b != ref.pixels[i] {testing.expectf(t, false, "pixel byte %d differs", i);return}
+		if i%4 != 3 && b != 0 {ink = true}
+	}
+	testing.expect(t, ink)
+}

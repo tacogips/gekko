@@ -53,3 +53,7 @@ encoder_extent :: proc(r: ^Renderer, enc: ^Encoder, target: ^Target) -> ([2]int,
 	if w == 0 || h == 0 || uint(w) > uint(max(int)) || uint(h) > uint(max(int)) {return {}, false}
 	return {int(w), int(h)}, true
 }
+
+owns_encoder :: proc(r: ^Renderer, enc: ^Encoder) -> bool {
+	return r != nil && enc != nil && r.device != nil && enc->device() == r.device
+}

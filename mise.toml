@@ -110,6 +110,7 @@ run = [
   ".raven/raven lean prove text/Index.lean",
   ".raven/raven lean prove text/Composite.lean",
   ".raven/raven lean prove text/Placement.lean",
+  ".raven/raven lean prove text/Prepared.lean",
   ".raven/raven lean prove text/Interleave.lean",
   ".raven/raven lean prove text/Styled.lean",
 ]
