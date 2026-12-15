@@ -1,0 +1,586 @@
+#+build darwin
+package gekko_pixel_buffer
+
+// Pool lifecycle, import, drawing and nonblocking retirement. Every decision comes from
+// `decisions`; this file observes native facts, hands them to the reducer and executes the
+// returned effects exactly once. No call waits for the GPU.
+
+import "base:intrinsics"
+import "base:runtime"
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+import "../gpu"
+import dec "decisions"
+
+@(private)
+Lease :: struct {
+	input:   rawptr, // CVPixelBufferRef +1
+	wrapper: rawptr, // CVMetalTextureRef +1, Direct only
+	texture: ^MTL.Texture, // borrowed from wrapper (Direct) or owned +1 (Copy)
+	command: ^gpu.Command, // +1 once drawn
+	src_id:  u32,
+}
+
+@(private)
+Native :: struct {
+	allocator:     runtime.Allocator,
+	device:        ^gpu.Device,
+	cache:         rawptr,
+	straight:      ^MTL.RenderPipelineState,
+	premultiplied: ^MTL.RenderPipelineState,
+	dec:           dec.State,
+	leases:        [dec.MAX_SLOTS]Lease,
+}
+
+// Process-wide epoch high-water mark. Ticket owners are drawn from it.
+@(private)
+last_epoch: u64
+
+@(private)
+native_of :: proc(p: ^Pool) -> ^Native {
+	return (^Native)(p.state)
+}
+
+// Owner and reentry guard. A bound pool must be used at its own address on its own thread.
+@(private)
+enter :: proc(p: ^Pool) -> (st: Status, n: ^Native) {
+	if p == nil {return .Owner, nil}
+	if p.self != nil && (p.self != p || p.thread != thread_id()) {return .Owner, nil}
+	if p.busy {return .Busy, nil}
+	if p.self == nil || p.state == nil {return .Closed, nil}
+	p.busy = true
+	return .Ok, native_of(p)
+}
+
+@(private)
+leave :: proc(p: ^Pool) {
+	p.busy = false
+}
+
+@(private)
+to_dec_ticket :: proc "contextless" (t: Ticket) -> dec.Ticket {
+	return {owner = t.owner, generation = t.generation, slot = t.slot}
+}
+
+@(private)
+from_dec_ticket :: proc "contextless" (t: dec.Ticket) -> Ticket {
+	return {owner = t.owner, generation = t.generation, slot = t.slot}
+}
+
+// ---- init and destroy -----------------------------------------------------------------------
+
+// Transactional: either a complete pool or a zero Pool. A failure after epoch reservation burns
+// that epoch. Reentry and live pools return Busy.
+init :: proc(p: ^Pool, r: ^gpu.Renderer, capacity: int, allocator := context.allocator) -> Status {
+	if p == nil {return .Owner}
+	if p.self != nil {
+		if p.self != p || p.thread != thread_id() {return .Owner}
+		return .Busy
+	}
+	p.self = p
+	p.thread = thread_id()
+	p.busy = true
+	ok := false
+	defer {
+		if ok {
+			p.busy = false
+		} else {
+			p^ = {}
+		}
+	}
+	NS.scoped_autoreleasepool()
+
+	step := dec.Step {
+		op             = .Init,
+		capacity_arg   = u64(capacity) if capacity > 0 else 0,
+		renderer_ready = gpu.ready(r),
+	}
+	// Preflight against a scratch state. Rejections reserve nothing.
+	scratch := dec.State {
+		last_epoch = intrinsics.atomic_load(&last_epoch),
+	}
+	if pre := dec.apply(&scratch, step); pre.status != .Ok {return status_of(pre.status)}
+
+	id: u64
+	for {
+		seen := intrinsics.atomic_load(&last_epoch)
+		if seen == max(u64) {return .Exhausted}
+		if _, swapped := intrinsics.atomic_compare_exchange_strong(&last_epoch, seen, seen + 1); swapped {
+			id = seen + 1
+			break
+		}
+	}
+
+	// Prepare obligations in order: storage, device, cache, pipeline A, pipeline B.
+	failed_at: u8
+	n: ^Native
+	if !should_fail(&faults.storage) {
+		n, _ = new(Native, allocator)
+	}
+	if n == nil {
+		failed_at = 1
+	} else {
+		bump(&totals.state_made)
+		n.allocator = allocator
+		n.device = gpu.retain_device(gpu.borrow_device(r))
+		bump(&totals.device_retained)
+		failed_at = prepare_cache_and_pipelines(n)
+	}
+	if failed_at != 0 {
+		rollback_init(n, failed_at)
+		fail := dec.State{last_epoch = id - 1}
+		fail_step := step
+		fail_step.init_fail_at = failed_at
+		return status_of(dec.apply(&fail, fail_step).status)
+	}
+	n.dec = {
+		last_epoch = id - 1,
+	}
+	dec.apply(&n.dec, step)
+	p.state = n
+	ok = true
+	return .Ok
+}
+
+// Obligations 3, 4 and 5. Returns the 1-based obligation that failed, or 0.
+@(private)
+prepare_cache_and_pipelines :: proc(n: ^Native) -> u8 {
+	attrs := make_texture_attributes()
+	cache: rawptr
+	rc: i32 = -1
+	if attrs != nil && !should_fail(&faults.cache) {
+		rc = CVMetalTextureCacheCreate(nil, nil, rawptr(n.device), attrs, &cache)
+	}
+	if attrs != nil {CFRelease(attrs)}
+	if rc != 0 || cache == nil {return 3}
+	n.cache = cache
+	bump(&totals.cache_made)
+	straight, premultiplied, failed := make_pipelines(n.device, &faults)
+	if failed != 0 {return failed}
+	n.straight = straight
+	n.premultiplied = premultiplied
+	bump(&totals.pipelines_made, 2)
+	return 0
+}
+
+// Reverse every acquired prefix. `failed_at` is the obligation that did not complete.
+@(private)
+rollback_init :: proc(n: ^Native, failed_at: u8) {
+	if n == nil {return}
+	if n.cache != nil {
+		CVMetalTextureCacheFlush(n.cache, 0)
+		bump(&totals.flushes)
+		CFRelease(n.cache)
+		n.cache = nil
+		bump(&totals.cache_released)
+	}
+	if n.device != nil {
+		gpu.release_device(&n.device)
+		bump(&totals.device_released)
+	}
+	allocator := n.allocator
+	free(n, allocator)
+	bump(&totals.state_released)
+}
+
+// Refuses while any slot is live. Returns Ok once resources are released or when empty.
+destroy :: proc(p: ^Pool) -> Status {
+	if p == nil {return .Owner}
+	if p.self == nil {return .Ok}
+	if p.self != p || p.thread != thread_id() {return .Owner}
+	if p.busy {return .Busy}
+	p.busy = true
+	clear_all := false
+	defer {
+		if clear_all {
+			p^ = {}
+		} else {
+			p.busy = false
+		}
+	}
+	NS.scoped_autoreleasepool()
+	n := native_of(p)
+	res := dec.apply(&n.dec, dec.Step{op = .Destroy})
+	if res.status != .Ok {return status_of(res.status)}
+	if res.fx.pool_rel > 0 {
+		CVMetalTextureCacheFlush(n.cache, 0)
+		bump(&totals.flushes)
+		if n.straight != nil {n.straight->release()}
+		if n.premultiplied != nil {n.premultiplied->release()}
+		bump(&totals.pipelines_released, 2)
+		CFRelease(n.cache)
+		bump(&totals.cache_released)
+		gpu.release_device(&n.device)
+		bump(&totals.device_released)
+		allocator := n.allocator
+		free(n, allocator)
+		bump(&totals.state_released)
+	}
+	clear_all = true
+	return .Ok
+}
+
+// ---- acquire --------------------------------------------------------------------------------
+
+@(private)
+check_texture :: proc(n: ^Native, tex: ^MTL.Texture, w, h: u64) -> dec.Acquire_Fail {
+	if tex->device() != n.device {return .Device}
+	if tex->pixelFormat() != .BGRA8Unorm || tex->textureType() != ._2D {return .Layout}
+	if u64(tex->width()) != w || u64(tex->height()) != h {return .Layout}
+	if tex->sampleCount() != 1 || tex->arrayLength() != 1 || tex->mipmapLevelCount() != 1 {return .Layout}
+	if .ShaderRead not_in tex->usage() || bool(tex->isFramebufferOnly()) {return .Layout}
+	if tex->storageMode() == .Memoryless {return .Layout}
+	if tex->parentTexture() != nil || tex->buffer() != nil {return .Layout}
+	return .None
+}
+
+@(private)
+texture_surface :: proc(tex: ^MTL.Texture) -> rawptr {
+	return transmute(rawptr)(tex->iosurface())
+}
+
+// Map the source's IOSurface through the cache. No lock, CPU access, staging or copy.
+@(private)
+import_direct :: proc(n: ^Native, input: rawptr, w, h: u64) -> (lease: Lease, fail: dec.Acquire_Fail, partial: bool) {
+	wrapper: rawptr
+	rc: i32
+	bump(&totals.mapping_attempts)
+	if should_fail(&faults.wrapper) {
+		rc = CV_RETURN_ALLOCATION_FAILED
+	} else {
+		rc = CVMetalTextureCacheCreateTextureFromImage(nil, n.cache, input, nil, MTL_BGRA8_UNORM, uint(w), uint(h), 0, &wrapper)
+	}
+	if rc != 0 || wrapper == nil {
+		if wrapper != nil {CFRelease(wrapper)}
+		code := dec.Acquire_Fail.Mapping
+		if rc == CV_RETURN_ALLOCATION_FAILED {code = .Allocation}
+		return {}, code, false
+	}
+	bump(&totals.wrapper_made)
+	partial = true
+	raw := CVMetalTextureGetTexture(wrapper)
+	if should_fail(&faults.nil_get) {raw = nil}
+	drop := proc(wrapper: rawptr) {
+		CFRelease(wrapper)
+		bump(&totals.wrapper_released)
+	}
+	if raw == nil {
+		drop(wrapper)
+		return {}, .Mapping, true
+	}
+	tex := (^MTL.Texture)(raw)
+	if f := check_texture(n, tex, w, h); f != .None {
+		drop(wrapper)
+		return {}, f, true
+	}
+	src_surf := CVPixelBufferGetIOSurface(input)
+	tex_surf := texture_surface(tex)
+	src_id: u32
+	if src_surf != nil {src_id = IOSurfaceGetID(src_surf)}
+	same := tex_surf != nil && src_surf != nil && src_id != 0 && (tex_surf == src_surf || IOSurfaceGetID(tex_surf) == src_id)
+	if tex->iosurfacePlane() != 0 || !same {
+		drop(wrapper)
+		return {}, .Layout, true
+	}
+	return Lease{input = input, wrapper = wrapper, texture = tex, src_id = src_id}, .None, true
+}
+
+// One checked synchronous upload for a source without an IOSurface.
+@(private)
+import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (lease: Lease, fail: dec.Acquire_Fail, partial: bool) {
+	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(w), NS.UInteger(h), false)
+	if td == nil {return {}, .Allocation, false}
+	td->setUsage({.ShaderRead})
+	mode := MTL.StorageMode.Managed
+	if bool(n.device->hasUnifiedMemory()) {mode = .Shared}
+	td->setStorageMode(mode)
+	tex: ^MTL.Texture
+	if !should_fail(&faults.texture) {
+		tex = n.device->newTextureWithDescriptor(td)
+	}
+	if tex == nil {return {}, .Allocation, false}
+	bump(&totals.upload_made)
+	release_tex := proc(t: ^^MTL.Texture) {
+		gpu.release_texture(t)
+		bump(&totals.upload_released)
+	}
+	if f := check_texture(n, tex, w, h); f != .None {
+		release_tex(&tex)
+		return {}, f, true
+	}
+	rc := CVPixelBufferLockBaseAddress(input, CV_LOCK_READ_ONLY)
+	if should_fail(&faults.lock) {
+		if rc == 0 {CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)}
+		rc = -1
+	}
+	if rc != 0 {
+		release_tex(&tex)
+		return {}, .Access, true
+	}
+	bump(&totals.locks)
+	base := CVPixelBufferGetBaseAddress(input)
+	if should_fail(&faults.base) {base = nil}
+	if base == nil {
+		CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
+		bump(&totals.unlocks)
+		release_tex(&tex)
+		return {}, .Access, true
+	}
+	bump(&totals.base_reads)
+	region := MTL.Region {
+		origin = {0, 0, 0},
+		size   = {NS.UInteger(w), NS.UInteger(h), 1},
+	}
+	tex->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, base, NS.UInteger(pitch))
+	bump(&totals.upload_calls)
+	bump(&totals.upload_bytes, 4 * w * h)
+	unlock_rc := CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
+	bump(&totals.unlocks)
+	if should_fail(&faults.unlock) {unlock_rc = -1}
+	if unlock_rc != 0 {
+		release_tex(&tex)
+		return {}, .Access, true
+	}
+	return Lease{input = input, texture = tex}, .None, true
+}
+
+// Lease the borrowed buffer into the lowest vacant slot. The producer may release its own
+// reference immediately on return: the pool holds its own retain until the ticket is retired.
+acquire :: proc(p: ^Pool, source: Buffer, policy: Policy = .Direct_Only) -> (Image, Status) {
+	st, n := enter(p)
+	if st != .Ok {return {}, st}
+	defer leave(p)
+	NS.scoped_autoreleasepool()
+
+	step := dec.Step {
+		op         = .Acquire,
+		source_nil = source == nil,
+	}
+	plan: dec.Layout_Plan
+	obs: Layout_Obs
+	if source != nil {
+		obs = observe_layout(rawptr(source))
+		plan = dec.plan_layout({
+			fourcc      = obs.fourcc,
+			planar      = obs.planar,
+			planes      = obs.planes,
+			width       = obs.width,
+			height      = obs.height,
+			extended    = obs.extended,
+			pitch       = obs.pitch,
+			data_size   = obs.data_size,
+			has_surface = obs.has_surface && !faults.no_surface,
+			policy      = u8(policy),
+		})
+		step.layout_status = plan.status
+		step.layout_path = plan.path
+	}
+	// Preflight on a copy: a rejection leaves the pool and all leases untouched.
+	scratch := n.dec
+	pre := dec.apply(&scratch, step)
+	if pre.status != .Ok {return {}, status_of(pre.status)}
+	slot := int(pre.index)
+
+	CFRetain(rawptr(source))
+	bump(&totals.input_retained)
+	lease: Lease
+	fail: dec.Acquire_Fail
+	partial: bool
+	switch plan.path {
+	case .Direct:
+		lease, fail, partial = import_direct(n, rawptr(source), obs.width, obs.height)
+	case .Copy:
+		lease, fail, partial = import_copy(n, rawptr(source), obs.width, obs.height, obs.pitch)
+	case .None:
+		fail = .Layout
+	}
+	step.acquire_fail = fail
+	step.partial_image = partial
+	res := dec.apply(&n.dec, step)
+	if fail != .None {
+		CFRelease(rawptr(source))
+		bump(&totals.input_released)
+		if res.fx.flush > 0 {
+			CVMetalTextureCacheFlush(n.cache, 0)
+			bump(&totals.flushes)
+			bump(&totals.mapping_rollbacks)
+		}
+		return {}, status_of(res.status)
+	}
+	n.leases[slot] = lease
+	return Image {
+			ticket = from_dec_ticket(res.ticket),
+			size   = {int(obs.width), int(obs.height)},
+			path   = Path(u8(res.path)),
+		}, .Ok
+}
+
+// ---- retirement -----------------------------------------------------------------------------
+
+@(private)
+observe_command :: proc(n: ^Native, t: Ticket) -> dec.Cmd_Obs {
+	if u64(t.slot) >= u64(n.dec.capacity) {return .Not_Enqueued}
+	c := n.leases[t.slot].command
+	if c == nil {return .Not_Enqueued}
+	#partial switch c->status() {
+	case .NotEnqueued:
+		return .Not_Enqueued
+	case .Enqueued, .Committed, .Scheduled:
+		return .Submitted
+	case .Completed:
+		return .Completed
+	case .Error:
+		return .Error
+	}
+	return .Unknown
+}
+
+// Execute the release effects of one retired slot in the order command, image, input, flush.
+@(private)
+retire_slot :: proc(n: ^Native, i: int, fx: dec.Effects) {
+	lease := &n.leases[i]
+	if fx.cmd_rel > 0 && lease.command != nil {
+		lease.command->release()
+		bump(&totals.command_released)
+	}
+	if fx.image_rel > 0 {
+		if lease.wrapper != nil {
+			lease.texture = nil
+			CFRelease(lease.wrapper)
+			bump(&totals.wrapper_released)
+		} else if lease.texture != nil {
+			gpu.release_texture(&lease.texture)
+			bump(&totals.upload_released)
+		}
+	}
+	if fx.input_rel > 0 {
+		CFRelease(lease.input)
+		bump(&totals.input_released)
+	}
+	if fx.flush > 0 {
+		CVMetalTextureCacheFlush(n.cache, 0)
+		bump(&totals.flushes)
+	}
+	if fx.submit > 0 {bump(&totals.submits_observed)}
+	lease^ = {}
+}
+
+// Release a Ready image, or a Bound one whose command is definitively discarded.
+// In_Flight work or a command that is not NotEnqueued returns Phase.
+cancel :: proc(p: ^Pool, t: Ticket) -> Status {
+	st, n := enter(p)
+	if st != .Ok {return st}
+	defer leave(p)
+	NS.scoped_autoreleasepool()
+	step := dec.Step {
+		op     = .Cancel,
+		ticket = to_dec_ticket(t),
+		cmd    = observe_command(n, t),
+	}
+	res := dec.apply(&n.dec, step)
+	if res.status == .Ok {retire_slot(n, int(t.slot), res.fx)}
+	return status_of(res.status)
+}
+
+// Nonblocking status observation. Ok means the GPU finished and the lease was released;
+// GPU_Error means it finished with an error and was released. Pending means call again later.
+poll :: proc(p: ^Pool, t: Ticket) -> Status {
+	st, n := enter(p)
+	if st != .Ok {return st}
+	defer leave(p)
+	NS.scoped_autoreleasepool()
+	step := dec.Step {
+		op     = .Poll,
+		ticket = to_dec_ticket(t),
+		cmd    = observe_command(n, t),
+	}
+	res := dec.apply(&n.dec, step)
+	if res.fx.submit > 0 {bump(&totals.submits_observed)}
+	if res.status == .Ok || res.status == .GPU_Error {
+		fx := res.fx
+		fx.submit = 0
+		retire_slot(n, int(t.slot), fx)
+	}
+	return status_of(res.status)
+}
+
+// ---- draw -----------------------------------------------------------------------------------
+
+@(private)
+draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> dec.Draw_Fail {
+	if u8(alpha) > u8(Alpha.Premultiplied) || r == nil || cmd == nil || target == nil {return .Input}
+	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
+	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) {
+		return .Device
+	}
+	if cmd->status() != .NotEnqueued {return .Phase}
+	w, h := u64(target->width()), u64(target->height())
+	if w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) {return .Target}
+	if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) != .None {return .Target}
+	if target->arrayLength() != 1 {return .Target}
+	tex := lease.texture
+	if target == tex || target->parentTexture() != nil || target->buffer() != nil ||
+	   target->rootResource() == (^MTL.Resource)(tex) {
+		return .Target
+	}
+	src_surf := texture_surface(tex)
+	target_surf := texture_surface(target)
+	if src_surf != nil && target_surf != nil {
+		src_id := lease.src_id
+		if lease.wrapper == nil {src_id = IOSurfaceGetID(src_surf)}
+		if target_surf == src_surf || (src_id != 0 && IOSurfaceGetID(target_surf) == src_id) {return .Target}
+	}
+	return .None
+}
+
+// Sample the whole source over the whole target, preserving existing target content. The
+// target must already hold valid color and have no open encoder. One draw per ticket.
+draw :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> Status {
+	st, n := enter(p)
+	if st != .Ok {return st}
+	defer leave(p)
+	NS.scoped_autoreleasepool()
+
+	step := dec.Step {
+		op     = .Draw,
+		ticket = to_dec_ticket(t),
+	}
+	// Ticket and phase gate first, on a copy.
+	scratch := n.dec
+	if pre := dec.apply(&scratch, step); pre.status != .Ok {return status_of(pre.status)}
+	lease := &n.leases[t.slot]
+
+	fail := draw_preflight(n, lease, r, cmd, target, alpha)
+	if fail == .None {fail = encode_draw(n, lease, r, cmd, target, alpha)}
+	step.draw_fail = fail
+	res := dec.apply(&n.dec, step)
+	if res.status == .Ok && res.fx.cmd_acq > 0 {
+		cmd->retain()
+		lease.command = cmd
+		bump(&totals.command_retained)
+	}
+	return status_of(res.status)
+}
+
+@(private)
+encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> dec.Draw_Fail {
+	pass: ^gpu.Pass
+	if !should_fail(&faults.pass) {pass = gpu.overlay_pass(target)}
+	if pass == nil {return .Encoding}
+	enc: ^gpu.Encoder
+	if !should_fail(&faults.encoder) {enc = gpu.begin_overlay(cmd, pass)}
+	if enc == nil {return .Encoding}
+	bump(&totals.encoder_begins)
+	defer {
+		gpu.end_overlay(enc)
+		bump(&totals.encoder_ends)
+	}
+	if !gpu.owns_encoder(r, enc) {return .Device}
+	pipeline := n.straight if alpha == .Straight else n.premultiplied
+	extent := [2]f32{f32(target->width()), f32(target->height())}
+	enc->setRenderPipelineState(pipeline)
+	enc->setFragmentTexture(lease.texture, 0)
+	enc->setFragmentBytes(([^]byte)(&extent)[:size_of(extent)], 0)
+	enc->drawPrimitives(.Triangle, 0, 3)
+	return .None
+}
