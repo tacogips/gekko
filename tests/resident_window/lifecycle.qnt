@@ -249,9 +249,21 @@ module lifecycle {
   pure def quiet(s: S): Set[(str, int)] =
     moves(s).filter(m => (not(m._1 == "turn_quit" or (m._1 == "ended_reply" and m._2 == 3))) or 2 <= s.starts)
 
-  // The usual path: no injected failure and no refusal.
+  // Reserve the usual path for an uninterrupted startup. A zero argument also
+  // encodes real close requests, which otherwise race each of the five acquisitions.
+  // The quiet and unrestricted branches still inject callbacks, close and faults.
   pure def usual(s: S): Set[(str, int)] =
-    quiet(s).filter(m => m._2 == 0 or (m._1 == "go_live" and m._2 == 5))
+    if (s.depth > 0) Set(("leave_cb", 0))
+    else if (s.ph == 0) Set(("turn_open", 0))
+    else if (s.ph == 1) {
+      if (s.begun == 0) Set(("begin", 0))
+      else if (s.acq < 5) Set(("acquire", 0))
+      else if (s.initE == 0) Set(("init_enter", 0))
+      else Set(("go_live", 0))
+    }
+    else if (s.ph == 2 and s.out == 0) Set(("submit", 0), ("turn_wait", 0))
+    else if (s.out > 0 and (s.ph == 2 or s.ph == 4)) Set(("finish", 0))
+    else quiet(s).filter(m => m._2 == 0)
 
   // The operation "init" marks the first state of every trace (the replay resets on it alone).
   action init0 = all { op' = "init", arg' = 0, fx' = 0, st' = zeroS, pv' = zeroS }
