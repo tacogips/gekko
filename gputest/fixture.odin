@@ -77,7 +77,7 @@ renderer :: proc(f: ^Fixture) -> ^gpu.Renderer {
 
 // Allocates one native 2D single-sample texture (+1). Honors the private texture fault seam.
 @(private)
-new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode, msaa4 := false) -> ^MTL.Texture {
+new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode, msaa4 := false, array_2d := false) -> ^MTL.Texture {
 	if should_fail(&f.fault.texture) {return nil}
 	NS.scoped_autoreleasepool()
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(size.x), NS.UInteger(size.y), false)
@@ -85,6 +85,9 @@ new_texture :: proc(f: ^Fixture, size: [2]int, format: MTL.PixelFormat, usage: M
 	if msaa4 {
 		td->setTextureType(._2DMultisample)
 		td->setSampleCount(4)
+	} else if array_2d {
+		td->setTextureType(._2DArray)
+		td->setArrayLength(2)
 	}
 	td->setUsage(usage)
 	td->setStorageMode(storage)
@@ -203,7 +206,7 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	}
 	switch kind {
 	case .Missing:
-	case .RGBA, .Sample_Only, .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
+	case .RGBA, .Sample_Only, .Array_2D, .BGRA, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil, .Matching_Size:
 		if !axis_ok(size.x, size.y) {inp.outcome = .Bad_Input}
 	case:
 		inp.outcome = .Bad_Input
@@ -219,6 +222,8 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	case:
 		switch kind {
 		case .Missing:
+		case .Array_2D:
+			tex = new_texture(f, size, PIXEL, {.RenderTarget}, .Private, array_2d = true)
 		case .RGBA:
 			tex = new_texture(f, size, .RGBA8Unorm, {.RenderTarget}, .Private)
 		case .Sample_Only:
@@ -255,7 +260,7 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 					case .Matching_Size:
 						desc->setRenderTargetWidth(NS.UInteger(size.x))
 						desc->setRenderTargetHeight(NS.UInteger(size.y))
-					case .Missing, .BGRA, .RGBA, .Sample_Only, .MSAA4:
+					case .Missing, .BGRA, .RGBA, .Sample_Only, .Array_2D, .MSAA4:
 					}
 				}
 			}

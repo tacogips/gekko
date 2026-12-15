@@ -46,6 +46,7 @@ Diagnostic_Kind :: enum u8 {
 	Depth,
 	Stencil,
 	Matching_Size,
+	Array_2D, // Two private BGRA8Unorm slices, one sample per pixel.
 }
 
 // Real native effects observed by the adapter, separately from the logical model, so tests
