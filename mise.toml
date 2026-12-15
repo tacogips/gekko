@@ -97,7 +97,7 @@ depends = ["build:raven"]
 run = "python -B status_item/check.py"
 
 [tasks.test]
-depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window"]
+depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -240,3 +240,8 @@ odin test tests/imports -vet -out:"$out/test"
 [tasks."bench:quad-pair"]
 description = "Compare exact Metal pixels and timings with the batched renderer"
 run = "python -B bench/quads/paired.py"
+
+[tasks."verify:text-emphasis"]
+description = "Verify single-line emphasis, Lean vectors, Quint replay and Metal ink readback"
+depends = ["build:raven"]
+run = "python -B text/emphasis/check.py"
