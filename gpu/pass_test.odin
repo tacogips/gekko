@@ -53,6 +53,10 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	if !testing.expect(t, enc != nil) {return}
 	testing.expect(t, set_clip(enc, {3, 1}, {0, 0, 1, 1}))
 	reset_clip(enc, {3, 1})
+	// The right pixel can turn green only if reset_clip removed the first
+	// clip. The left must retain the blue background from the original pass.
+	right := [1]Quad{{bounds = {2, 0, 1, 1}, clip = {0, 0, 3, 1}, rgba = {0, 1, 0, 1}}}
+	emit_quads(&r, enc, {3, 1}, {3, 1}, right[:], nil)
 	size, valid := encoder_extent(&r, enc, target)
 	testing.expect(t, valid && size == [2]int{3, 1})
 	_, missing := encoder_extent(&r, enc, nil)
@@ -76,5 +80,5 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	testing.expect_value(t, check_overlay(&r, cmd, target, {3, 1}), Pass_Error.Already_Submitted)
 	pixels: [3][4]u8
 	target->getBytes_bytesPerRow_fromRegion_mipmapLevel(&pixels, 12, {origin = {}, size = {3, 1, 1}}, 0)
-	testing.expect_value(t, pixels, [3][4]u8{{255, 0, 0, 255}, {0, 0, 255, 255}, {255, 0, 0, 255}})
+	testing.expect_value(t, pixels, [3][4]u8{{255, 0, 0, 255}, {0, 0, 255, 255}, {0, 255, 0, 255}})
 }
