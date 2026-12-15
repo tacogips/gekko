@@ -1,0 +1,170 @@
+#+build darwin
+package pasteboard
+
+// STAGED ONLY. check.py copies this template to fixture_stage.odin inside the disposable
+// stage tree. It is never compiled from the repository. It owns the single bound
+// disposable board, counts lookup attempts, can suppress exactly one publication, and
+// exposes thin probes that call the same private classifiers as production.
+// The bound board is borrowed: the native fixture releases it globally.
+
+import "base:intrinsics"
+import "core:c"
+import NS "core:sys/darwin/Foundation"
+
+@(private = "file")
+bound_board: uintptr
+@(private = "file")
+lookup_count: int
+@(private = "file")
+suppress_armed: int
+@(private = "file")
+suppress_taken: int
+
+// Rejects nil and double binding. Never selects a default board.
+fixture_bind :: proc(board: rawptr) -> bool {
+	if board == nil {
+		return false
+	}
+	_, ok := intrinsics.atomic_compare_exchange_strong(&bound_board, 0, uintptr(board))
+	return ok
+}
+
+// Clears the binding and every counter and flag.
+fixture_unbind :: proc() {
+	intrinsics.atomic_store(&bound_board, 0)
+	intrinsics.atomic_store(&lookup_count, 0)
+	intrinsics.atomic_store(&suppress_armed, 0)
+	intrinsics.atomic_store(&suppress_taken, 0)
+}
+
+fixture_lookups :: proc() -> int {
+	return intrinsics.atomic_load(&lookup_count)
+}
+
+fixture_suppress_next :: proc() {
+	intrinsics.atomic_store(&suppress_armed, 1)
+}
+
+fixture_suppress_taken :: proc() -> int {
+	return intrinsics.atomic_load(&suppress_taken)
+}
+
+fixture_suppress_armed :: proc() -> bool {
+	return intrinsics.atomic_load(&suppress_armed) != 0
+}
+
+// The replacement of the production lookup: a counted return of the bound board.
+fixture_lookup :: proc() -> ^NS.Object {
+	intrinsics.atomic_add(&lookup_count, 1)
+	return (^NS.Object)(rawptr(intrinsics.atomic_load(&bound_board)))
+}
+
+// One-shot suppression used by the replacement of the production setter.
+fixture_take_suppress :: proc() -> bool {
+	_, ok := intrinsics.atomic_compare_exchange_strong(&suppress_armed, 1, 0)
+	if ok {
+		intrinsics.atomic_add(&suppress_taken, 1)
+	}
+	return ok
+}
+
+fixture_on_main_thread :: proc() -> bool {
+	return thread_ok(pthread_main_np())
+}
+
+// ---- decision probes (same private classifiers as production) -----------------
+
+fixture_probe_thread :: proc(r: c.int) -> bool {
+	return thread_ok(r)
+}
+
+// ok: accepted by the cap. signed: the count converts to a nonnegative i64 unchanged.
+// last: accepted and advancing the last offset cannot overflow the signed range.
+fixture_probe_cap :: proc(n: u64) -> (ok, signed, last: bool) {
+	ok = cap_ok(n)
+	signed = n <= u64(max(i64))
+	last = ok && n < u64(max(i64))
+	return
+}
+
+fixture_probe_gate :: proc(main, bounded, valid, board, type_ok, data_ready: bool) -> bool {
+	return clear_permitted(Write_Gate{main, bounded, valid, board, type_ok, data_ready})
+}
+
+// Ordered write decision: err, and whether a clear is permitted. `main` stands for a
+// pthread_main_np result of 1 (true) or 0 (false).
+fixture_probe_write :: proc(main: bool, n: u64, valid, board, type_ok, data_ready: bool) -> (err: Error, cleared: bool) {
+	r := c.int(1) if main else c.int(0)
+	if !thread_ok(r) {
+		return .Wrong_Thread, false
+	}
+	bounded := cap_ok(n)
+	if !bounded {
+		return .Too_Large, false
+	}
+	if !valid {
+		return .Invalid_UTF8, false
+	}
+	if !clear_permitted(Write_Gate{true, bounded, valid, board, type_ok, data_ready}) {
+		return .Native, false
+	}
+	return .None, true
+}
+
+Probe_Read :: struct {
+	step:    int,
+	err:     Error,
+	present: bool,
+	acq:     int,
+	freed:   int,
+	trans:   int,
+}
+
+// Ordered read decision. meta: 0 failed, 1 absent, 2 present. alloc: 0 ok, 1 error,
+// 2 nil block with no error, 3 short non-nil block.
+fixture_probe_read :: proc(meta: int, data_nil: bool, n: u64, bytes_nil, has_proc: bool, alloc: int, valid: bool) -> Probe_Read {
+	fin :: proc(s: Step, acq, freed: int) -> Probe_Read {
+		return Probe_Read {
+			step = int(s),
+			err = step_error(s),
+			present = s == .Go || s == .Empty,
+			acq = acq,
+			freed = freed,
+			trans = 1 if s == .Go else 0,
+		}
+	}
+	if s := meta_step(Meta(meta)); s != .Go {
+		return fin(s, 0, 0)
+	}
+	if s := data_step(data_nil); s != .Go {
+		return fin(s, 0, 0)
+	}
+	if s := size_step(n); s != .Go {
+		return fin(s, 0, 0)
+	}
+	if s := bytes_step(bytes_nil); s != .Go {
+		return fin(s, 0, 0)
+	}
+	if s := alloc_pre_step(has_proc); s != .Go {
+		return fin(s, 0, 0)
+	}
+	acq := 0
+	no_error, len_ok, ptr_ok := false, false, false
+	switch alloc {
+	case 0:
+		acq, no_error, len_ok, ptr_ok = 1, true, true, true
+	case 1:
+		no_error = false
+	case 2:
+		no_error = true
+	case 3:
+		acq, no_error, ptr_ok = 1, true, true
+	}
+	if s := alloc_post_step(no_error, len_ok, ptr_ok); s != .Go {
+		return fin(s, acq, acq)
+	}
+	if s := copy_step(valid); s != .Go {
+		return fin(s, 1, 1)
+	}
+	return fin(.Go, 1, 0)
+}

@@ -1,0 +1,53 @@
+/-
+  Run-local evaluation of the proved definitions in pasteboard/Bounds.lean. check.py
+  copies this template to the run directory as Eval.lean and runs
+  `LEAN_PATH="$RAVEN_LEAN_OLEAN" lean --run Eval.lean`. It is deliberately outside the
+  audited module: it only prints rows. The row keys and the Odin side are documented in
+  pasteboard/compare/main.odin.
+-/
+import pasteboard.Bounds
+open Gekko.Pasteboard
+
+def lengths : List Nat :=
+  [0, 1, 16777215, 16777216, 16777217, 9223372036854775807, 9223372036854775808,
+   18446744073709551615]
+
+def b2n (b : Bool) : Nat := if b then 1 else 0
+
+def bools : List Bool := [false, true]
+
+def metas : List (Nat × Meta) := [(0, Meta.failed), (1, Meta.absent), (2, Meta.present)]
+
+def allocs : List (Nat × Alloc) :=
+  [(0, Alloc.ok), (1, Alloc.err), (2, Alloc.nilBlock), (3, Alloc.short)]
+
+def main : IO Unit := do
+  for n in lengths do
+    let sg := (toSigned n).isSome
+    let last := capOk n && decide (n + 1 < signedLimit)
+    IO.println s!"ROW cap n={n} | ok={b2n (capOk n)} signed={b2n sg} last={b2n last}"
+  for mn in bools do
+    for bd in bools do
+      for vl in bools do
+        for bo in bools do
+          for ty in bools do
+            for dt in bools do
+              let c := clearPermitted mn bd vl bo ty dt
+              IO.println s!"ROW gate main={b2n mn} bounded={b2n bd} valid={b2n vl} board={b2n bo} type={b2n ty} data={b2n dt} | clear={b2n c}"
+  for mn in bools do
+    for n in lengths do
+      for vl in bools do
+        for bo in bools do
+          for ty in bools do
+            for dt in bools do
+              let r := writeChain mn n vl bo ty dt
+              IO.println s!"ROW write main={b2n mn} n={n} valid={b2n vl} board={b2n bo} type={b2n ty} data={b2n dt} | err={r.1} clear={b2n r.2}"
+  for (mi, m) in metas do
+    for n in lengths do
+      for dn in bools do
+        for bn in bools do
+          for hp in bools do
+            for (ai, a) in allocs do
+              for vl in bools do
+                let o := readChain m dn n bn hp a vl
+                IO.println s!"ROW read meta={mi} dnil={b2n dn} n={n} bnil={b2n bn} proc={b2n hp} alloc={ai} valid={b2n vl} | step={o.step} acq={o.acq} freed={o.freed} trans={o.trans}"

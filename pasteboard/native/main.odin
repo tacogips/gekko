@@ -1,0 +1,820 @@
+#+build darwin
+package main
+
+// Native acceptance for the pasteboard package. STAGED ONLY: it needs the fixture
+// file (bind, lookup counters, one-shot setter suppression, decision probes), which
+// check.py adds to a disposable copy of the package. Every case owns one private,
+// uniquely named pasteboard that is released globally on every exit path, and the
+// package's board lookup is replaced by the bound board, so the user's general board
+// cannot be selected. ime is used only as an independent NSString/UTF-8 oracle.
+//
+// Protocol on stdout: one `CASE <name> PASS|FAIL` line per case and a final
+// `NATIVE cases=.. failures=.. boards=.. released=.. ...` line. Exit codes: 0 pass,
+// 1 failure, 2 setup, 3 memory error.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import "core:strings"
+import "core:thread"
+import ctypes "core:c"
+import NS "core:sys/darwin/Foundation"
+import ime "../../ime"
+import text "../../text"
+import pb ".."
+
+PBT :: "public.utf8-plain-text"
+OTHER :: "com.example.pasteboard-test.other"
+CAP :: text.MAX_TEXT_BYTES
+
+Ctx :: struct {
+	cases, failures, boards, released: int,
+	churn_iterations, churn_growth:    int,
+	churn_retain_delta:                int,
+	current:                           string,
+	track:                             ^mem.Tracking_Allocator,
+}
+
+ctx: Ctx
+
+expect :: proc(ok: bool, format: string, args: ..any) {
+	if !ok {
+		ctx.failures += 1
+		fmt.eprintf("FAIL %s: ", ctx.current)
+		fmt.eprintfln(format, ..args)
+	}
+}
+
+outstanding :: proc() -> int {
+	return int(ctx.track.current_memory_allocated)
+}
+
+// ---- independent native helpers ------------------------------------------------
+
+cls :: proc($name: string) -> ^NS.Object {
+	return cast(^NS.Object)intrinsics.objc_find_class(name)
+}
+
+ns_release :: proc(o: ^NS.Object) {
+	if o != nil {
+		intrinsics.objc_send(nil, o, "release")
+	}
+}
+
+// Owned NSString from UTF-8 bytes with an explicit length (NUL-safe).
+ns_str :: proc(s: string) -> ^NS.Object {
+	return (^NS.Object)(NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding))
+}
+
+new_board :: proc() -> ^NS.Object {
+	return intrinsics.objc_send(^NS.Object, cls("NSPasteboard"), "pasteboardWithUniqueName")
+}
+
+change_count :: proc(b: ^NS.Object) -> int {
+	return int(intrinsics.objc_send(NS.Integer, b, "changeCount"))
+}
+
+native_clear :: proc(b: ^NS.Object) {
+	intrinsics.objc_send(NS.Integer, b, "clearContents")
+}
+
+native_set :: proc(b: ^NS.Object, type: string, bytes: []u8) -> bool {
+	t := ns_str(type)
+	defer ns_release(t)
+	d := intrinsics.objc_send(
+		^NS.Object,
+		intrinsics.objc_send(^NS.Object, cls("NSData"), "alloc"),
+		"initWithBytes:length:",
+		raw_data(bytes),
+		NS.UInteger(len(bytes)),
+	)
+	if d == nil || t == nil {
+		return false
+	}
+	defer ns_release(d)
+	return intrinsics.objc_send(bool, b, "setData:forType:", d, t)
+}
+
+// Seeds an NSString through setString:forType: (the oracle path for text).
+native_set_string :: proc(b: ^NS.Object, s: string) -> bool {
+	t := ns_str(PBT)
+	str := ns_str(s)
+	defer {
+		ns_release(t)
+		ns_release(str)
+	}
+	if t == nil || str == nil {
+		return false
+	}
+	return intrinsics.objc_send(bool, b, "setString:forType:", str, t)
+}
+
+// Owned copy of the bytes for `type`; present reports a non-nil NSData.
+native_get :: proc(b: ^NS.Object, type: string) -> (out: []u8, present: bool) {
+	t := ns_str(type)
+	defer ns_release(t)
+	d := intrinsics.objc_send(^NS.Object, b, "dataForType:", t)
+	if d == nil {
+		return nil, false
+	}
+	n := int(intrinsics.objc_send(NS.UInteger, d, "length"))
+	if n == 0 {
+		return nil, true
+	}
+	p := intrinsics.objc_send(rawptr, d, "bytes")
+	out = make([]u8, n)
+	mem.copy(raw_data(out), p, n)
+	return out, true
+}
+
+types_text :: proc(b: ^NS.Object) -> string {
+	arr := intrinsics.objc_send(^NS.Object, b, "types")
+	if arr == nil {
+		return strings.clone("<nil>")
+	}
+	sb: strings.Builder
+	strings.builder_init(&sb)
+	defer strings.builder_destroy(&sb)
+	n := int(intrinsics.objc_send(NS.UInteger, arr, "count"))
+	for i in 0 ..< n {
+		s := intrinsics.objc_send(^NS.Object, arr, "objectAtIndex:", NS.UInteger(i))
+		c := intrinsics.objc_send(cstring, s, "UTF8String")
+		strings.write_string(&sb, string(c))
+		strings.write_byte(&sb, '|')
+	}
+	return strings.clone(strings.to_string(sb))
+}
+
+Snap :: struct {
+	changes: int,
+	types:   string,
+	text:    []u8,
+	present: bool,
+	other:   []u8,
+	other_p: bool,
+}
+
+snapshot :: proc(b: ^NS.Object) -> Snap {
+	s: Snap
+	s.changes = change_count(b)
+	s.types = types_text(b)
+	s.text, s.present = native_get(b, PBT)
+	s.other, s.other_p = native_get(b, OTHER)
+	return s
+}
+
+snap_free :: proc(s: ^Snap) {
+	delete(s.types)
+	delete(s.text)
+	delete(s.other)
+}
+
+snap_same :: proc(a, b: Snap) -> bool {
+	same_head := a.changes == b.changes && a.types == b.types && a.present == b.present
+	return same_head && string(a.text) == string(b.text) && a.other_p == b.other_p && string(a.other) == string(b.other)
+}
+
+// ---- allocator doubles -----------------------------------------------------------
+
+Alloc_Mode :: enum {
+	Pass,
+	Fail_First,
+	Nil_Block,
+	Short,
+}
+
+Probe_Alloc :: struct {
+	inner: runtime.Allocator,
+	mode:  Alloc_Mode,
+	calls: int,
+}
+
+probe_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	p := (^Probe_Alloc)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed {
+		p.calls += 1
+		switch p.mode {
+		case .Pass:
+		case .Fail_First:
+			p.mode = .Pass
+			return nil, .Out_Of_Memory
+		case .Nil_Block:
+			return nil, .None
+		case .Short:
+			buf, err := p.inner.procedure(p.inner.data, mode, size, alignment, old_memory, old_size, loc)
+			if err != .None || len(buf) < 1 {
+				return nil, err
+			}
+			return buf[:len(buf) - 1], .None
+		}
+	}
+	return p.inner.procedure(p.inner.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+probe_allocator :: proc(p: ^Probe_Alloc, mode: Alloc_Mode) -> runtime.Allocator {
+	p.inner = context.allocator
+	p.mode = mode
+	p.calls = 0
+	return runtime.Allocator{procedure = probe_proc, data = p}
+}
+
+// ---- case plumbing ---------------------------------------------------------------
+
+report :: proc(name: string, before: int) {
+	fmt.printfln("CASE %s %s", name, "PASS" if ctx.failures == before else "FAIL")
+}
+
+// Runs `body` on one private board. Defer order: unbind, global release, pool drain.
+// `post` runs after the board is released and the case pool is drained.
+run_case :: proc(name: string, body: proc(b: ^NS.Object), post: proc() = nil) {
+	ctx.cases += 1
+	ctx.current = name
+	before := ctx.failures
+	{
+		NS.scoped_autoreleasepool()
+		board := new_board()
+		if board == nil {
+			expect(false, "no unique board")
+		} else {
+			ctx.boards += 1
+			defer {
+				intrinsics.objc_send(nil, board, "releaseGlobally")
+				ctx.released += 1
+			}
+			if !pb.fixture_bind(board) {
+				expect(false, "bind failed")
+			} else {
+				defer pb.fixture_unbind()
+				body(board)
+			}
+		}
+	}
+	if post != nil {
+		post()
+	}
+	report(name, before)
+}
+
+free_read :: proc(data: []u8, a: runtime.Allocator) {
+	delete(data, a)
+}
+
+// ---- fixtures ----------------------------------------------------------------------
+
+VALUES :: [?]string {
+	"日本語のテキスト、こんにちは世界",
+	"a\U0001F600b\U0001D11E\U00010000",
+	"é and é",
+	"line1\r\nline2\nline3\r",
+	"x y z",
+	"� replacement",
+	"\xEF\xBB\xBFbom first",
+	"\x00lead\x00mid\x00",
+	"a",
+}
+
+INVALID :: [?]string {
+	"\x80", // isolated continuation
+	"\xC0\x80", // overlong NUL
+	"\xE3\x81", // truncated three-byte sequence
+	"\xED\xA0\x80", // surrogate
+	"\xF4\x90\x80\x80", // above U+10FFFF
+	"ok\x00\xFF", // invalid byte after NUL
+}
+
+// ---- cases --------------------------------------------------------------------------
+
+case_absent :: proc(b: ^NS.Object) {
+	types := types_text(b)
+	defer delete(types)
+	fmt.printfln("NOTE fresh board types=%s change=%d", types, change_count(b))
+	d, p, e := pb.read_text(context.allocator)
+	expect(e == .None && !p && d == nil, "fresh board: %v %v", e, p)
+
+	native_clear(b)
+	d, p, e = pb.read_text(context.allocator)
+	expect(e == .None && !p && d == nil, "cleared board: %v %v", e, p)
+
+	expect(native_set(b, OTHER, []u8{'x'}), "seed other type")
+	d, p, e = pb.read_text(context.allocator)
+	expect(e == .None && !p && d == nil, "only an unrelated type: %v %v", e, p)
+
+	expect(pb.write_text("temp") == .None, "write temp")
+	native_clear(b)
+	d, p, e = pb.read_text(context.allocator)
+	expect(e == .None && !p && d == nil, "after clear: %v %v", e, p)
+}
+
+case_empty_and_values :: proc(b: ^NS.Object) {
+	expect(pb.write_text("") == .None, "write empty")
+	raw, present := native_get(b, PBT)
+	expect(present && len(raw) == 0, "empty data must be advertised: present=%v len=%d", present, len(raw))
+	delete(raw)
+	d, p, e := pb.read_text(context.allocator)
+	expect(e == .None && p && d == nil, "present empty: %v %v", e, p)
+
+	for v, i in VALUES {
+		expect(pb.write_text(v) == .None, "write value %d", i)
+		raw, present = native_get(b, PBT)
+		expect(present && string(raw) == v, "native bytes differ for value %d", i)
+		delete(raw)
+		d, p, e = pb.read_text(context.allocator)
+		expect(e == .None && p && string(d) == v, "read differs for value %d (err %v)", i, e)
+		free_read(d, context.allocator)
+
+		// Independent seeding by native data, then the package read.
+		native_clear(b)
+		expect(native_set(b, PBT, transmute([]u8)v), "seed value %d", i)
+		d, p, e = pb.read_text(context.allocator)
+		expect(e == .None && p && string(d) == v, "native-seeded read differs for value %d", i)
+		free_read(d, context.allocator)
+	}
+}
+
+ORACLE :: [?]string{"こんにちは世界", "a\U0001F600b", "é", "a\x00b", "plain"}
+
+case_oracle_interop :: proc(b: ^NS.Object) {
+	t := ns_str(PBT)
+	defer ns_release(t)
+	for v, i in ORACLE {
+		native_clear(b)
+		expect(native_set_string(b, v), "setString %d", i)
+		d, p, e := pb.read_text(context.allocator)
+		expect(e == .None && p && string(d) == v, "NSString-seeded read differs for %d: %v", i, e)
+		free_read(d, context.allocator)
+
+		expect(pb.write_text(v) == .None, "write %d", i)
+		obj := intrinsics.objc_send(^NS.Object, b, "stringForType:", t)
+		expect(obj != nil, "stringForType nil for %d", i)
+		if obj != nil {
+			out, err := ime.ns_to_utf8(rawptr(obj), context.allocator)
+			expect(err == .None && string(out) == v, "oracle differs for %d: %v", i, err)
+			delete(out)
+		}
+	}
+}
+
+case_mutation_independence :: proc(b: ^NS.Object) {
+	src := "日本語 mutable"
+	buf := make([]u8, len(src))
+	defer delete(buf)
+	copy(buf, src)
+	expect(pb.write_text(string(buf)) == .None, "write")
+	for i in 0 ..< len(buf) {
+		buf[i] = 0xFF
+	}
+	d, p, e := pb.read_text(context.allocator)
+	expect(e == .None && p && string(d) == src, "board must hold its own copy")
+	free_read(d, context.allocator)
+}
+
+Life :: struct {
+	a, b: []u8,
+	ok:   bool,
+}
+
+life: Life
+LIFE_TEXT :: "寿命 😀 lifetime"
+
+life_body :: proc(b: ^NS.Object) {
+	expect(pb.write_text(LIFE_TEXT) == .None, "seed")
+	{
+		NS.scoped_autoreleasepool()
+		da, pa, ea := pb.read_text(context.allocator)
+		db, pb_, eb := pb.read_text(context.allocator)
+		expect(ea == .None && pa && eb == .None && pb_, "two reads")
+		life.a, life.b, life.ok = da, db, ea == .None && eb == .None
+	}
+	if len(life.a) > 0 {
+		life.a[0] ~= 0xFF // mutate one copy
+	}
+	expect(pb.write_text("replaced") == .None, "replace")
+}
+
+life_post :: proc() {
+	// The board is released and the pool drained: the other copy is still intact.
+	expect(life.ok && string(life.b) == LIFE_TEXT, "surviving copy changed")
+	expect(len(life.a) == len(LIFE_TEXT) && string(life.a) != LIFE_TEXT, "mutated copy unexpectedly intact")
+	free_read(life.a, context.allocator)
+	free_read(life.b, context.allocator)
+	life = {}
+}
+
+case_allocation :: proc(b: ^NS.Object) {
+	expect(pb.write_text("日本語") == .None, "seed")
+	base := outstanding()
+	pa: Probe_Alloc
+	a := probe_allocator(&pa, .Fail_First)
+	d, p, e := pb.read_text(a)
+	expect(e == .Allocation && !p && d == nil, "first allocation failure: %v", e)
+	expect(outstanding() == base, "leak after failed allocation")
+	d, p, e = pb.read_text(a)
+	expect(e == .None && p && string(d) == "日本語", "read after the failure: %v", e)
+	delete(d, a)
+	expect(outstanding() == base, "leak after success")
+
+	d, p, e = pb.read_text(runtime.Allocator{})
+	expect(e == .Allocation && !p && d == nil, "zero allocator: %v", e)
+	a = probe_allocator(&pa, .Nil_Block)
+	d, p, e = pb.read_text(a)
+	expect(e == .Allocation && !p && d == nil, "nil block with no error: %v", e)
+	expect(pa.calls == 1, "nil block calls %d", pa.calls)
+	a = probe_allocator(&pa, .Short)
+	d, p, e = pb.read_text(a)
+	expect(e == .Allocation && !p && d == nil, "short block: %v", e)
+	expect(pa.calls == 1, "short block calls %d", pa.calls)
+	expect(outstanding() == base, "short block leaked: %d bytes", outstanding() - base)
+
+	// Absence and emptiness never consult the allocator, even a missing one.
+	a = probe_allocator(&pa, .Fail_First)
+	native_clear(b)
+	d, p, e = pb.read_text(a)
+	expect(e == .None && !p && d == nil && pa.calls == 0, "absent used the allocator")
+	d, p, e = pb.read_text(runtime.Allocator{})
+	expect(e == .None && !p && d == nil, "absent with zero allocator: %v", e)
+	expect(pb.write_text("") == .None, "write empty")
+	d, p, e = pb.read_text(a)
+	expect(e == .None && p && d == nil && pa.calls == 0, "empty used the allocator")
+	d, p, e = pb.read_text(runtime.Allocator{})
+	expect(e == .None && p && d == nil, "empty with zero allocator: %v", e)
+}
+
+fill :: proc(n: int, c: u8) -> []u8 {
+	buf := make([]u8, n)
+	for i in 0 ..< n {
+		buf[i] = c
+	}
+	return buf
+}
+
+// `kana` three-byte あ followed by `tail` ASCII bytes.
+multibyte :: proc(kana, tail: int) -> []u8 {
+	buf := make([]u8, kana * 3 + tail)
+	for i in 0 ..< kana {
+		copy(buf[i * 3:], "あ")
+	}
+	for i in 0 ..< tail {
+		buf[kana * 3 + i] = 'a'
+	}
+	return buf
+}
+
+case_invalid_and_caps :: proc(b: ^NS.Object) {
+	// Rejected input never clears: sentinel text, another type, change count and types stay.
+	expect(pb.write_text("sentinel") == .None, "seed sentinel")
+	expect(native_set(b, OTHER, []u8{'o', 'k'}), "seed other")
+	before := snapshot(b)
+	defer snap_free(&before)
+	for bad, i in INVALID {
+		e := pb.write_text(bad)
+		expect(e == .Invalid_UTF8, "invalid %d returned %v", i, e)
+		after := snapshot(b)
+		expect(snap_same(before, after), "invalid %d disturbed the board", i)
+		snap_free(&after)
+	}
+
+	// Malformed bytes seeded natively are rejected on read without a leak.
+	base := outstanding()
+	for bad, i in INVALID {
+		native_clear(b)
+		expect(native_set(b, PBT, transmute([]u8)bad), "seed invalid %d", i)
+		d, p, e := pb.read_text(context.allocator)
+		expect(e == .Invalid_UTF8 && !p && d == nil, "native invalid %d: %v", i, e)
+		expect(outstanding() == base, "invalid read %d leaked", i)
+	}
+
+	// Cap in both directions: cap - 1, cap and cap + 1 bytes.
+	for delta in -1 ..= 1 {
+		n := CAP + delta
+		src := fill(n, 'a')
+		native_clear(b)
+		expect(native_set(b, PBT, []u8{'s'}), "reseed")
+		pre := snapshot(b)
+		e := pb.write_text(string(src))
+		if delta <= 0 {
+			expect(e == .None, "write of %d bytes: %v", n, e)
+			d, p, re := pb.read_text(context.allocator)
+			expect(re == .None && p && len(d) == n && string(d) == string(src), "read-back of %d bytes: %v", n, re)
+			free_read(d, context.allocator)
+		} else {
+			expect(e == .Too_Large, "write of %d bytes: %v", n, e)
+			post := snapshot(b)
+			expect(snap_same(pre, post), "oversized write disturbed the board")
+			snap_free(&post)
+		}
+		snap_free(&pre)
+
+		// Native bytes of this size read back the same way.
+		native_clear(b)
+		expect(native_set(b, PBT, src), "seed %d bytes", n)
+		pa: Probe_Alloc
+		a := probe_allocator(&pa, .Pass)
+		d, p, re := pb.read_text(a)
+		if delta <= 0 {
+			expect(re == .None && p && len(d) == n, "read of %d bytes: %v", n, re)
+			delete(d, a)
+		} else {
+			expect(re == .Too_Large && !p && d == nil, "read of %d bytes: %v", n, re)
+			expect(pa.calls == 0, "oversize read allocated")
+		}
+		delete(src)
+	}
+
+	// Multibyte counts at the boundary: 3 * 5592405 = cap - 1 bytes, plus 0, 1 or 2 bytes.
+	for tail in 0 ..= 2 {
+		src := multibyte(5592405, tail)
+		native_clear(b)
+		e := pb.write_text(string(src))
+		want := pb.Error.None if len(src) <= CAP else pb.Error.Too_Large
+		expect(e == want, "multibyte %d bytes: %v", len(src), e)
+		if len(src) <= CAP {
+			d, p, re := pb.read_text(context.allocator)
+			expect(re == .None && p && string(d) == string(src), "multibyte read-back of %d bytes: %v", len(src), re)
+			free_read(d, context.allocator)
+		}
+
+		// Native-seeded bytes of the same size: exact at the cap, rejected above it
+		// before any allocation.
+		native_clear(b)
+		expect(native_set(b, PBT, src), "seed multibyte %d bytes", len(src))
+		pa: Probe_Alloc
+		a := probe_allocator(&pa, .Pass)
+		d, p, re := pb.read_text(a)
+		if len(src) <= CAP {
+			expect(re == .None && p && string(d) == string(src), "multibyte native read of %d bytes: %v", len(src), re)
+			delete(d, a)
+		} else {
+			expect(re == .Too_Large && !p && d == nil, "multibyte native read of %d bytes: %v", len(src), re)
+			expect(pa.calls == 0, "oversize multibyte read allocated")
+		}
+		delete(src)
+	}
+}
+
+// ---- independent ownership evidence ------------------------------------------------
+//
+// The package owns an NSString, an NSData and one retain per call. This case checks the
+// result from outside, with no package internals: the board object's retain count must
+// not move, and the process peak resident size must not grow by anything near the data
+// that would pile up if one NSData per call leaked or the call's own autorelease pool
+// were missing (this case's pool stays open for the whole loop, so only the package's
+// own pool can drain per call).
+
+foreign import libsystem "system:System.framework"
+
+@(default_calling_convention = "c")
+foreign libsystem {
+	getrusage :: proc(who: ctypes.int, usage: rawptr) -> ctypes.int ---
+}
+
+// ru_maxrss sits after two 16-byte timevals; Darwin reports it in bytes.
+peak_rss :: proc() -> (bytes: int, ok: bool) {
+	usage: [32]i64
+	if getrusage(0, &usage) != 0 {
+		return 0, false
+	}
+	return int(usage[4]), true
+}
+
+retain_count :: proc(o: ^NS.Object) -> int {
+	return int(intrinsics.objc_send(NS.UInteger, o, "retainCount"))
+}
+
+CHURN_ITERATIONS :: 1500
+CHURN_BYTES :: 64 * 1024
+CHURN_LIMIT :: 32 * 1024 * 1024 // a per-call leak of CHURN_BYTES would add about 96 MiB
+
+case_ownership_churn :: proc(b: ^NS.Object) {
+	payload := multibyte(CHURN_BYTES / 3, CHURN_BYTES % 3)
+	defer delete(payload)
+	src := string(payload)
+	expect(len(src) == CHURN_BYTES, "payload size %d", len(src))
+
+	// Warm up so one-time framework allocations are outside the measurement.
+	expect(pb.write_text(src) == .None, "warm-up write")
+	warm, warm_present, warm_err := pb.read_text(context.allocator)
+	expect(warm_err == .None && warm_present && string(warm) == src, "warm-up read: %v", warm_err)
+	free_read(warm, context.allocator)
+
+	retain_before := retain_count(b)
+	rss_before, rss_before_ok := peak_rss()
+	base := outstanding()
+	done := 0
+	for i in 0 ..< CHURN_ITERATIONS {
+		if we := pb.write_text(src); we != .None {
+			expect(false, "iteration %d write: %v", i, we)
+			break
+		}
+		got, there, gerr := pb.read_text(context.allocator)
+		good := gerr == .None && there && len(got) == CHURN_BYTES
+		free_read(got, context.allocator)
+		if !good {
+			expect(false, "iteration %d read: %v present=%v", i, gerr, there)
+			break
+		}
+		done += 1
+	}
+	rss_after, rss_after_ok := peak_rss()
+	retain_after := retain_count(b)
+
+	expect(rss_before_ok && rss_after_ok, "getrusage failed")
+	growth := rss_after - rss_before
+	ctx.churn_iterations = done
+	ctx.churn_growth = growth
+	ctx.churn_retain_delta = retain_after - retain_before
+	expect(done == CHURN_ITERATIONS, "only %d of %d iterations ran", done, CHURN_ITERATIONS)
+	expect(growth < CHURN_LIMIT, "peak RSS grew by %d bytes over %d iterations", growth, done)
+	expect(retain_after == retain_before, "board retain count moved from %d to %d", retain_before, retain_after)
+	expect(outstanding() == base, "allocator balance moved by %d bytes", outstanding() - base)
+}
+
+Worker :: struct {
+	results: [4]pb.Error,
+	big:     string,
+}
+
+worker_proc :: proc(w: ^Worker) {
+	bad := [?]u8{0xFF}
+	w.results[0] = pb.write_text(string(bad[:]))
+	w.results[1] = pb.write_text(w.big)
+	w.results[2] = pb.write_text("fine")
+	_, _, w.results[3] = pb.read_text(runtime.Allocator{})
+}
+
+case_thread_rejection :: proc(b: ^NS.Object) {
+	big := fill(CAP + 1, 'a')
+	defer delete(big)
+	w := Worker {
+		big = string(big),
+	}
+	th := thread.create_and_start_with_poly_data(&w, worker_proc)
+	expect(th != nil, "worker did not start")
+	if th == nil {
+		return
+	}
+	thread.join(th)
+	thread.destroy(th)
+	for r, i in w.results {
+		expect(r == .Wrong_Thread, "worker result %d: %v", i, r)
+	}
+	expect(pb.fixture_lookups() == 0, "worker reached the board lookup %d times", pb.fixture_lookups())
+
+	// Synthetic thread-query results.
+	expect(!pb.fixture_probe_thread(-1), "-1 accepted")
+	expect(!pb.fixture_probe_thread(0), "0 accepted")
+	expect(pb.fixture_probe_thread(1), "1 rejected")
+	expect(!pb.fixture_probe_thread(2), "2 accepted")
+	e, cleared := pb.fixture_probe_write(false, u64(CAP) + 1, false, false, false, false)
+	expect(e == .Wrong_Thread && !cleared, "thread result precedes every other check")
+
+	// The main thread still reaches the lookup exactly once per call.
+	d, p, re := pb.read_text(context.allocator)
+	expect(re == .None && !p && d == nil, "main-thread read: %v", re)
+	expect(pb.fixture_lookups() == 1, "lookups %d", pb.fixture_lookups())
+}
+
+case_failed_publication :: proc(b: ^NS.Object) {
+	expect(pb.write_text("sentinel") == .None, "seed")
+	other_ok := native_set(b, OTHER, []u8{'o'})
+	expect(other_ok, "seed other")
+	cc := change_count(b)
+	pb.fixture_suppress_next()
+	expect(pb.fixture_suppress_armed(), "arm")
+	e := pb.write_text("replacement")
+	expect(e == .Native, "suppressed publication: %v", e)
+	expect(pb.fixture_suppress_taken() == 1, "suppression consumed %d times", pb.fixture_suppress_taken())
+	expect(!pb.fixture_suppress_armed(), "flag survived the step")
+	expect(change_count(b) > cc, "the real clear did not happen")
+	d, p, re := pb.read_text(context.allocator)
+	expect(re == .None && !p && d == nil, "old contents survived a failed publication: %v %v", re, p)
+	other_bytes, other_present := native_get(b, OTHER)
+	delete(other_bytes)
+	expect(!other_present, "clear must remove every type")
+
+	// The same board publishes on the next normal write.
+	expect(pb.write_text("after") == .None, "next write")
+	d, p, re = pb.read_text(context.allocator)
+	expect(re == .None && p && string(d) == "after", "next write not published: %v", re)
+	free_read(d, context.allocator)
+	expect(pb.fixture_suppress_taken() == 1, "unexpected extra suppression")
+}
+
+case_classifier_probes :: proc(b: ^NS.Object) {
+	// Branches AppKit cannot be made to produce on a real board are covered here through
+	// the production classifiers: failed metadata, nil data, nil nonempty bytes, nil type
+	// and failed data preparation (the board-less clear gate).
+	r := pb.fixture_probe_read(0, false, 5, false, true, 0, true)
+	expect(r.err == .Native && !r.present && r.acq == 0, "unavailable metadata")
+	r = pb.fixture_probe_read(2, true, 5, false, true, 0, true)
+	expect(r.err == .Native && !r.present && r.acq == 0, "advertised nil data")
+	r = pb.fixture_probe_read(2, false, 5, true, true, 0, true)
+	expect(r.err == .Native && !r.present && r.acq == 0, "nil nonempty bytes")
+	r = pb.fixture_probe_read(2, false, 0, true, false, 1, false)
+	expect(r.err == .None && r.present && r.acq == 0, "empty needs nothing else")
+	r = pb.fixture_probe_read(2, false, 5, false, true, 3, true)
+	expect(r.err == .Allocation && r.acq == 1 && r.freed == 1 && r.trans == 0, "short block")
+	r = pb.fixture_probe_read(2, false, 5, false, true, 0, false)
+	expect(r.err == .Invalid_UTF8 && r.acq == 1 && r.freed == 1 && r.trans == 0, "post-copy invalid")
+	r = pb.fixture_probe_read(2, false, 5, false, true, 0, true)
+	expect(r.err == .None && r.present && r.acq == 1 && r.freed == 0 && r.trans == 1, "success")
+	for t in 0 ..< 3 {
+		e, cleared := pb.fixture_probe_write(true, 5, true, t != 0, t != 1, t != 2)
+		expect(e == .Native && !cleared, "preparation failure %d", t)
+	}
+	e, cleared := pb.fixture_probe_write(true, 5, true, true, true, true)
+	expect(e == .None && cleared, "all gates open")
+	e, cleared = pb.fixture_probe_write(true, 5, false, true, true, true)
+	expect(e == .Invalid_UTF8 && !cleared, "invalid input never clears")
+}
+
+case_nil_board :: proc() {
+	ctx.cases += 1
+	ctx.current = "nil_board"
+	before := ctx.failures
+	pb.fixture_unbind() // no board bound: the lookup answers nil, never a default board
+	d, p, e := pb.read_text(context.allocator)
+	expect(e == .Native && !p && d == nil, "unbound read: %v", e)
+	expect(pb.fixture_lookups() == 1, "read lookups %d", pb.fixture_lookups())
+	we := pb.write_text("x")
+	expect(we == .Native, "unbound write: %v", we)
+	expect(pb.fixture_lookups() == 2, "write lookups %d", pb.fixture_lookups())
+	// Rejected input stops before the lookup.
+	_ = pb.write_text("\xFF")
+	expect(pb.fixture_lookups() == 2, "invalid input reached the lookup")
+	pb.fixture_unbind()
+	report("nil_board", before)
+}
+
+main :: proc() {
+	if !pb.fixture_on_main_thread() {
+		fmt.eprintln("native fixture: not on the main thread")
+		os.exit(2)
+	}
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	context.allocator = mem.tracking_allocator(&track)
+	ctx.track = &track
+
+	{
+		NS.scoped_autoreleasepool() // outer fixture pool
+		run_case("absent", case_absent)
+		run_case("ownership_churn", case_ownership_churn)
+		run_case("empty_and_values", case_empty_and_values)
+		run_case("oracle_interop", case_oracle_interop)
+		run_case("mutation_independence", case_mutation_independence)
+		run_case("lifetime", life_body, life_post)
+		run_case("allocation", case_allocation)
+		run_case("invalid_and_caps", case_invalid_and_caps)
+		run_case("thread_rejection", case_thread_rejection)
+		run_case("failed_publication", case_failed_publication)
+		run_case("classifier_probes", case_classifier_probes)
+		case_nil_board()
+	}
+
+	code := 0
+	if ctx.failures > 0 || ctx.boards != ctx.released {
+		code = 1
+	}
+	if len(track.allocation_map) > 0 || len(track.bad_free_array) > 0 || track.current_memory_allocated != 0 {
+		fmt.eprintfln(
+			"native fixture: %d leaked allocations, %d bad frees, %d bytes outstanding",
+			len(track.allocation_map),
+			len(track.bad_free_array),
+			track.current_memory_allocated,
+		)
+		code = 3
+	}
+	fmt.printfln(
+		"CHURN iterations=%d bytes=%d growth=%d limit=%d retain_delta=%d",
+		ctx.churn_iterations,
+		CHURN_BYTES,
+		ctx.churn_growth,
+		CHURN_LIMIT,
+		ctx.churn_retain_delta,
+	)
+	fmt.printfln(
+		"NATIVE cases=%d failures=%d boards=%d released=%d allocations=%d frees=%d outstanding=%d code=%d",
+		ctx.cases,
+		ctx.failures,
+		ctx.boards,
+		ctx.released,
+		track.total_allocation_count,
+		track.total_free_count,
+		track.current_memory_allocated,
+		code,
+	)
+	mem.tracking_allocator_destroy(&track)
+	os.exit(code)
+}

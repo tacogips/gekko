@@ -1,0 +1,66 @@
+#+build darwin
+package main
+
+// STAGED ONLY. Fixture wrapper for the external consumer: owns one unique disposable
+// board, binds it for the package's lookup, tracks every allocation and returns the
+// process exit code. Exit codes: 0 pass, 1 exercise failed, 2 setup failed, 3 memory.
+
+import "base:intrinsics"
+import "core:fmt"
+import "core:mem"
+import NS "core:sys/darwin/Foundation"
+import pb ".."
+
+fixture_main :: proc(exercise: proc() -> bool) -> int {
+	if !pb.fixture_on_main_thread() {
+		fmt.eprintln("consumer fixture: not on the main thread")
+		return 2
+	}
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	context.allocator = mem.tracking_allocator(&track)
+
+	code := 0
+	{
+		NS.scoped_autoreleasepool()
+		cls := cast(^NS.Object)intrinsics.objc_find_class("NSPasteboard")
+		board := intrinsics.objc_send(^NS.Object, cls, "pasteboardWithUniqueName")
+		if board == nil {
+			fmt.eprintln("consumer fixture: no unique board")
+			code = 2
+		} else {
+			defer intrinsics.objc_send(nil, board, "releaseGlobally")
+			if !pb.fixture_bind(board) {
+				fmt.eprintln("consumer fixture: bind failed")
+				code = 2
+			} else {
+				defer pb.fixture_unbind()
+				if !exercise() {
+					code = 1
+				}
+				if pb.fixture_lookups() == 0 {
+					fmt.eprintln("consumer fixture: the exercise never reached the bound board")
+					code = 1
+				}
+			}
+		}
+	}
+	if len(track.allocation_map) > 0 || len(track.bad_free_array) > 0 || track.current_memory_allocated != 0 {
+		fmt.eprintfln(
+			"consumer fixture: %d leaked allocations, %d bad frees, %d bytes outstanding",
+			len(track.allocation_map),
+			len(track.bad_free_array),
+			track.current_memory_allocated,
+		)
+		code = 3
+	}
+	fmt.printfln(
+		"CONSUMER allocations=%d frees=%d outstanding=%d code=%d",
+		track.total_allocation_count,
+		track.total_free_count,
+		track.current_memory_allocated,
+		code,
+	)
+	mem.tracking_allocator_destroy(&track)
+	return code
+}
