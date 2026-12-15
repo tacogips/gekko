@@ -8,9 +8,9 @@ root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 Path(".raven").mkdir(exist_ok=True)
 log = Path(".raven/images-check.log")
+# The package tests consume the freshly audited Lean vectors. The gate
+# prepares them before invoking odin test in both build modes.
 commands = [
-    ["exec", "--", "odin", "test", "images", "-vet",
-     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/images-native"],
     ["exec", "--", "python", "-B", "images/check.py"],
 ]
 passed = False

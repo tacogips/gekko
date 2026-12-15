@@ -54,8 +54,13 @@ run = [
   "odin test shapes -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/shapes-speed",
 ]
 
+[tasks."test:images"]
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B images/check.py"
+
 [tasks.test]
-depends = ["verify:packages", "test:metal", "test:shapes", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
+depends = ["verify:packages", "test:metal", "test:shapes", "test:images", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
