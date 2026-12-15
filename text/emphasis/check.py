@@ -287,6 +287,8 @@ def parse_obs(text):
             parts = line.split(" ")
             name, step = parts[1], int(parts[2])
             fields = dict(p.split("=", 1) for p in parts[3:] if "=" in p)
+            if (name, step) in obs:
+                raise Gate(f"duplicate observation {name} step {step}")
             obs[(name, step)] = fields
     return obs
 
@@ -314,7 +316,10 @@ def write_manifest(h, traces):
 def compare_traces(expected, tdir, label):
     observed = {}
     for obs in tdir.glob("*.obs"):
-        observed.update(parse_obs(obs.read_text()))
+        steps = parse_obs(obs.read_text())
+        if not steps or any(name != obs.stem for name, _ in steps):
+            raise Gate(f"{label}: empty or misattributed observations in {obs.name}")
+        observed.update(steps)
     if set(observed) != set(expected):
         missing = sorted(set(expected) - set(observed))[:3]
         extra = sorted(set(observed) - set(expected))[:3]
@@ -394,6 +399,7 @@ def gate_tests(h, rows, in_path, traces):
         check_test_log(log, expected_tests, mode)
         n = compare_vectors(rows, vec_out, f"vectors-{mode}")
         steps = compare_traces(expected_steps, tdir, f"traces-{mode}")
+        check_comparators(rows, vec_out, expected_steps, tdir, mode)
         h.coverage[f"vectors_compared_{mode}"] = n
         h.coverage[f"trace_steps_replayed_{mode}"] = steps
         if mode == "debug":
@@ -455,16 +461,16 @@ def apply_edits(root, edits):
 MUTANTS = {
     "slant": ([("EMPH_SHEAR :: 0.20", "EMPH_SHEAR :: 0.0")], "slant centroid"),
     "weight": ([("strikes := 1 + int(.Bold in st.flags)", "strikes := 1")], "weight coverage"),
-    "stale": ([("return Emph_Style{fallback, {}}", "return Emph_Style{fallback, emph_stale}"),
-               ("return Emph_Style{runs[lo - 1].rgba, runs[lo - 1].flags}",
-                "emph_stale = runs[lo - 1].flags\n\treturn Emph_Style{runs[lo - 1].rgba, runs[lo - 1].flags}"),
-               ("// MUTANT_ANCHOR", "@(private)\nemph_stale: Emphasis_Flags")], "neighbor pixels"),
+    # Leak the preceding run into its following gap only within this lookup.
+    "stale": ([("return Emph_Style{fallback, {}}",
+                "if lo > 0 { return Emph_Style{fallback, runs[lo - 1].flags} }\n\treturn Emph_Style{fallback, {}}")],
+              "neighbor pixels"),
 }
 
 
 def gate_mutants(h):
     names = ",".join(f"gekko_text.{t}" for t in MUTANT_TESTS.values())
-    extra = [*TEST_DEFINES, f"-define:ODIN_TEST_NAMES={names}"]
+    extra = [*TEST_DEFINES, f"-define:ODIN_TEST_NAMES={names}", "-define:ODIN_TEST_THREADS=1"]
     base = copy_tree(h, "baseline")
     log = h.run("mutant-baseline", odin_cmd("test", base / "text", "debug", fresh(h.evidence / "bin" / "mut-baseline"), extra))
     if not re.search(r"Finished 3 tests", log) or re.search(r"\[ERROR\]", log):
@@ -477,39 +483,54 @@ def gate_mutants(h):
                     expect_fail=True)
         if re.search(r"Error:|Syntax Error", log) and "Finished" not in log:
             raise Gate(f"mutant {name} did not compile: unrelated diagnostics")
-        if "Finished" not in log or needle not in log:
+        if not re.search(r"Finished 3 tests\b", log) or needle not in log:
             raise Gate(f"mutant {name} failed for the wrong reason (needed {needle!r}); log {h.commands[-1]['log']}")
-        line = next(l for l in log.splitlines() if needle in l)
+        if name == "stale" and re.search(r"upright stem 0 (?:moved|has)", log):
+            raise Gate("stale mutant touched a stem before the first styled run")
+        line = next((l for l in log.splitlines() if needle in l and MUTANT_TESTS[name] in l), "")
+        want_test = MUTANT_TESTS[name]
+        if want_test not in line:
+            raise Gate(f"mutant {name}: diagnostic {line.strip()!r} is not from named test {want_test}")
+        if re.search(r"bad free|leaked|Bad_Input|panic", log):
+            raise Gate(f"mutant {name}: unrelated memory or validation diagnostic in {h.commands[-1]['log']}")
         results[name] = {"expected_field": needle, "first_mismatch": line.strip(), "exit": h.commands[-1]["exit"]}
         say(f"MUTANT {name} rejected: {line.strip()}")
     h.coverage["mutants"] = results
 
 
-def gate_controls(h, rows, expected_steps):
-    # Comparison controls: the comparators must name the exact case or step and field.
+def check_comparators(rows, vec_out, expected_steps, tdir, mode):
+    # Baselines just passed. Perturb one expectation and reread the same Odin files
+    # before the next build mode replaces them.
     broken = [(k, i, inp, dict(e)) for k, i, inp, e in rows]
-    victim = next(j for j, r in enumerate(broken) if r[0] == "box" and r[3]["err"] == "0")
-    kind, rid, _, exp = broken[victim]
-    exp["w"] = str(int(exp["w"]) + 1)
-    out = h.evidence / "out" / "control-vectors.txt"
-    out.write_text("".join(
-        f"OUT {k} {i} " + " ".join(f"{f}={v}" for f, v in e.items()) + "\n" for k, i, _, e in rows))
+    kind, rid, _, exp = next(r for r in broken if r[0] == "box" and r[3]["err"] == "0")
+    old = exp["w"]
+    exp["w"] = str(int(old) + 1)
     try:
-        compare_vectors([(k, i, inp, e) for k, i, inp, e in broken], out, "vector-control")
+        compare_vectors(broken, vec_out, "vector-control")
     except Gate as g:
-        if f"case {kind} {rid} field w" not in str(g):
+        expected = f"vector-control: case {kind} {rid} field w: Lean {exp['w']!r} Odin {old!r}"
+        if str(g) != expected:
             raise Gate(f"vector control reported the wrong discrepancy: {g}")
-        say(f"CONTROL vector rejected: {g}")
+        say(f"CONTROL vector {mode} rejected: {g}")
     else:
         raise Gate("vector control survived")
-    # Trace control.
     key = sorted(expected_steps)[len(expected_steps) // 2]
-    observed = {k: dict(v) for k, v in expected_steps.items()}
-    observed[key]["cursor"] = str(int(observed[key]["cursor"]) + 1)
-    bad = first_mismatch(expected_steps, observed)
-    if not bad or bad[:3] != (key[0], key[1], "cursor"):
-        raise Gate("trace control did not isolate the corrupted step and field")
-    say(f"CONTROL trace rejected: trace {bad[0]} step {bad[1]} field {bad[2]}")
+    old = expected_steps[key]["cursor"]
+    changed = str(int(old) + 1)
+    bad_steps = dict(expected_steps)
+    bad_steps[key] = dict(expected_steps[key], cursor=changed)
+    try:
+        compare_traces(bad_steps, tdir, "trace-control")
+    except Gate as g:
+        expected = f"trace-control: trace {key[0]} step {key[1]} field cursor: expected {changed!r} observed {old!r}"
+        if str(g) != expected:
+            raise Gate(f"trace control reported the wrong discrepancy: {g}")
+        say(f"CONTROL trace {mode} rejected: {g}")
+    else:
+        raise Gate("trace control survived")
+
+
+def gate_controls(h):
     # Proof control: baseline proves, a falsified statement is rejected at limit_ok.
     ldir = h.evidence / "lean" / "control"
     (ldir / "text" / "emphasis").mkdir(parents=True)
@@ -556,11 +577,11 @@ def main():
         gate_closure(h, "before-build")
         rows, in_path = gate_proof(h)
         traces = gate_quint(h)
-        expected = gate_tests(h, rows, in_path, traces)
+        gate_tests(h, rows, in_path, traces)
         gate_closure(h, "after-build")
         gate_imports(h)
         gate_mutants(h)
-        gate_controls(h, rows, expected)
+        gate_controls(h)
         gate_bench(h)
     except Gate as g:
         if h:

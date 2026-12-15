@@ -287,7 +287,7 @@ emphasis_ink_weight :: proc(t: ^testing.T) {
 		for ax in lo ..= hi {
 			if ink_px(&bm, ax, mid)[3] >= 128 {w_em += 1}
 		}
-		testing.expectf(t, w_em >= w_up, "weight coverage: opaque width %d not above upright %d", w_em, w_up)
+		testing.expectf(t, w_em > w_up, "weight coverage: opaque width %d not above upright %d", w_em, w_up)
 	}
 }
 

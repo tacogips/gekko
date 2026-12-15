@@ -4,7 +4,16 @@ Implements the approved `design.md` (see `design-review.md`, verdict approved) i
 
 ## Verification status (read this first)
 
-**No command was executed by this worker.** The shell tool denied every command (`odin version`, `mise run build:raven`, and compound commands all required approval and were refused), so per `AGENTS.md` the work was done with Read, Write and Edit only. Consequently **nothing below is claimed to compile, prove, replay, pass or perform**. Everything written is unchecked source. The coordinator or command node must run, in order:
+Earlier evidence run `.raven/text-emphasis-check.6r2kjqb1` passed (29 commands, 109/109 tests) before the review round. In this repair round **the shell denied `mise exec -- python -B text/emphasis/check.py`** (approval required), so the edits below are **unverified** (not compiled or run). The command node must rerun, in order:
+
+Repairs this round (source edits only):
+
+* `emphasis_ink_test.odin`: bold opaque width asserts strict `w_em > w_up`.
+* `emphasis_test.odin`: combining-mark ownership asserts exact `et_same`; direct-mode allocation count is exactly 1 (2 only if scratch was acquired); validation adds `-Inf` channel and scales, combined-error precedence and destroyed-line cases.
+* `check.py`: mutant suites run with `ODIN_TEST_THREADS=1` (removes the stale-style global data race); each mutant must fail inside its named test with no memory/validation diagnostics.
+* `CGContextConcatCTM` is called via the pinned `CG.ContextConcatCTM` binding (deviation 2 below is obsolete).
+
+Still open from `review.md`, not implemented: Metal clip/early-destroy/translucent readbacks, expanded shaping snapshot, ligature and RTL linear-oracle and `emph_union` tests, full-bitmap alpha comparisons, extra Lean theorems and vectors, Quint block-partition and destroy-fold invariants plus transition coverage, controls driven by real Odin output.
 
 ```sh
 mise run build:raven

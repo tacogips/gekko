@@ -318,6 +318,9 @@ emph_style_at_stop :: proc(
 			} else if h > 0 && runs[h - 1].from <= stop_byte {
 				lo = h
 				found = true
+			} else if h == 0 {
+				lo = 0
+				found = true
 			}
 		}
 	}
@@ -945,16 +948,16 @@ emph_cursor_style :: proc(m: ^Emph_Map, cur: ^Emph_Cursor, unit: int, probe: ^Em
 	b := m.table.bytes[k]
 	stops := m.stops
 	si := cur.stop_idx
-	if si < len(stops) && stops[si].byte_offset <= b && (si + 1 >= len(stops) || b < stops[si + 1].byte_offset) {
+	if si >= 0 && si < len(stops) && stops[si].byte_offset <= b && (si + 1 >= len(stops) || b < stops[si + 1].byte_offset) {
 		if probe != nil {
 			probe.lookup_steps += 1
 		}
-	} else if si + 1 < len(stops) && stops[si + 1].byte_offset <= b && (si + 2 >= len(stops) || b < stops[si + 2].byte_offset) {
+	} else if si >= -1 && si + 1 < len(stops) && stops[si + 1].byte_offset <= b && (si + 2 >= len(stops) || b < stops[si + 2].byte_offset) {
 		si += 1
 		if probe != nil {
 			probe.lookup_steps += 1
 		}
-	} else if si > 0 && stops[si - 1].byte_offset <= b && b < stops[si].byte_offset {
+	} else if si > 0 && si < len(stops) && stops[si - 1].byte_offset <= b && b < stops[si].byte_offset {
 		si -= 1
 		if probe != nil {
 			probe.lookup_steps += 1

@@ -907,6 +907,7 @@ emphasis_validation_matrix :: proc(t: ^testing.T) {
 		{{n - 1, n, ET_RED, {}}}, // continuation byte start
 		{good, {1, 2, {nan, 0, 0, 1}, {}}}, // NaN channel
 		{good, {1, 2, {0, inf, 0, 1}, {}}}, // infinite channel
+		{good, {1, 2, {0, -inf, 0, 1}, {}}}, // negative infinite channel
 		{good, {1, 2, {0, 0, 2, 1}, {}}}, // out of range
 		{good, {1, 2, {0, 0, 0, -0.5}, {}}},
 		{good, {1, 2, ET_RED, forged4}}, // forged bits
@@ -924,7 +925,7 @@ emphasis_validation_matrix :: proc(t: ^testing.T) {
 	}
 
 	// Default and scale validation, every combination reports .Bad_Input and allocates nothing.
-	scales := [?][2]f64{{0, 1}, {1, 0}, {-1, 1}, {64.0000001, 1}, {1, 65}, {math.nan_f64(), 1}, {1, math.inf_f64(1)}}
+	scales := [?][2]f64{{0, 1}, {1, 0}, {-1, 1}, {64.0000001, 1}, {1, 65}, {math.nan_f64(), 1}, {1, math.inf_f64(1)}, {-math.inf_f64(1), 1}, {1, -math.inf_f64(1)}}
 	for s, i in scales {
 		counter: Et_Alloc
 		bm: Bitmap
@@ -952,6 +953,16 @@ emphasis_validation_matrix :: proc(t: ^testing.T) {
 	testing.expect_value(t, rasterize_emphasized(&bm_a, &unready, ET_BLUE, nil, {1, 1}), Error.Not_Ready)
 	testing.expect_value(t, rasterize_emphasized(&bm_a, nil, ET_BLUE, nil, {1, 1}), Error.Bad_Input)
 	testing.expect(t, et_zero(&bm_a), "failed calls leave a zero destination")
+	// Combined errors: bad default+scale+runs stay Bad_Input; an unready line wins over them.
+	testing.expect_value(t, rasterize_emphasized(&bm_a, &line, {nan, 0, 0, 1}, runs_bad, {0, 1}), Error.Bad_Input)
+	testing.expect_value(t, rasterize_emphasized(&bm_a, &unready, {nan, 0, 0, 1}, runs_bad, {0, 1}), Error.Not_Ready)
+	// A destroyed line is no longer ready.
+	gone: Line
+	if et_line(t, &gone, "Ab", 24) {
+		line_destroy(&gone)
+		testing.expect_value(t, rasterize_emphasized(&bm_a, &gone, ET_BLUE, runs_bad, {1, 1}), Error.Not_Ready)
+	}
+	testing.expect(t, et_zero(&bm_a), "combined failures leave a zero destination")
 
 	// Inputs are unchanged by a failure.
 	keep := [?]Emphasis_Run{good, {1, 1, ET_RED, {}}}
@@ -1050,7 +1061,7 @@ emphasis_collapsed_mark_has_no_effect :: proc(t: ^testing.T) {
 	testing.expect_value(t, rasterize_emphasized(&bold, &line, ET_BLUE, whole, {1, 1}), Error.None)
 	both := []Emphasis_Run{{0, 3, ET_RED, {.Bold}}}
 	testing.expect_value(t, rasterize_emphasized(&bolder, &line, ET_BLUE, both, {1, 1}), Error.None)
-	testing.expect(t, et_same(&bold, &bolder) || bold.width == bolder.width, "mark follows its base")
+	testing.expect(t, et_same(&bold, &bolder), "mark follows its base")
 }
 
 // ---------------------------------------------------------------------------------
@@ -1126,7 +1137,8 @@ emphasis_allocation_failures :: proc(t: ^testing.T) {
 		delete(probe.events)
 		if !testing.expectf(t, err == .None, "baseline copy=%v: %v", copy_mode, err) {continue}
 		total := count.calls
-		testing.expectf(t, total == (2 if copy_mode else 1) || (!copy_mode && total >= 1), "allocation requests %d", total)
+		want := 2 if (copy_mode || probe.scratch_bytes > 0) else 1
+		testing.expectf(t, total == want, "allocation requests %d, want %d", total, want)
 		testing.expect_value(t, count.live, 1)
 		bitmap_destroy(&bm)
 		testing.expect_value(t, count.live, 0)
