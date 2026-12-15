@@ -51,14 +51,24 @@ overlay_preserves_background :: proc(t: ^testing.T) {
 	enc := begin_preserving(cmd, pass, target)
 	testing.expect(t, color->loadAction() == .Clear && color->storeAction() == .DontCare)
 	if !testing.expect(t, enc != nil) {return}
-	enc->setScissorRect({0, 0, 1, 1})
+	testing.expect(t, set_clip(enc, {3, 1}, {0, 0, 1, 1}))
 	reset_clip(enc, {3, 1})
 	size, valid := encoder_extent(&r, enc, target)
 	testing.expect(t, valid && size == [2]int{3, 1})
 	_, missing := encoder_extent(&r, enc, nil)
 	testing.expect(t, !missing)
-	quads := [1]Quad{{bounds = {1, 0, 1, 1}, clip = {0, 0, 3, 1}, rgba = {1, 0, 0, 1}}}
-	emit_quads(&r, enc, {3, 1}, {3, 1}, quads[:], nil)
+	quads := [1]Quad{{bounds = {0, 0, 3, 1}, clip = {0, 0, 3, 1}, rgba = {1, 0, 0, 1}}}
+	testing.expect(t, !set_clip(nil, size, {0, 0, 3, 1}))
+	testing.expect(t, set_clip(enc, size, {1, 0, 2, 1}))
+	for box in ([?]Pixel_Box{
+		{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 0, 3, 0}, {-1, 0, 3, 1},
+		{0, -1, 3, 1}, {0, 0, 4, 1}, {0, 0, 3, 2}, {min(int), 0, max(int), 1},
+	}) {
+		testing.expect(t, !set_clip(enc, size, box))
+	}
+	stats: Encode_Stats
+	emit_quads(&r, enc, {3, 1}, {3, 1}, quads[:], &stats)
+	testing.expect_value(t, stats.draws, 1)
 	end_overlay(enc)
 	cmd->commit()
 	testing.expect(t, drain(&r))

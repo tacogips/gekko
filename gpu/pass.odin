@@ -15,6 +15,7 @@ edge_to_pixel :: m.edge_to_pixel
 ndc_x :: m.ndc_x
 ndc_y :: m.ndc_y
 Quad :: m.Quad
+Encode_Stats :: m.Encode_Stats
 Rect :: m.Rect
 Command :: MTL.CommandBuffer
 Target :: MTL.Texture
@@ -150,6 +151,21 @@ drain :: proc(r: ^Renderer) -> bool {
 	fence->commit()
 	fence->waitUntilCompleted()
 	return completed(fence)
+}
+
+// Set a nonempty half-open pixel clip on an active encoder. The caller
+// supplies the attachment extent. Invalid boxes leave the previous clip intact.
+set_clip :: proc(enc: ^Encoder, pixels: [2]int, box: Pixel_Box) -> bool {
+	if enc == nil || box.left < 0 || box.top < 0 ||
+	   box.right <= box.left || box.bottom <= box.top ||
+	   box.right > pixels.x || box.bottom > pixels.y {
+		return false
+	}
+	enc->setScissorRect({
+		NS.UInteger(box.left), NS.UInteger(box.top),
+		NS.UInteger(box.right - box.left), NS.UInteger(box.bottom - box.top),
+	})
+	return true
 }
 
 // Restore clipping on a borrowed encoder without changing the host viewport.
