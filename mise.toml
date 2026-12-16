@@ -97,7 +97,7 @@ depends = ["build:raven"]
 run = "python -B status_item/check.py"
 
 [tasks.test]
-depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis"]
+depends = ["verify:packages", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -245,3 +245,8 @@ run = "python -B bench/quads/paired.py"
 description = "Verify single-line emphasis, Lean vectors, Quint replay and Metal ink readback"
 depends = ["build:raven"]
 run = "python -B text/emphasis/check.py"
+
+[tasks."verify:pixel-buffer"]
+description = "Verify CoreVideo import, GPU retirement, pixel readback and release faults"
+depends = ["build:raven"]
+run = "python -B pixel_buffer/check.py"
