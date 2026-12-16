@@ -43,7 +43,11 @@ REQUIRED_NATIVE_BATCH_TESTS = (
 )
 
 BATCH_PRIVATE_NAMES = (
+    "Target_Alias",
+    "make_target_alias",
+    "lease_aliases_target",
     "observe_frame",
+    "observe_layer_source_checked",
     "observe_layer_source",
     "source_aliases_target",
     "open_overlay_encoder",

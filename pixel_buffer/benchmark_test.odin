@@ -646,6 +646,66 @@ run_batch_bench_round :: proc(raw: rawptr) {
 }
 
 @(private = "file")
+Batch_Parity_Ctx :: struct {
+	t:           ^testing.T,
+	pool:        ^Pool,
+	rig:         ^Rig_Bench,
+	sources:     []rawptr,
+	regions:     []Region,
+	expected:    Path,
+	path_label:  string,
+	n_layers:    int,
+	target_size: [2]int,
+	ok:          bool,
+}
+
+@(private = "file")
+run_batch_parity :: proc(raw: rawptr) {
+	ctx := (^Batch_Parity_Ctx)(raw)
+	ctx.ok = true
+	_, seq_bytes, seq_ok := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, false, ctx.expected, true)
+	defer delete(seq_bytes)
+	_, bat_bytes, bat_ok := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, true, ctx.expected, true)
+	defer delete(bat_bytes)
+	expected_len := ctx.target_size.x * ctx.target_size.y * 4
+	if !testing.expect(ctx.t, seq_ok && bat_ok && len(seq_bytes) == expected_len && len(bat_bytes) == expected_len) {
+		ctx.ok = false
+		return
+	}
+	mismatches := 0
+	for b, idx in seq_bytes {
+		if bat_bytes[idx] != b {mismatches += 1}
+	}
+	testing.expectf(ctx.t, mismatches == 0, "batch parity mismatch path=%s layers=%d mismatches=%d", ctx.path_label, ctx.n_layers, mismatches)
+	fmt.printfln("BATCH_PARITY path=%s layers=%d bytes=%d mismatches=%d", ctx.path_label, ctx.n_layers, expected_len, mismatches)
+}
+
+@(private = "file")
+Batch_Warmup_Ctx :: struct {
+	pool:     ^Pool,
+	rig:      ^Rig_Bench,
+	sources:  []rawptr,
+	regions:  []Region,
+	expected: Path,
+	ok:       bool,
+}
+
+@(private = "file")
+run_batch_warmup :: proc(raw: rawptr) {
+	ctx := (^Batch_Warmup_Ctx)(raw)
+	ctx.ok = true
+	for w in 0 ..< BATCH_BENCH_WARMUP {
+		first_batch := (w % 2) == 1
+		_, _, ok1 := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, first_batch, ctx.expected, false)
+		_, _, ok2 := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, !first_batch, ctx.expected, false)
+		if !(ok1 && ok2) {
+			ctx.ok = false
+			return
+		}
+	}
+}
+
+@(private = "file")
 run_batch_destroy :: proc(raw: rawptr) {
 	p := (^Pool)(raw)
 	_ = destroy(p)
@@ -727,39 +787,36 @@ test_benchmark_batch :: proc(t: ^testing.T) {
 				batch_emit_memory(path_label, n_layers, "init", mem_init)
 
 				// Byte-exact parity outside timing: 1 seq frame vs 1 batch frame.
-				// Free parity buffers before warmup and memory-after-drain sampling.
-				parity_ok := true
-				{
-					_, seq_bytes, seq_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], false, expected_path, true)
-					defer delete(seq_bytes)
-					_, bat_bytes, bat_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], true, expected_path, true)
-					defer delete(bat_bytes)
-					expected_len := target_size.x * target_size.y * 4
-					if !testing.expect(t, seq_ok && bat_ok && len(seq_bytes) == expected_len && len(bat_bytes) == expected_len) {
-						parity_ok = false
-					} else {
-						mismatches := 0
-						for b, idx in seq_bytes {
-							if bat_bytes[idx] != b {mismatches += 1}
-						}
-						testing.expectf(t, mismatches == 0, "batch parity mismatch path=%s layers=%d mismatches=%d", path_label, n_layers, mismatches)
-						fmt.printfln("BATCH_PARITY path=%s layers=%d bytes=%d mismatches=%d", path_label, n_layers, expected_len, mismatches)
-					}
+				// Free parity buffers and drain autoreleased Metal objects before warmup and memory-after-drain sampling.
+				pctx := Batch_Parity_Ctx {
+					t           = t,
+					pool        = &pool,
+					rig         = &rig,
+					sources     = sources[:n_layers],
+					regions     = regions[:n_layers],
+					expected    = expected_path,
+					path_label  = path_label,
+					n_layers    = n_layers,
+					target_size = target_size,
 				}
-				if !parity_ok {
+				batch_with_autorelease(run_batch_parity, &pctx)
+				if !pctx.ok {
 					_ = destroy(&pool)
 					return
 				}
 
-				// Warmup (12 pairs excluded from timing and accounting).
-				for w in 0 ..< BATCH_BENCH_WARMUP {
-					first_batch := (w % 2) == 1
-					_, _, ok1 := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], first_batch, expected_path, false)
-					_, _, ok2 := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], !first_batch, expected_path, false)
-					if !testing.expect(t, ok1 && ok2) {
-						_ = destroy(&pool)
-						return
-					}
+				// Warmup (12 pairs excluded from timing and accounting; drain autorelease pool before round 0).
+				wctx := Batch_Warmup_Ctx {
+					pool     = &pool,
+					rig      = &rig,
+					sources  = sources[:n_layers],
+					regions  = regions[:n_layers],
+					expected = expected_path,
+				}
+				batch_with_autorelease(run_batch_warmup, &wctx)
+				if !testing.expect(t, wctx.ok) {
+					_ = destroy(&pool)
+					return
 				}
 
 				track: mem.Tracking_Allocator
@@ -851,10 +908,15 @@ test_benchmark_batch :: proc(t: ^testing.T) {
 				}
 
 				context.allocator = saved
+				outstanding_allocs := 0
+				bad_free_count := 0
 				when COUNTERS {
-					outstanding := len(track.allocation_map)
-					bad_frees := len(track.bad_free_array)
-					testing.expect(t, outstanding == 0 && bad_frees == 0)
+					outstanding_allocs = len(track.allocation_map)
+					bad_free_count = len(track.bad_free_array)
+					testing.expect(t, outstanding_allocs == 0 && bad_free_count == 0)
+				} else {
+					_ = outstanding_allocs
+					_ = bad_free_count
 				}
 				track_end(&track, saved)
 
@@ -878,7 +940,7 @@ test_benchmark_batch :: proc(t: ^testing.T) {
 					       c.staging_alloc == c.staging_release &&
 					       c.staging_bytes_allocated == c.staging_bytes_released
 					testing.expect(t, bal)
-					fmt.printfln("BATCH_BALANCE path=%s layers=%d balanced=%v outstanding=0 bad_frees=0", path_label, n_layers, bal)
+					fmt.printfln("BATCH_BALANCE path=%s layers=%d balanced=%v outstanding=%d bad_frees=%d", path_label, n_layers, bal, outstanding_allocs, bad_free_count)
 				}
 			}
 		}

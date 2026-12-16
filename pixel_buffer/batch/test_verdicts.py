@@ -14,6 +14,7 @@ import check_mutations as cm
 import check_native as cn
 import check_traces as ct
 import check_vectors as cv
+import diagnose_pairing as dp
 
 
 def make_synthetic_benchmark(
@@ -426,6 +427,21 @@ class TestBenchmarkVerdicts(unittest.TestCase):
                 self.assertTrue(any(f"Direct_1 {metric} paired median regressed" in x for x in rep["regressions"]))
                 self.assertFalse(any(f"Direct_1 {metric} pooled median regressed" in x for x in rep["regressions"]))
 
+        # Also verify N=1 encode_ns paired-median-only regression when pooled median passes (0 ns <= +2_000 ns):
+        #   seq: 20 at 15_000, 40 at 20_000 -> seq_med = 20_000
+        #   bat: 20 at 17_500 (+2_500), 15 at 22_500 (+2_500), 25 at 20_000 (0) -> bat_med = 20_000
+        #   paired_med = +2_500 > max(1_000, 2_000) = 2_000 while p95/med and IQR/med stay clean.
+        mem_enc, samp_enc = make_synthetic_benchmark()
+        seq_enc = [15_000] * 20 + [20_000] * 40
+        bat_enc = [17_500] * 20 + [22_500] * 15 + [20_000] * 25
+        for r in range(cb.ROUNDS):
+            samp_enc[("Direct", 1, r, "seq")]["encode_ns"] = list(seq_enc)
+            samp_enc[("Direct", 1, r, "batch")]["encode_ns"] = list(bat_enc)
+        verdict_enc, rep_enc = cb.evaluate_adoption(mem_enc, samp_enc)
+        self.assertEqual(verdict_enc, "REGRESSION", rep_enc)
+        self.assertTrue(any("Direct_1 encode_ns N=1 paired median regressed" in x for x in rep_enc["regressions"]))
+        self.assertFalse(any("Direct_1 encode_ns N=1 pooled median regressed" in x for x in rep_enc["regressions"]))
+
     def test_regression_on_paired_round_p95_tail(self):
         mem, samp = make_synthetic_benchmark()
         # Keep medians unchanged, inflate top 5 samples in every round for Direct_4 commit_wait_ns
@@ -513,6 +529,10 @@ class TestBenchmarkVerdicts(unittest.TestCase):
              "upload_calls=120 upload_bytes=442368000 heap=1 temp=0 resizes=0"),
             ("ALLOC allocations=0 frees=0", "ALLOC allocations=1 frees=1"),
             ("BATCH_BALANCE path=Copy layers=8 balanced=true", "BATCH_BALANCE path=Copy layers=8 balanced=false"),
+            ("BATCH_BALANCE path=Copy layers=8 balanced=true outstanding=0 bad_frees=0",
+             "BATCH_BALANCE path=Copy layers=8 balanced=true outstanding=1 bad_frees=0"),
+            ("BATCH_BALANCE path=Copy layers=8 balanced=true outstanding=0 bad_frees=0",
+             "BATCH_BALANCE path=Copy layers=8 balanced=true outstanding=0 bad_frees=1"),
             ("BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=0",
              "BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=1"),
             ("validation=metal_validation_on", "validation=metal_validation_off"),
@@ -599,6 +619,12 @@ class TestBenchmarkVerdicts(unittest.TestCase):
             (real_p / "stale.txt").write_text("x")
             with self.assertRaises(ValueError):
                 batch_check.validate_evidence(str(real_p))
+
+    def test_diagnose_pairing_anchor_unique_in_benchmark_source(self):
+        src = (ct.ROOT / "pixel_buffer/benchmark_test.odin").read_text()
+        patched = dp.control_source(src)
+        self.assertNotEqual(patched, src)
+        self.assertIn("ctx.regions, false, ctx.expected, false, probes)", patched)
 
 
 if __name__ == "__main__":

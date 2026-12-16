@@ -223,3 +223,25 @@ gave 136.9 µs and 201.6 µs. Both arms saw slow frames. The timing
 samples alone cannot identify the scheduling cause. Device memory stayed
 flat across rounds. The post-destroy delta was 720 KiB on Direct with one
 layer and zero for the other seven configurations.
+
+## Seventh run and three sequential controls
+
+After draining warmup and parity autorelease pools, all eight 1920 × 1080
+comparisons matched byte for byte. Tracking reported zero outstanding
+allocations and zero bad frees in each case. The verdict was **inconclusive**.
+Full-frame times in milliseconds include submission and completion wait.
+
+| Path | Layers | Median sequential → batch | p95 sequential → batch | p95 of paired differences |
+|---|---:|---:|---:|---:|
+| Direct | 8 | 1.228 → 0.974 | 2.067 → 1.694 | +0.025 |
+| Copy | 8 | 3.288 → 3.030 | 4.411 → 4.202 | +0.788 |
+| Copy | 1 | 0.626 → 0.635 | 0.906 → 0.909 | +0.269 |
+
+Three follow-up runs of `diagnose_pairing.py` used the sequential path in
+both timed arms. For eight-layer Copy, the p95 of paired full-frame differences
+divided by the reference p95 reached 12.1%, 16.5% and 27.1%. Two controls
+exceeded the 15% limit despite identical dispatch. For single-layer Copy,
+the controls reached 9.6%, 9.3% and 13.6%, all below the 29.7% measured
+in the sequential versus batch run. The controls were separate runs and
+cannot explain away the single-layer result. Keep the sequential default
+and repeat under isolated load before drawing a performance conclusion.
