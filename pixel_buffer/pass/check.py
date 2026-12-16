@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Fail-closed entry point for scoped-pass verification (coverage incomplete)."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+import stat
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+STAGES = frozenset(('lean', 'vectors', 'quint', 'replay', 'debug', 'speed',
+                    'deps', 'native', 'mutations', 'benchmark'))
+
+
+def fingerprint_tree(root):
+    """Fingerprint every regular file in a source tree, rejecting links.
+
+    Callers must choose all relevant source trees and compare the complete
+    mapping before publishing evidence. Paths are relative to the supplied
+    root so additions and removals are visible as well as content changes.
+    """
+    result = {}
+    def visit(directory):
+        for path in sorted(directory.iterdir()):
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                visit(path)
+            elif stat.S_ISREG(info.st_mode):
+                result[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+            else:
+                raise ValueError(f'non-regular source entry: {path}')
+    if not stat.S_ISDIR(root.lstat().st_mode):
+        raise ValueError('source root must be a directory')
+    visit(root)
+    return result
+
+
+def validate_stage_logs(evidence, stages, started_ns, ended_ns):
+    """Audit candidate stage files before any success manifest is published."""
+    if set(stages) != STAGES or started_ns > ended_ns:
+        raise ValueError('invalid stage inventory or time interval')
+    seen = set()
+    for name, value in stages.items():
+        if not isinstance(value, str) or not value or value.startswith('/'):
+            raise ValueError(f'invalid stage path: {name}')
+        parts = value.split('/')
+        if any(part in ('', '.', '..') for part in parts):
+            raise ValueError(f'invalid stage path: {name}')
+        current = evidence
+        for part in parts:
+            current = current / part
+            info = current.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f'symlink in stage path: {name}')
+        identity = (info.st_dev, info.st_ino)
+        if (not stat.S_ISREG(info.st_mode) or info.st_size == 0 or
+                info.st_nlink != 1 or identity in seen or
+                not started_ns <= info.st_mtime_ns <= ended_ns):
+            raise ValueError(f'invalid stage log: {name}')
+        seen.add(identity)
+
+
+def validate_evidence(value):
+    if not value:
+        raise ValueError('GEKKO_PASS_EVIDENCE is required')
+    path = Path(value)
+    if (not path.is_absolute() or value.startswith('//') or
+            any(part in ('', '.', '..') for part in value.split('/')[1:])):
+        raise ValueError('evidence path must be absolute without dot components')
+    # lstat each component before resolving, including ancestors.
+    current = Path('/')
+    for part in path.parts[1:]:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError('symlink component in evidence path')
+    raven = ROOT / '.raven'
+    if not path.is_relative_to(raven) or path == raven:
+        raise ValueError('evidence must be strictly under checkout .raven')
+    if not path.is_dir() or any(path.iterdir()):
+        raise ValueError('evidence must be an existing empty directory')
+    return path
+
+
+def run_stage(evidence, name, commands):
+    """Execute commands in order and audit their output; retain failures in a fresh log."""
+    log = evidence / (name + '.log')
+    with log.open('x', encoding='utf-8') as stream:
+        for command, required in commands:
+            stream.write('command: ' + repr(command) + '\n')
+            stream.flush()
+            try:
+                result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, timeout=1200)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                stream.write('execution failed: ' + str(exc) + '\n')
+                raise ValueError(f'{name} command failed: {exc}') from exc
+            output = result.stdout.decode('utf-8', errors='replace')
+            stream.write(output + ('\n' if not output.endswith('\n') else ''))
+            stream.write(f'exit: {result.returncode}\n')
+            stream.flush()
+            if result.returncode != 0:
+                raise ValueError(f'{name} command exited {result.returncode}')
+            if '-define:PIXEL_BUFFER_PASS_SEAMS=true' in command:
+                private_output(output)
+            for pattern in required:
+                if not re.search(pattern, output, re.MULTILINE):
+                    raise ValueError(f'{name} missing audited output: {pattern}')
+    return log.name
+
+
+def run_lean(evidence):
+    commands = []
+    for model in ('ScopedClip', 'PassLifetime'):
+        path = f'pixel_buffer/pass/{model}.lean'
+        commands.append((['mise', 'exec', '--', '.raven/raven', 'lean', 'prove', path],
+                         [rf'^axiom audit ok: {re.escape(path)} \(\d+ declarations, [1-9]\d* theorems, only propext/Classical\.choice/Quot\.sound\)$']))
+    return run_stage(evidence, 'lean', commands)
+
+
+def run_vectors(evidence):
+    return run_stage(evidence, 'vectors', [
+        (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/lifetime/verify.py'],
+         [r'^definition audit ok: pixel_buffer/pass/PassLifetime\.lean ',
+          r'^none 48300 lifetime vectors matched$', r'^speed 48300 lifetime vectors matched$',
+          r'^23 retained end obligations detected and restored [0-9a-f]{64}$'])])
+
+
+def run_quint(evidence):
+    """Run the currently available directed models; full coverage remains incomplete."""
+    commands = []
+    models = {
+        'scope': ('failureTest', 'borrowTest', 'rendererDamageTest', 'cellDamageTest'),
+        'pool': ('parentTest', 'retryTest', 'discardTest', 'submitTest',
+                 'rollbackTest', 'capacityEpochTest'),
+        'two_pool': ('crossPoolTest',),
+    }
+    for model, tests in models.items():
+        path = f'pixel_buffer/pass/lifetime/{model}.qnt'
+        commands.append((['mise', 'exec', '--', '.raven/raven', 'quint', 'check', path], []))
+        for test in tests:
+            commands.append((['mise', 'exec', '--', 'quint', 'test', path,
+                              '--backend', 'rust', '--seed', '41', '--match',
+                              f'^{test}$', '--max-samples', '1'],
+                             [rf'^\s*ok {re.escape(test)} passed 1 test\(s\)\s*$',
+                              r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$']))
+    return run_stage(evidence, 'quint', commands)
+
+
+def run_two_pool_witness(evidence):
+    """Exercise the two-pool production witness; this is not trace replay."""
+    binary = str(evidence / 'two-pool-witness')
+    return run_stage(evidence, 'two-pool-witness', [
+        (['mise', 'exec', '--', 'odin', 'build',
+          'pixel_buffer/pass/lifetime/two_pool_consumer', '-vet', '-strict-style',
+          '-warnings-as-errors', '-out:' + binary], []),
+        ([binary], [r'^two-pool directed production witness: 18 transitions$'])])
+
+
+def run_replay(evidence):
+    """Run scope and pool decision replays; native coverage remains open."""
+    return run_stage(evidence, 'replay', [
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify_traces.py'],
+         [r'^scope replay passed in debug and speed$']),
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify_pool.py'],
+         [r'^pool replay passed in debug and speed$'])])
+
+
+def private_output(output):
+    cases = [line for line in output.splitlines() if line.startswith('PASS_CASE')]
+    if cases != ['PASS_CASE pre_issue_sibling']:
+        raise ValueError(f'unexpected private main-thread records: {cases}')
+    if len(re.findall(r'^Finished ', output, re.M)) != 1 or re.search(
+            r'(?i)\b(?:skipped|leaked|panic)\b|\[ERROR\]|Metal API Validation Error|bad free', output):
+        raise ValueError('private main-thread test failure')
+
+
+def run_mode(evidence, mode, flag):
+    build = evidence / (mode + '-build')
+    build.mkdir()
+    flags = [flag, '-vet', '-strict-style', '-warnings-as-errors',
+             '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_TRACK_MEMORY=true',
+             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true']
+    return run_stage(evidence, mode, [
+        (['mise', 'exec', '--', 'odin', 'test', 'pixel_buffer/decisions', *flags,
+          '-out:' + str(build / 'decisions')],
+         [r'Memory tracking is enabled\.',
+          r'^Finished [1-9]\d* tests in .+\. All tests were successful\.$']),
+        (['env', 'MTL_DEBUG_LAYER=1', 'MTL_SHADER_VALIDATION=1',
+          'mise', 'exec', '--', 'odin', 'test', 'pixel_buffer', *flags, '-out:' + str(build / 'private'),
+          '-define:ODIN_TEST_INLINE=true', '-define:PIXEL_BUFFER_PASS_SEAMS=true',
+          '-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_pass_private'],
+         [r'Memory tracking is enabled\.', r'Starting test runner inline',
+          r'Metal API Validation Enabled', r'Metal GPU Validation Enabled',
+          r'^Finished 1 test in .+\. The test was successful\.$'])])
+
+
+def run_debug(evidence):
+    return run_mode(evidence, 'debug', '-debug')
+
+
+def run_speed(evidence):
+    return run_mode(evidence, 'speed', '-o:speed')
+
+
+def run_deps(evidence):
+    """Check production closures, binary linkage and external visibility."""
+    helper = '.agents/skills/odin-package-design/scripts/deps.py'
+    commands = []
+    for entry, required in (
+        ('pixel_buffer/decisions', ('pixel_buffer/decisions',)),
+        ('pixel_buffer/pass/lifetime/pool_replay',
+         ('pixel_buffer/pass/lifetime/pool_replay', 'pixel_buffer/decisions',
+          'vendor/raven/quint-odin')),
+    ):
+        command = ['mise', 'exec', '--', 'python', '-B', helper, entry,
+                   '--forbid-tests-under', '.']
+        for path in required:
+            command.extend(('--require', path))
+        for path in ('gpu', 'metal', 'gputest', 'window', 'ui'):
+            command.extend(('--forbid', path))
+        commands.append((command, [rf'^{re.escape(path)}$' for path in required]))
+    commands.append((['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/boundaries.py'],
+                     [r'^Scoped pass closures, linked libraries and private names verified$']))
+    return run_stage(evidence, 'deps', commands)
+
+
+def run_native(evidence):
+    """Run the existing partial public readback fixture with Metal validation requested.
+
+    Its coverage and proof of an actual debug device are incomplete; this
+    runner alone must never authorize an integrated success manifest.
+    """
+    binary = str(evidence / 'native-readback')
+    return run_stage(evidence, 'native', [
+        (['mise', 'exec', '--', 'odin', 'build', 'pixel_buffer/pass/readback',
+          '-vet', '-strict-style', '-warnings-as-errors',
+          '-define:PIXEL_BUFFER_COUNTERS=true', '-out:' + binary], []),
+        (['env', 'MTL_DEBUG_LAYER=1', 'MTL_SHADER_VALIDATION=1',
+          'mise', 'exec', '--', binary],
+         [r'^scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands$'])])
+
+
+def run_mutations(evidence):
+    """Audit one production end-obligation mutant and its restored control.
+
+    This is partial mutation coverage and cannot establish integrated success.
+    """
+    return run_stage(evidence, 'mutations', [
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify.py', '--mutations-only'],
+         [r'^definition audit ok: pixel_buffer/pass/PassLifetime\.lean ',
+          r'^23 retained end obligations detected and restored [0-9a-f]{64}$'])])
+
+
+def run_benchmark(evidence):
+    """Run the paired native fixture and its accounting and corruption audits.
+
+    The fixture is partial evidence; it does not authorize integrated success.
+    """
+    return run_stage(evidence, 'benchmark', [
+        (['mise', 'exec', '--', 'sh', 'pixel_buffer/pass/benchmark/run.sh'],
+         [r'^baseline, 7 rejected mutations and restored baseline passed$',
+          r'^benchmark streams audited and mutation controls passed$'])])
+
+
+def run_parent(evidence):
+    """Run the unchanged region verifier and independently audit its evidence."""
+    parent_evidence = evidence / 'parent-region'
+    parent_evidence.mkdir()
+    log = evidence / 'parent.log'
+    command = ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/region/check.py']
+    started = time.time_ns()
+    with log.open('x', encoding='utf-8') as stream:
+        stream.write('command: ' + repr(command) + '\n')
+        stream.write('RIELA_VIDEO_EVIDENCE: ' + str(parent_evidence) + '\n')
+        stream.flush()
+        try:
+            result = subprocess.run(command, cwd=ROOT, env={**os.environ, 'RIELA_VIDEO_EVIDENCE': str(parent_evidence)},
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=7200)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            stream.write('execution failed: ' + str(exc) + '\n')
+            raise ValueError(f'parent command failed: {exc}') from exc
+        output = result.stdout.decode('utf-8', errors='replace')
+        stream.write(output + ('\n' if not output.endswith('\n') else ''))
+        stream.write(f'exit: {result.returncode}\n')
+        stream.flush()
+        if result.returncode:
+            raise ValueError(f'parent command exited {result.returncode}')
+        try:
+            manifest_path = parent_evidence / 'manifest.json'
+            if not stat.S_ISREG(manifest_path.lstat().st_mode) or manifest_path.stat().st_nlink != 1:
+                raise ValueError('invalid parent manifest file')
+            manifest = json.loads(manifest_path.read_text())
+            if (not isinstance(manifest, dict) or manifest.get('complete') is not True or
+                    manifest.get('failures') != [] or manifest.get('skipped') != [] or
+                    not isinstance(manifest.get('stages'), dict)):
+                raise ValueError('incomplete parent manifest')
+            validate_stage_logs(parent_evidence, manifest['stages'], started, time.time_ns())
+            sources_path = parent_evidence / 'sources.json'
+            if not stat.S_ISREG(sources_path.lstat().st_mode) or sources_path.stat().st_nlink != 1:
+                raise ValueError('invalid parent source inventory')
+            recorded = json.loads(sources_path.read_text())
+            actual = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in sorted((ROOT / 'pixel_buffer').rglob('*'))
+                      if p.suffix in {'.odin', '.lean', '.qnt', '.metal', '.py'}}
+            if recorded != actual:
+                raise ValueError('parent source inventory mismatch')
+        except (OSError, ValueError, TypeError) as exc:
+            stream.write('audit failed: ' + str(exc) + '\n')
+            raise ValueError(f'parent evidence audit failed: {exc}') from exc
+        stream.write('parent manifest, stage logs and source inventory audited\n')
+    return log.name
+
+
+def main():
+    try:
+        evidence = validate_evidence(os.environ.get('GEKKO_PASS_EVIDENCE'))
+        failures = []
+        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
+            try:
+                stage(evidence)
+            except (OSError, ValueError) as exc:
+                failures.append(str(exc))
+        message = ('FAIL: scoped-pass verification is incomplete: full Quint coverage, pool replay, '
+                   'dependencies, native consumer, mutation controls, benchmark '
+                   'and parent regression are not implemented or audited')
+        if failures:
+            message += '\nStage failures: ' + '; '.join(failures)
+        (evidence / 'incomplete.log').write_text(message + '\n', encoding='utf-8')
+        print(message, file=sys.stderr)
+    except (OSError, ValueError) as exc:
+        print(f'pass verification: FAIL: {exc}', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

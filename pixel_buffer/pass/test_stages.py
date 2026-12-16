@@ -1,0 +1,234 @@
+"""Focused controls for stage execution and output auditing."""
+import importlib.util
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location('pass_check', Path(__file__).with_name('check.py'))
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
+
+
+class StageTests(unittest.TestCase):
+    def test_main_runs_speed_and_still_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_replay',
+                      'run_debug', 'run_speed', 'run_deps', 'run_native', 'run_mutations',
+                      'run_benchmark', 'run_parent')
+            with mock.patch.object(check, 'validate_evidence', return_value=evidence):
+                with mock.patch.multiple(check, **{name: mock.DEFAULT for name in stages}) as runners:
+                    self.assertEqual(check.main(), 1)
+                    for runner in runners.values():
+                        runner.assert_called_once_with(evidence)
+            self.assertTrue((evidence / 'incomplete.log').is_file())
+            self.assertFalse((evidence / 'manifest.json').exists())
+
+    def test_two_pool_witness_requires_build_exit_and_exact_summary(self):
+        good = b'two-pool directed production witness: 18 transitions\n'
+        for build, code, output in ((1, 0, good), (0, 1, good),
+                                    (0, 0, b'two-pool directed production witness: 17 transitions\n'),
+                                    (0, 0, b''), (0, 0, good)):
+            with self.subTest(build=build, code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                results = [subprocess.CompletedProcess([], build, b''),
+                           subprocess.CompletedProcess([], code, output)]
+                with mock.patch.object(check.subprocess, 'run', side_effect=results):
+                    if build == 0 and code == 0 and output == good:
+                        self.assertEqual(check.run_two_pool_witness(Path(tmp)), 'two-pool-witness.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_two_pool_witness(Path(tmp))
+                self.assertIn('exit: ', (Path(tmp) / 'two-pool-witness.log').read_text())
+
+    def test_quint_includes_two_pool_directed_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check, 'run_stage', return_value='quint.log') as run:
+                check.run_quint(Path(tmp))
+            commands = run.call_args.args[2]
+            self.assertTrue(any('pixel_buffer/pass/lifetime/two_pool.qnt' in command
+                                and '^crossPoolTest$' in command and required
+                                for command, required in commands))
+
+    def test_parent_audits_manifest_logs_sources_and_status(self):
+        for defect in ('none', 'exit', 'missing', 'incomplete', 'duplicate', 'source'):
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'pixel_buffer').mkdir()
+                source = root / 'pixel_buffer' / 'sample.odin'
+                source.write_text('sample')
+                evidence = root / 'evidence'
+                evidence.mkdir()
+                def execute(command, **kwargs):
+                    parent = Path(kwargs['env']['RIELA_VIDEO_EVIDENCE'])
+                    stages = {}
+                    for stage in check.STAGES:
+                        name = stage + '.log'
+                        (parent / name).write_text('success\n')
+                        stages[stage] = name
+                    if defect == 'duplicate':
+                        stages['speed'] = stages['debug']
+                    manifest = {'complete': defect != 'incomplete', 'skipped': [],
+                                'failures': [], 'stages': stages}
+                    if defect != 'missing':
+                        (parent / 'manifest.json').write_text(json.dumps(manifest))
+                    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                    (parent / 'sources.json').write_text(json.dumps(
+                        {'pixel_buffer/sample.odin': 'bad' if defect == 'source' else digest}))
+                    return subprocess.CompletedProcess(command, 1 if defect == 'exit' else 0, b'parent output\n')
+                with mock.patch.object(check, 'ROOT', root), mock.patch.object(check.subprocess, 'run', side_effect=execute):
+                    if defect == 'none':
+                        self.assertEqual(check.run_parent(evidence), 'parent.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_parent(evidence)
+                self.assertIn('exit: ', (evidence / 'parent.log').read_text())
+
+    def test_benchmark_requires_success_and_both_audits(self):
+        good = (b'baseline, 7 rejected mutations and restored baseline passed\n'
+                b'benchmark streams audited and mutation controls passed\n')
+        for code, output in ((1, good), (0, good.splitlines(keepends=True)[0]),
+                             (0, good.splitlines(keepends=True)[1])):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)):
+                    with self.assertRaises(ValueError):
+                        check.run_benchmark(Path(tmp))
+                self.assertIn(f'exit: {code}', (Path(tmp) / 'benchmark.log').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good)) as run:
+                self.assertEqual(check.run_benchmark(Path(tmp)), 'benchmark.log')
+                self.assertIn('pixel_buffer/pass/benchmark/run.sh', run.call_args.args[0])
+
+    def test_mutations_require_success_and_precise_restored_summary(self):
+        good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean ok\n'
+                b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n')
+        for code, output in ((1, good), (0, good.replace(b'23 retained', b'22 retained')),
+                             (0, good.replace(b'restored', b'failed')),
+                             (0, good.splitlines(keepends=True)[1])):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)):
+                    with self.assertRaises(ValueError):
+                        check.run_mutations(Path(tmp))
+                self.assertIn(f'exit: {code}', (Path(tmp) / 'mutations.log').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good)) as run:
+                self.assertEqual(check.run_mutations(Path(tmp)), 'mutations.log')
+                self.assertIn('--mutations-only', run.call_args.args[0])
+
+    def test_native_requires_build_and_readback_success(self):
+        good = b'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands\n'
+        for build_code, run_code, output in ((1, 0, good), (0, 1, good),
+                                              (0, 0, b'fixture initialization failed: Unavailable\n')):
+            with self.subTest(build=build_code, run=run_code), tempfile.TemporaryDirectory() as tmp:
+                results = [subprocess.CompletedProcess([], build_code, b''),
+                           subprocess.CompletedProcess([], run_code, output)]
+                with mock.patch.object(check.subprocess, 'run', side_effect=results):
+                    with self.assertRaises(ValueError):
+                        check.run_native(Path(tmp))
+                self.assertTrue((Path(tmp) / 'native.log').is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            results = [subprocess.CompletedProcess([], 0, b''),
+                       subprocess.CompletedProcess([], 0, good)]
+            with mock.patch.object(check.subprocess, 'run', side_effect=results) as run:
+                self.assertEqual(check.run_native(Path(tmp)), 'native.log')
+            self.assertIn('-define:PIXEL_BUFFER_COUNTERS=true', run.call_args_list[0].args[0])
+            self.assertIn('MTL_DEBUG_LAYER=1', run.call_args_list[1].args[0])
+            self.assertIn('exit: 0', (Path(tmp) / 'native.log').read_text())
+
+    PRIVATE_OK = (b'Memory tracking is enabled.\nStarting test runner inline\n'
+                  b'Metal API Validation Enabled\nMetal GPU Validation Enabled\n'
+                  b'PASS_CASE pre_issue_sibling\nFinished 1 test in 1ms. The test was successful.\n')
+
+    def test_private_output_is_exact(self):
+        good = self.PRIVATE_OK.decode()
+        check.private_output(good)
+        for bad in (good + good, good.replace('PASS_CASE', 'missing'),
+                    good + 'PASS_CASE unexpected\n', good + 'skipped', good + '[ERROR]'):
+            with self.assertRaises(ValueError):
+                check.private_output(bad)
+
+    def test_speed_requires_optimized_tracked_successful_nonzero_tests(self):
+        good = (b'Memory tracking is enabled.\n'
+                b'Finished 47 tests in 1ms. All tests were successful.\n')
+        for code, output in ((1, good),
+                             (0, good.replace(b'Memory tracking is enabled.', b'tracking off')),
+                             (0, good.replace(b'47 tests', b'0 tests')),
+                             (0, good.replace(b'All tests were successful.', b'failed.'))):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)):
+                    with self.assertRaises(ValueError):
+                        check.run_speed(Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
+                    subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]) as run:
+                self.assertEqual(check.run_speed(Path(tmp)), 'speed.log')
+                self.assertIn('-o:speed', run.call_args.args[0])
+                self.assertIn('-define:ODIN_TEST_TRACK_MEMORY=true', run.call_args.args[0])
+                self.assertIn('exit: 0', (Path(tmp) / 'speed.log').read_text())
+    def test_debug_requires_tracked_nonzero_test_count_and_success(self):
+        good = (b'Memory tracking is enabled.\n'
+                b'Finished 47 tests in 1ms. All tests were successful.\n')
+        for output in (good.replace(b'Memory tracking is enabled.', b'tracking off'),
+                       good.replace(b'47 tests', b'0 tests'),
+                       good.replace(b'All tests were successful.', b'failed.')):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output)):
+                    with self.assertRaises(ValueError):
+                        check.run_debug(Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
+                    subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]):
+                self.assertEqual(check.run_debug(Path(tmp)), 'debug.log')
+
+    def test_replay_requires_both_summaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            results = [subprocess.CompletedProcess([], 0, b'scope replay passed in debug and speed\n'),
+                       subprocess.CompletedProcess([], 0, b'incomplete\n')]
+            with mock.patch.object(check.subprocess, 'run', side_effect=results):
+                with self.assertRaisesRegex(ValueError, 'missing audited output'):
+                    check.run_replay(Path(tmp))
+
+    def test_execution_and_audit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            evidence = Path(tmp)
+            with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'proof ok\n')) as run:
+                self.assertEqual(check.run_stage(evidence, 'lean', [(['tool', 'proof'], [r'^proof ok$'])]), 'lean.log')
+                self.assertEqual(run.call_args.kwargs['cwd'], check.ROOT)
+            self.assertIn('exit: 0', (evidence / 'lean.log').read_text())
+
+    def test_nonzero_and_missing_output_fail_with_log(self):
+        for code, output in ((1, b'proof ok\n'), (0, b'wrong\n')):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)):
+                    with self.assertRaises(ValueError):
+                        check.run_stage(Path(tmp), 'lean', [(['tool'], [r'^proof ok$'])])
+                self.assertIn(f'exit: {code}', (Path(tmp) / 'lean.log').read_text())
+
+    def test_vector_requires_each_build_and_mutation(self):
+        good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean (ok)\n'
+                b'none 48300 lifetime vectors matched\nspeed 48300 lifetime vectors matched\n'
+                b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n')
+        for omitted in (b'none 48300 lifetime vectors matched\n',
+                        b'speed 48300 lifetime vectors matched\n',
+                        b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n'):
+            with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good.replace(omitted, b''))):
+                    with self.assertRaises(ValueError):
+                        check.run_vectors(Path(tmp))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good)):
+                check.run_vectors(Path(tmp))
+
+    def test_missing_tool_is_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', side_effect=FileNotFoundError('tool')):
+                with self.assertRaises(ValueError):
+                    check.run_lean(Path(tmp))
+            self.assertIn('execution failed', (Path(tmp) / 'lean.log').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

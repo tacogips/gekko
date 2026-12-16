@@ -3,7 +3,6 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:time"
-import NS "core:sys/darwin/Foundation"
 import gpu "../../../gpu"
 import gt "../../../gputest"
 import pb "../.."
@@ -79,7 +78,7 @@ frame :: proc(s: ^Scene, shared, read: bool) -> (t: Sample, pixels: []u8) {
 	when pb.COUNTERS {before := pb.counters()}
 	t.ns[0] = stamp()
 	{
-		NS.scoped_autoreleasepool()
+		fixture_autoreleasepool()
 		require(gt.begin(&s.f,&k,&s.c,SIZE) == .Ok)
 		t.ns[1] = stamp()
 		for i in 0..<s.n {

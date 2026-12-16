@@ -3,6 +3,7 @@ package main
 // CoreVideo producer and validation diagnostics only. The caller submits
 // through public Gekko handles and has no access to the importer's ledger.
 import CF "core:sys/darwin/CoreFoundation"
+import NS "core:sys/darwin/Foundation"
 import pb "../../"
 
 foreign import cv "system:CoreVideo.framework"
@@ -111,3 +112,6 @@ release :: proc(s: ^Source) -> bool {
 	delete(s.data)
 	return ok
 }
+
+// Preserve the deferred drain at the frame call site.
+fixture_autoreleasepool :: NS.scoped_autoreleasepool
