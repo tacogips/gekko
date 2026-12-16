@@ -1,0 +1,8 @@
+{
+  "agentSandbox": "workspace-write",
+  "id": "design",
+  "executionBackend": "antigravity-agent",
+  "model": "gemini-4-neon",
+  "promptTemplateFile": "prompts/design.md",
+  "variables": {}
+}
