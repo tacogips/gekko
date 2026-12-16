@@ -39,6 +39,11 @@ main :: proc() {
 	check(&ok, "acquire nil", func_acquire(&pool), .Input)
 	ticket := pb.Ticket{owner = 1, generation = 1, slot = 0}
 	check(&ok, "draw", pb.draw(&pool, ticket, &r, nil, nil, .Straight), .Stale)
+	rect := pb.Pixel_Rect{0, 0, 1, 1}
+	region := pb.Region{rect, rect, pb.Orientation.CW90}
+	st, encoded := pb.draw_region(&pool, ticket, &r, nil, nil, .Straight, region)
+	check(&ok, "draw_region", st, .Stale)
+	if encoded {ok = false}
 	check(&ok, "cancel", pb.cancel(&pool, ticket), .Stale)
 	check(&ok, "poll", pb.poll(&pool, ticket), .Stale)
 	check(&ok, "destroy", pb.destroy(&pool), .Ok)

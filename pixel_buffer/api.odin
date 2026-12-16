@@ -14,6 +14,19 @@ import dec "decisions"
 // writes while the buffer is imported violates the contract.
 Buffer :: distinct rawptr
 
+// Half-open target pixel coordinates, measured from the top left.
+Pixel_Rect :: dec.Pixel_Rect
+Orientation :: enum u8 {
+	Identity, CW90, CW180, CW270,
+	Mirror, Mirror_CW90, Mirror_CW180, Mirror_CW270,
+}
+#assert(u8(Orientation.Identity) == 0 && u8(Orientation.CW90) == 1 && u8(Orientation.CW180) == 2 && u8(Orientation.CW270) == 3)
+#assert(u8(Orientation.Mirror) == 4 && u8(Orientation.Mirror_CW90) == 5 && u8(Orientation.Mirror_CW180) == 6 && u8(Orientation.Mirror_CW270) == 7)
+Region :: struct {
+	destination, clip: Pixel_Rect,
+	orientation: Orientation,
+}
+
 Policy :: enum u8 {
 	// Reject any source without an IOSurface (Not_Shareable). Never copies.
 	Direct_Only,
@@ -111,6 +124,8 @@ Counters :: struct {
 	base_reads:        u64,
 	upload_calls:      u64,
 	upload_bytes:      u64,
+	draw_requests:     u64,
+	draw_calls:        u64,
 	encoder_begins:    u64,
 	encoder_ends:      u64,
 	submits_observed:  u64,

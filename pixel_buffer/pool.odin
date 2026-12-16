@@ -518,6 +518,11 @@ poll :: proc(p: ^Pool, t: Ticket) -> Status {
 
 @(private)
 draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> dec.Draw_Fail {
+	return observe_draw(n, lease, r, cmd, target, alpha, nil)
+}
+
+@(private)
+observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, size: ^[2]u64) -> dec.Draw_Fail {
 	if u8(alpha) > u8(Alpha.Premultiplied) || r == nil || cmd == nil || target == nil {return .Input}
 	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
 	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) || !gpu.owns_texture(r, lease.texture) {
@@ -528,6 +533,7 @@ draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Co
 	if w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) {return .Target}
 	if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) != .None {return .Target}
 	if target->arrayLength() != 1 {return .Target}
+	if size != nil {size^ = {w, h}}
 	tex := lease.texture
 	if target == tex || target->parentTexture() != nil || target->buffer() != nil ||
 	   target->rootResource() == (^MTL.Resource)(tex) {
@@ -546,34 +552,65 @@ draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Co
 // Sample the whole source over the whole target, preserving existing target content. The
 // target must already hold valid color and have no open encoder. One draw per ticket.
 draw :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> Status {
+	st, _ := draw_impl(p, t, r, cmd, target, alpha, {}, true)
+	return st
+}
+
+// Mirror in source space before rotating clockwise. An empty intersection
+// returns Ok, false and leaves the ticket Ready for retry or cancellation.
+draw_region :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, region: Region) -> (status: Status, encoded: bool) {
+	return draw_impl(p, t, r, cmd, target, alpha, region, false)
+}
+
+@(private)
+draw_impl :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, region: Region, full: bool) -> (Status, bool) {
 	st, n := enter(p)
-	if st != .Ok {return st}
+	if st != .Ok {return st, false}
 	defer leave(p)
 	NS.scoped_autoreleasepool()
-
-	step := dec.Step {
-		op     = .Draw,
-		ticket = to_dec_ticket(t),
+	ticket := to_dec_ticket(t)
+	// Validate the ticket before using the slot even for a fully clipped draw.
+	index, gate := dec.ticket_gate(&n.ledger, ticket)
+	if gate != .Ok {return status_of(gate), false}
+	if n.ledger.slots[index].phase != .Ready {return .Phase, false}
+	lease := &n.leases[index]
+	size: [2]u64
+	fail := observe_draw(n, lease, r, cmd, target, alpha, &size)
+	width, height := size[0], size[1]
+	rects: Region
+	if fail == .None {
+		if !full {
+			rects = region
+		} else {
+			all := Pixel_Rect{0, 0, i64(width), i64(height)}
+			rects = {all, all, .Identity}
+		}
 	}
-	// Ticket and phase gate first, on a copy.
-	scratch := n.ledger
-	if pre := dec.apply(&scratch, step); pre.status != .Ok {return status_of(pre.status)}
-	lease := &n.leases[t.slot]
-
-	fail := draw_preflight(n, lease, r, cmd, target, alpha)
-	if fail == .None {fail = encode_draw(n, lease, r, cmd, target, alpha)}
-	step.draw_fail = fail
-	res := dec.apply(&n.ledger, step)
-	if res.status == .Ok && res.fx.cmd_acq > 0 {
+	req := dec.prepare_region(&n.ledger, ticket, fail, width, height, rects.destination, rects.clip, u8(rects.orientation))
+	if req.plan.visible {
+		bump(&totals.draw_requests)
+		fail = encode_draw(n, lease, r, cmd, target, alpha, req.plan)
+	}
+	res, encoded := dec.finish_region(&n.ledger, req, fail)
+	if encoded {
 		cmd->retain()
 		lease.command = cmd
 		bump(&totals.command_retained)
 	}
-	return status_of(res.status)
+	return status_of(res.status), encoded
 }
 
 @(private)
-encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha) -> dec.Draw_Fail {
+Region_Uniforms :: struct {
+	origin, start, denominator: [2]f32,
+	axis: [2]i32,
+}
+#assert(size_of(Region_Uniforms) == 32)
+#assert(offset_of(Region_Uniforms, origin) == 0 && offset_of(Region_Uniforms, start) == 8)
+#assert(offset_of(Region_Uniforms, denominator) == 16 && offset_of(Region_Uniforms, axis) == 24)
+
+@(private)
+encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, plan: dec.Region_Plan) -> dec.Draw_Fail {
 	pass: ^gpu.Pass
 	if !should_fail(&faults.pass) {pass = gpu.overlay_pass(target)}
 	if pass == nil {return .Encoding}
@@ -587,10 +624,17 @@ encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comma
 	}
 	if !gpu.owns_encoder(r, enc) || should_fail(&faults.encoder_foreign) {return .Device}
 	pipeline := n.straight if alpha == .Straight else n.premultiplied
-	extent := [2]f32{f32(target->width()), f32(target->height())}
+	enc->setScissorRect({NS.UInteger(plan.x), NS.UInteger(plan.y), NS.UInteger(plan.width), NS.UInteger(plan.height)})
+	params := Region_Uniforms {
+		origin = {f32(plan.x), f32(plan.y)},
+		start = {f32(plan.u.start), f32(plan.v.start)},
+		denominator = {f32(plan.u.denominator), f32(plan.v.denominator)},
+		axis = {plan.u.axis, plan.v.axis},
+	}
 	enc->setRenderPipelineState(pipeline)
 	enc->setFragmentTexture(lease.texture, 0)
-	enc->setFragmentBytes(([^]byte)(&extent)[:size_of(extent)], 0)
+	enc->setFragmentBytes(([^]byte)(&params)[:size_of(params)], 0)
 	enc->drawPrimitives(.Triangle, 0, 3)
+	bump(&totals.draw_calls)
 	return .None
 }

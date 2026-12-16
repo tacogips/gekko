@@ -807,3 +807,102 @@ test_encoder_device_mismatch_ends_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, destroy(&pool), Status.Ok)
 	balanced(t, counters())
 }
+
+// The oracle maps each source texel forward, independently of the shader's
+// inverse lookup. The negative origin cuts off one column. The inner clip
+// removes another column and the top and bottom rows.
+@(test)
+test_region_real_orientations_and_retry :: proc(t: ^testing.T) {
+	rig: Rig
+	if !testing.expect(t, rig_setup(&rig, {9, 9})) {return}
+	defer rig_teardown(&rig)
+	r := gt.renderer(&rig.f)
+	reset_counters()
+	pool: Pool
+	if !testing.expect_value(t, init(&pool, r, 1), Status.Ok) {return}
+
+	for fallback in ([2]bool{false, true}) {
+		for code in 0 ..< 8 {
+			backing: Bytes_Backing
+			releases := 0
+			backing.released = &releases
+			src: rawptr
+			if fallback {
+				src = make_bytes_buffer(&backing, 7, 5, 48)
+			} else {
+				src = make_surface_buffer(7, 5)
+			}
+			if !testing.expect(t, src != nil) {return}
+			img, st := acquire(&pool, Buffer(src), .Allow_Copy)
+			CFRelease(src)
+			if !testing.expect_value(t, st, Status.Ok) {return}
+			testing.expect_value(t, img.path, Path.Copy if fallback else Path.Direct)
+			if !testing.expect(t, rig_frame(&rig)) {return}
+			cmd, target := gt.handle(&rig.k), gt.target(&rig.c)
+			w, h := 7, 5
+			if code % 2 == 1 {w, h = h, w}
+			reg := Region{{-1, 1, i64(w), i64(h)}, {1, 2, 0, i64(h-2)}, Orientation(code)}
+			before := counters()
+			encoded: bool
+			st, encoded = draw_region(&pool, img.ticket, r, cmd, target, .Straight, reg)
+			testing.expect(t, st == .Ok && !encoded)
+			bad := reg
+			bad.destination.x = max(i64)
+			st, encoded = draw_region(&pool, img.ticket, r, cmd, target, .Straight, bad)
+			testing.expect(t, st == .Overflow && !encoded)
+			st, encoded = draw_region(&pool, img.ticket, r, cmd, nil, .Straight, reg)
+			testing.expect(t, st == .Input && !encoded)
+			testing.expect(t, counters() == before)
+			reg.clip.width = i64(w)
+			st, encoded = draw_region(&pool, img.ticket, r, cmd, target, .Straight, reg)
+			if !testing.expect(t, st == .Ok && encoded) {return}
+			st, encoded = draw_region(&pool, img.ticket, r, cmd, target, .Straight, reg)
+			testing.expect(t, st == .Phase && !encoded)
+			after := counters()
+			testing.expect(t, after.draw_requests == before.draw_requests + 1 && after.draw_calls == before.draw_calls + 1)
+			testing.expect(t, after.encoder_begins == before.encoder_begins + 1 && after.encoder_ends == before.encoder_ends + 1)
+			testing.expect(t, after.command_retained == before.command_retained + 1)
+			if !testing.expect_value(t, gt.stage_bgra(&rig.k, rig.size), gt.Status.Ok) {return}
+			if !testing.expect(t, gt.commit(&rig.k) == .Ok && gt.wait(&rig.k) == .Ok) {return}
+			got, read := gt.take_bgra(&rig.k)
+			defer delete(got)
+			if !testing.expect(t, read == .Ok && len(got) == 9*9*4) {return}
+			testing.expect_value(t, gt.close(&rig.k), gt.Status.Ok)
+			rig.live = false
+			testing.expect_value(t, poll(&pool, img.ticket), Status.Ok)
+			if fallback {
+				testing.expect_value(t, releases, int(1))
+				delete(backing.data)
+			}
+
+			want: [9*9][4]u8
+			for &px in want {px = {191, 128, 64, 255}}
+			for sy in 0 ..< 5 {
+				for sx in 0 ..< 7 {
+					x, y := sx, sy
+					if code >= 4 {x = 6-x}
+					bh := 5
+					for _ in 0 ..< code%4 {
+						x, y = bh-1-y, x
+						bh = 12-bh
+					}
+					x -= 1
+					y += 1
+					if x >= 1 && y >= 2 && y < h {
+						want[y*9+x] = pattern(sx, sy, 7, 5, 255)
+					}
+				}
+			}
+			for px, i in want {
+				for channel in 0 ..< 4 {
+					if !testing.expect_value(t, got[4*i+channel], px[channel]) {
+						fmt.eprintfln("region code=%d copy=%v pixel=%d,%d channel=%d", code, fallback, i%9, i/9, channel)
+						return
+					}
+				}
+			}
+		}
+	}
+	testing.expect_value(t, destroy(&pool), Status.Ok)
+	balanced(t, counters())
+}

@@ -44,8 +44,9 @@ REQUIRED_TESTS = {
           "test_nested_busy_inside_cv_release_callback", "test_non_bgra_formats_rejected",
           "test_init_allocator_failure_and_ledger", "test_target_aliasing_rules",
           "test_draw_rejections_preserve_target_and_slot", "test_encoder_device_mismatch_ends_once",
-          "test_metal_validation_classes"],
-    PKG + "/decisions": ["test_layout_exact_span_boundary", "test_layout_precedence_and_failure_zero",
+          "test_metal_validation_classes", "test_region_real_orientations_and_retry"],
+    PKG + "/decisions": ["test_region_transaction", "test_region_all_orientations_and_clip_invariance",
+                          "test_layout_exact_span_boundary", "test_layout_precedence_and_failure_zero",
                          "test_layout_overflow_and_pitch", "test_layout_copy_rules",
                          "test_slot_scan_wide_capacity", "test_generation_saturation_and_exhaustion",
                          "test_failed_init_burns_epoch", "test_ledger_through_lifecycle",
@@ -103,7 +104,7 @@ REQUIRED_NATIVE_FRAMEWORKS = {"Metal", "CoreVideo", "IOSurface", "CoreFoundation
 # Private names that must not be reachable through the public package.
 PRIVATE_NAMES = ["CVPixelBufferGetWidth", "CFRelease", "CVMetalTextureCacheCreate", "IOSurfaceGetID",
                  "Native", "Lease", "Fault_Plan", "faults", "make_pipelines", "SHADER_SOURCE", "totals",
-                 "native_of", "enter", "import_direct", "observe_layout"]
+                 "native_of", "enter", "import_direct", "observe_layout", "draw_impl", "Region_Uniforms", "observe_draw"]
 VALIDATION_DIAG = re.compile(
     r"failed assertion|validation (?:error|failure|warning)|\[MTLDebug\w+ [A-Za-z:]+\]|"
     r"MTLDebug\w*[ :].*(?:error|invalid|violat)", re.I)
@@ -480,7 +481,24 @@ def key_coverage(keys):
         fail(f"key set lacks required axes: {missing}")
 
 
+def check_geometry_audit(source, output):
+    names = {"endpoint_check", "scissor_exact", "skip_exact", "narrow", "cell_index",
+             "clip_invariant", "bounded_center", "full_identity", "all_orientations"}
+    if re.search(r"\b(?:sorry|admit|axiom|native_decide)\b", source):
+        fail("unproved geometry claim")
+    if not names <= set(re.findall(r"^theorem (\w+)", source, re.M)):
+        fail("incomplete geometry theorem set")
+    success = re.search(r"^axiom audit ok: (?:.*/)?pixel_buffer/region/Geometry\.lean "
+                        r"\(\d+ declarations, (\d+) theorems, only propext/Classical\.choice/Quot\.sound\)$",
+                        output, re.M)
+    if not success or int(success.group(1)) < len(names):
+        fail("geometry audit missing or incomplete")
+
+
 def lean_stage(run):
+    geometry = PKG + "/region/Geometry.lean"
+    _, audit, _ = run_cmd(run, "lean-geometry", [".raven/raven", "lean", "prove", geometry], timeout=1800)
+    check_geometry_audit((ROOT / geometry).read_text(), audit)
     src = PKG + "/Decisions.lean"
     _, text, _ = run_cmd(run, "lean-prove", [".raven/raven", "lean", "prove", src], timeout=1800)
     if re.search(r"sorryAx|Lean\.ofReduceBool|Classical\.choice.*native", text):
