@@ -164,75 +164,75 @@ test_pass_private :: proc(t: ^testing.T) {
 	}
 }
 
-when PASS_SEAMS {
-	@(private = "file")
-	Issue_Case :: struct {
-		r: ^gpu.Renderer,
-		p: ^Pool,
-		first, second: Ticket,
-		called, rejected: bool,
-	}
+@(private = "file")
+Issue_Case :: struct {
+	r: ^gpu.Renderer,
+	p: ^Pool,
+	first, second: Ticket,
+	called, rejected: bool,
+}
 
-	@(private = "file")
-	issue_failure_body :: proc(cell: ^Pass_Cell, id: Pass_ID, user: rawptr) -> Status {
-		c := (^Issue_Case)(user)
-		c.called = true
-		rect := Pixel_Rect{0, 0, 4, 3}
-		region := Region{destination = rect, clip = rect}
-		status, issued := draw_region_in_pass(cell, id, c.r, c.p, c.first, .Straight, region)
-		if status != .Ok || !issued {return .Input}
+@(private = "file")
+issue_failure_body :: proc(cell: ^Pass_Cell, id: Pass_ID, user: rawptr) -> Status {
+	c := (^Issue_Case)(user)
+	c.called = true
+	rect := Pixel_Rect{0, 0, 4, 3}
+	region := Region{destination = rect, clip = rect}
+	status, issued := draw_region_in_pass(cell, id, c.r, c.p, c.first, .Straight, region)
+	if status != .Ok || !issued {return .Input}
+	when PASS_SEAMS {
 		pass_fail_before_issue = true
 		defer pass_fail_before_issue = false
 		status, issued = draw_region_in_pass(cell, id, c.r, c.p, c.second, .Straight, region)
-		c.rejected = status == .Encoding && !issued
-		if !c.rejected {return .Input}
-		return .Ok
 	}
+	c.rejected = status == .Encoding && !issued
+	if !c.rejected {return .Input}
+	return .Ok
+}
 
-	@(private = "file")
-	pass_issue_failure_case :: proc(t: ^testing.T) {
-		if !testing.expect_value(t, pthread_main_np(), i32(1)) {return}
-		f: gt.Fixture
-		if !testing.expect_value(t, gt.init(&f), gt.Status.Ok) {return}
-		defer gt.destroy(&f)
-		r := gt.renderer(&f)
-		size := [2]int{7, 5}
-		color: gt.Color
-		if !testing.expect_value(t, gt.make_color(&f, &color, size, .Shared), gt.Status.Ok) {return}
-		defer gt.release_color(&color)
-		p: Pool
-		if !testing.expect_value(t, init(&p, r, 2), Status.Ok) {return}
-		defer testing.expect_value(t, destroy(&p), Status.Ok)
-		src := make_surface_buffer(4, 3)
-		if !testing.expect(t, src != nil) {return}
-		defer CFRelease(src)
-		a, sa := acquire(&p, Buffer(src))
-		if !testing.expect_value(t, sa, Status.Ok) {return}
-		defer testing.expect_value(t, cancel(&p, a.ticket), Status.Ok)
-		b, sb := acquire(&p, Buffer(src))
-		if !testing.expect_value(t, sb, Status.Ok) {return}
-		defer testing.expect_value(t, cancel(&p, b.ticket), Status.Ok)
-		k: gt.Command
-		if !testing.expect_value(t, gt.begin(&f, &k, &color, size), gt.Status.Ok) {return}
-		defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
-		cmd := gt.handle(&k)
-		c := Issue_Case{r = r, p = &p, first = a.ticket, second = b.ticket}
-		before := counters()
-		opts := Pass_Options{pixels = size, parent = {1, 1, 6, 4}, load = .Clear}
-		status := with_pass(r, cmd, gt.target(&color), opts, issue_failure_body, &c)
-		after := counters()
-		n := native_of(&p)
-		if !testing.expect(t, c.called && c.rejected && status == .Encoding) {return}
-		if !testing.expect(t, n.ledger.slots[a.ticket.slot].phase == .Bound &&
-		                     n.leases[a.ticket.slot].command == cmd &&
-		                     n.ledger.slots[b.ticket.slot].phase == .Ready &&
-		                     n.leases[b.ticket.slot].command == nil) {return}
-		if !testing.expect(t, after.encoder_begins == before.encoder_begins + 1 &&
-		                     after.encoder_ends == before.encoder_ends + 1 &&
-		                     after.draw_requests == before.draw_requests + 2 &&
-		                     after.draw_calls == before.draw_calls + 1 &&
-		                     after.command_retained == before.command_retained + 1) {return}
-		if !testing.expect(t, !tls_in_pass && scope.enc == nil && pass_state.phase == .Idle) {return}
-		fmt.println("PASS_CASE pre_issue_sibling")
-	}
+@(private = "file")
+pass_issue_failure_case :: proc(t: ^testing.T) {
+	if !testing.expect_value(t, pthread_main_np(), i32(1)) {return}
+	f: gt.Fixture
+	if !testing.expect_value(t, gt.init(&f), gt.Status.Ok) {return}
+	defer gt.destroy(&f)
+	r := gt.renderer(&f)
+	size := [2]int{7, 5}
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&f, &color, size, .Shared), gt.Status.Ok) {return}
+	defer gt.release_color(&color)
+	p: Pool
+	if !testing.expect_value(t, init(&p, r, 2), Status.Ok) {return}
+	defer testing.expect_value(t, destroy(&p), Status.Ok)
+	src := make_surface_buffer(4, 3)
+	if !testing.expect(t, src != nil) {return}
+	defer CFRelease(src)
+	a, sa := acquire(&p, Buffer(src))
+	if !testing.expect_value(t, sa, Status.Ok) {return}
+	defer testing.expect_value(t, cancel(&p, a.ticket), Status.Ok)
+	b, sb := acquire(&p, Buffer(src))
+	if !testing.expect_value(t, sb, Status.Ok) {return}
+	defer testing.expect_value(t, cancel(&p, b.ticket), Status.Ok)
+	k: gt.Command
+	if !testing.expect_value(t, gt.begin(&f, &k, &color, size), gt.Status.Ok) {return}
+	defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
+	cmd := gt.handle(&k)
+	c := Issue_Case{r = r, p = &p, first = a.ticket, second = b.ticket}
+	before := counters()
+	opts := Pass_Options{pixels = size, parent = {1, 1, 6, 4}, load = .Clear}
+	status := with_pass(r, cmd, gt.target(&color), opts, issue_failure_body, &c)
+	after := counters()
+	n := native_of(&p)
+	if !testing.expect(t, c.called && c.rejected && status == .Encoding) {return}
+	if !testing.expect(t, n.ledger.slots[a.ticket.slot].phase == .Bound &&
+	                     n.leases[a.ticket.slot].command == cmd &&
+	                     n.ledger.slots[b.ticket.slot].phase == .Ready &&
+	                     n.leases[b.ticket.slot].command == nil) {return}
+	if !testing.expect(t, after.encoder_begins == before.encoder_begins + 1 &&
+	                     after.encoder_ends == before.encoder_ends + 1 &&
+	                     after.draw_requests == before.draw_requests + 2 &&
+	                     after.draw_calls == before.draw_calls + 1 &&
+	                     after.command_retained == before.command_retained + 1) {return}
+	if !testing.expect(t, !tls_in_pass && scope.enc == nil && pass_state.phase == .Idle) {return}
+	fmt.println("PASS_CASE pre_issue_sibling")
 }
