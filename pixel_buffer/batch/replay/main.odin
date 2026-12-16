@@ -289,6 +289,20 @@ resolve_ticket :: proc(regs: [5]dec.Ticket, l: Layer_Act) -> dec.Ticket {
 	return dec.Ticket{owner = owner, generation = g, slot = slot}
 }
 
+poison_batch_request :: proc() -> (req: dec.Batch_Request) {
+	req.status = .Overflow
+	req.count = 15
+	req.visible_count = 15
+	req.pipeline_binds = 15
+	for i in 0 ..< dec.MAX_SLOTS {
+		req.slots[i] = 99
+		req.alphas[i] = 7
+		req.plans[i].status = .Overflow
+		req.plans[i].visible = true
+	}
+	return
+}
+
 apply_init :: proc(s: ^Sut, a: Action) -> bool {
 	if traces > 0 && cur_steps == 0 {return false}
 	if a.op != "init" || a.layer_count != 0 || a.tw != 4 || a.th != 4 || a.acq_path != 1 {return false}
@@ -379,6 +393,7 @@ apply_step :: proc(s: ^Sut, a: Action) -> bool {
 		before := s.state
 		req := dec.prepare_batch(&s.state, dec.Draw_Fail(eff_ff), a.tw, a.th, inputs[:a.layer_count])
 		if s.state != before {return false}
+		if req.status != .Ok && req != (dec.Batch_Request{status = req.status}) {return false}
 		enc_fail := dec.Draw_Fail.None
 		if req.status == .Ok && req.visible_count > 0 {
 			if a.enc_fail == 1 || a.enc_fail == 2 {
@@ -393,6 +408,27 @@ apply_step :: proc(s: ^Sut, a: Action) -> bool {
 			}
 		}
 		bres := dec.finish_batch(&s.state, req, enc_fail)
+		// Cross-check hot-path pointer APIs on poisoned storage against value wrappers.
+		s_ptr := before
+		req_ptr := poison_batch_request()
+		dec.prepare_batch_into(&req_ptr, &s_ptr, dec.Draw_Fail(eff_ff), a.tw, a.th, inputs[:a.layer_count])
+		if s_ptr != before {return false}
+		if req_ptr.status != req.status || req_ptr.count != req.count ||
+		   req_ptr.visible_count != req.visible_count || req_ptr.pipeline_binds != req.pipeline_binds {
+			return false
+		}
+		if req_ptr.status != .Ok {
+			if req_ptr != (dec.Batch_Request{status = req_ptr.status}) {return false}
+		} else {
+			for i in u32(0) ..< req_ptr.count {
+				if req_ptr.slots[i] != req.slots[i] || req_ptr.alphas[i] != req.alphas[i] ||
+				   req_ptr.plans[i] != req.plans[i] {
+					return false
+				}
+			}
+		}
+		bres_ptr := dec.finish_batch_ptr(&s_ptr, &req_ptr, enc_fail)
+		if bres_ptr != bres || s_ptr != s.state {return false}
 		s.status = i64(bres.status)
 		s.fx = bres.fx
 		if bres.encoded > 0 {

@@ -42,6 +42,20 @@ parse_i64_canon :: proc(s: string) -> (v: i64, ok: bool) {
 	return v, true
 }
 
+poison_batch_request :: proc() -> (req: dec.Batch_Request) {
+	req.status = .Overflow
+	req.count = 15
+	req.visible_count = 15
+	req.pipeline_binds = 15
+	for i in 0 ..< dec.MAX_SLOTS {
+		req.slots[i] = 99
+		req.alphas[i] = 7
+		req.plans[i].status = .Overflow
+		req.plans[i].visible = true
+	}
+	return
+}
+
 eval_row :: proc(line: string) -> bool {
 	cells, err := strings.split(line, "\t", context.temp_allocator)
 	if err != nil || len(cells) < 55 {return false}
@@ -106,9 +120,33 @@ eval_row :: proc(line: string) -> bool {
 
 	before := s
 	req := dec.prepare_batch(&s, dec.Draw_Fail(ff_u), tw, th, layers[:n_layers])
-	// prepare_batch must be strictly read-only.
+	// prepare_batch must be strictly read-only and return zeroed Batch_Request{status = err} on rejection.
 	if s != before {return false}
+	if req.status != .Ok && req != (dec.Batch_Request{status = req.status}) {return false}
 	res := dec.finish_batch(&s, req, dec.Draw_Fail(ef_u))
+	if res.status != .Ok && res != (dec.Batch_Result{status = res.status}) {return false}
+
+	// Cross-check the hot-path pointer APIs (prepare_batch_into + finish_batch_ptr) on poisoned storage.
+	s_ptr := before
+	req_ptr := poison_batch_request()
+	dec.prepare_batch_into(&req_ptr, &s_ptr, dec.Draw_Fail(ff_u), tw, th, layers[:n_layers])
+	if s_ptr != before {return false}
+	if req_ptr.status != req.status || req_ptr.count != req.count ||
+	   req_ptr.visible_count != req.visible_count || req_ptr.pipeline_binds != req.pipeline_binds {
+		return false
+	}
+	if req_ptr.status != .Ok {
+		if req_ptr != (dec.Batch_Request{status = req_ptr.status}) {return false}
+	} else {
+		for i in u32(0) ..< req_ptr.count {
+			if req_ptr.slots[i] != req.slots[i] || req_ptr.alphas[i] != req.alphas[i] ||
+			   req_ptr.plans[i] != req.plans[i] {
+				return false
+			}
+		}
+	}
+	res_ptr := dec.finish_batch_ptr(&s_ptr, &req_ptr, dec.Draw_Fail(ef_u))
+	if res_ptr != res || s_ptr != s {return false}
 
 	b: strings.Builder
 	strings.builder_init(&b, 0, 512, context.temp_allocator)

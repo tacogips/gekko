@@ -200,32 +200,46 @@ test_batch_per_layer_precedence_and_hidden_duplicate :: proc(t: ^testing.T) {
 	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{l_phase}).status, Status.Phase)
 
 	// Duplicate slot beats invalid alpha/source/orient/dims/overflow on second layer.
+	// Every rejection after a visible earlier layer must return a completely zeroed Batch_Request{status = err}.
+	expect_later_rej :: proc(t: ^testing.T, s: ^State, layers: []Batch_Layer_Input, want: Status) {
+		req := prepare_batch(s, .None, 8, 8, layers)
+		testing.expect_value(t, req.status, want)
+		testing.expect(t, req == Batch_Request{status = want})
+	}
+
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), l_owner}, .Owner)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), l_stale}, .Stale)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), l_vac}, .Duplicate)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), l_phase}, .Phase)
+
 	dup_bad := Batch_Layer_Input{tickets[0], 2, {max(i64), 0, 0, 0}, {0, 0, -1, 0}, 9, .Device}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), dup_bad}).status, Status.Duplicate)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), dup_bad}, .Duplicate)
 
 	// Invalid alpha beats source_fail, orient, dims, overflow.
 	bad_alpha := Batch_Layer_Input{tickets[1], 2, {max(i64), 0, 0, 0}, {0, 0, -1, 0}, 9, .Device}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), bad_alpha}).status, Status.Input)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_alpha}, .Input)
 
 	// source_fail beats orient, dims, overflow.
+	bad_src_dev := Batch_Layer_Input{tickets[1], 0, {max(i64), 0, 0, 0}, {0, 0, -1, 0}, 9, .Device}
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_src_dev}, .Device)
 	bad_src := Batch_Layer_Input{tickets[1], 0, {max(i64), 0, 0, 0}, {0, 0, -1, 0}, 9, .Target}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), bad_src}).status, Status.Target)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_src}, .Target)
 
 	// orient beats dims and overflow.
 	bad_ori := Batch_Layer_Input{tickets[1], 0, {max(i64), 0, 0, 0}, {0, 0, -1, 0}, 8, .None}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), bad_ori}).status, Status.Input)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_ori}, .Input)
 
 	// dims beats overflow.
 	bad_dim := Batch_Layer_Input{tickets[1], 0, {max(i64), 0, 0, 1}, {0, 0, 4, 4}, 0, .None}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), bad_dim}).status, Status.Dimensions)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_dim}, .Dimensions)
 
 	// overflow reported when dims are valid.
 	bad_ovf := Batch_Layer_Input{tickets[1], 0, {max(i64), 0, 1, 1}, {0, 0, 4, 4}, 0, .None}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, []Batch_Layer_Input{vis_layer(tickets[0]), bad_ovf}).status, Status.Overflow)
+	expect_later_rej(t, &s, []Batch_Layer_Input{vis_layer(tickets[0]), bad_ovf}, .Overflow)
 
 	// First failing index wins over later index with different error.
 	first_wins := [3]Batch_Layer_Input{vis_layer(tickets[0]), bad_ovf, l_owner}
-	testing.expect_value(t, prepare_batch(&s, .None, 8, 8, first_wins[:]).status, Status.Overflow)
+	expect_later_rej(t, &s, first_wins[:], .Overflow)
 
 	testing.expect(t, s == before)
 }
@@ -290,34 +304,34 @@ test_batch_commit_rollback_and_defensive_finish :: proc(t: ^testing.T) {
 	res_dev := finish_batch(&s, req, .Device)
 	testing.expect(t, res_dev.status == .Device && res_dev.encoded == 0 && res_dev.fx == (Effects{}) && s == before)
 
-	// Defensive checks on malformed state/request never panic or mutate.
+	// Defensive checks on malformed state/request never panic, never mutate, and return zeroed Batch_Result{status = err}.
 	closed_s := State{}
-	testing.expect_value(t, finish_batch(&closed_s, req, .None).status, Status.Closed)
+	testing.expect(t, finish_batch(&closed_s, req, .None) == Batch_Result{status = .Closed})
 
 	neg_cap := s
 	neg_cap.capacity = -1
-	testing.expect_value(t, finish_batch(&neg_cap, req, .None).status, Status.Input)
+	testing.expect(t, finish_batch(&neg_cap, req, .None) == Batch_Result{status = .Input})
 	testing.expect(t, neg_cap.slots == s.slots)
 
 	over_cap := s
 	over_cap.capacity = MAX_SLOTS + 1
-	testing.expect_value(t, finish_batch(&over_cap, req, .None).status, Status.Input)
+	testing.expect(t, finish_batch(&over_cap, req, .None) == Batch_Result{status = .Input})
 
 	bad_req := req
 	bad_req.count = 0
-	testing.expect_value(t, finish_batch(&s, bad_req, .None).status, Status.Input)
+	testing.expect(t, finish_batch(&s, bad_req, .None) == Batch_Result{status = .Input})
 	bad_req = req
 	bad_req.count = 5
-	testing.expect_value(t, finish_batch(&s, bad_req, .None).status, Status.Input)
+	testing.expect(t, finish_batch(&s, bad_req, .None) == Batch_Result{status = .Input})
 	bad_req = req
 	bad_req.slots[2] = 4
-	testing.expect_value(t, finish_batch(&s, bad_req, .None).status, Status.Stale)
+	testing.expect(t, finish_batch(&s, bad_req, .None) == Batch_Result{status = .Stale})
 	bad_req = req
 	bad_req.slots[2] = bad_req.slots[0]
-	testing.expect_value(t, finish_batch(&s, bad_req, .None).status, Status.Duplicate)
+	testing.expect(t, finish_batch(&s, bad_req, .None) == Batch_Result{status = .Duplicate})
 	bad_req = req
 	bad_req.visible_count = 1
-	testing.expect_value(t, finish_batch(&s, bad_req, .None).status, Status.Input)
+	testing.expect(t, finish_batch(&s, bad_req, .None) == Batch_Result{status = .Input})
 	testing.expect(t, s == before)
 
 	// Valid atomic commit transitions only visible slots; hidden slot 1 and unreferenced slot 3 stay Ready.
@@ -335,6 +349,63 @@ test_batch_commit_rollback_and_defensive_finish :: proc(t: ^testing.T) {
 	after_commit := s
 	res_again := finish_batch(&s, req, .None)
 	testing.expect(t, res_again.status == .Phase && res_again.encoded == 0 && res_again.fx == (Effects{}) && s == after_commit)
+
+	// Pointer helpers prepare_batch_into and finish_batch_ptr match value wrappers even with poisoned input storage.
+	make_poison :: proc() -> (p: Batch_Request) {
+		p.status = .Overflow
+		p.count = 15
+		p.visible_count = 15
+		p.pipeline_binds = 15
+		for i in 0 ..< MAX_SLOTS {
+			p.slots[i] = 99
+			p.alphas[i] = 7
+			p.plans[i].status = .Overflow
+			p.plans[i].visible = true
+		}
+		return
+	}
+
+	s2, t2 := make_ready_pool(4)
+	s2_val := s2
+	ptr_layers := []Batch_Layer_Input{vis_layer(t2[0], 0), hid_layer(t2[1], 1), vis_layer(t2[2], 0)}
+	poison := make_poison()
+	// Rejection on poisoned buffer must zero the entire request except status, and finish_batch_ptr propagates it.
+	bad_layers := []Batch_Layer_Input{vis_layer(t2[0], 0), vis_layer(t2[0], 0)}
+	prepare_batch_into(&poison, &s2, .None, 8, 8, bad_layers)
+	testing.expect(t, poison == Batch_Request{status = .Duplicate})
+	testing.expect(t, finish_batch_ptr(&s2, &poison, .None) == Batch_Result{status = .Duplicate} && s2 == s2_val)
+
+	// All-hidden batch on poisoned buffer ignores enc_fail and preserves state.
+	poison = make_poison()
+	hid_only := []Batch_Layer_Input{hid_layer(t2[0], 0), hid_layer(t2[1], 1)}
+	prepare_batch_into(&poison, &s2, .None, 8, 8, hid_only)
+	testing.expect(t, poison.status == .Ok && poison.count == 2 && poison.visible_count == 0 && poison.pipeline_binds == 0)
+	testing.expect(t, finish_batch_ptr(&s2, &poison, .Encoding) == Batch_Result{status = .Ok} && s2 == s2_val)
+
+	// Success on poisoned buffer must overwrite all active header and 0..<count entries, roll back cleanly on enc_fail,
+	// reject malformed pointers defensively, and commit identically to value wrappers.
+	poison = make_poison()
+	prepare_batch_into(&poison, &s2, .None, 8, 8, ptr_layers)
+	val_req := prepare_batch(&s2_val, .None, 8, 8, ptr_layers)
+	testing.expect(t, poison.status == val_req.status && poison.count == val_req.count &&
+		poison.visible_count == val_req.visible_count && poison.pipeline_binds == val_req.pipeline_binds)
+	for i in u32(0) ..< val_req.count {
+		testing.expect(t, poison.slots[i] == val_req.slots[i] && poison.alphas[i] == val_req.alphas[i] &&
+			poison.plans[i] == val_req.plans[i])
+	}
+	testing.expect(t, finish_batch_ptr(&s2, &poison, .Encoding) == Batch_Result{status = .Encoding} && s2 == s2_val)
+	testing.expect(t, finish_batch_ptr(&s2, &poison, .Device) == Batch_Result{status = .Device} && s2 == s2_val)
+
+	bad_ptr := poison
+	bad_ptr.slots[2] = bad_ptr.slots[0]
+	testing.expect(t, finish_batch_ptr(&s2, &bad_ptr, .None) == Batch_Result{status = .Duplicate} && s2 == s2_val)
+	bad_ptr = poison
+	bad_ptr.visible_count = 1
+	testing.expect(t, finish_batch_ptr(&s2, &bad_ptr, .None) == Batch_Result{status = .Input} && s2 == s2_val)
+
+	res_ptr := finish_batch_ptr(&s2, &poison, .None)
+	res_val := finish_batch(&s2_val, val_req, .None)
+	testing.expect(t, res_ptr == res_val && s2 == s2_val)
 }
 
 @(private = "file")
@@ -412,6 +483,31 @@ test_batch_seeded_property_walk :: proc(t: ^testing.T) {
 					testing.expect_value(t, req.pipeline_binds, runs)
 				}
 				res := finish_batch(&s, req, ef)
+				// Cross-check poisoned prepare_batch_into + finish_batch_ptr equivalence on every random step.
+				s_ptr := before
+				req_ptr: Batch_Request
+				req_ptr.status = .Overflow
+				req_ptr.count = 15
+				req_ptr.visible_count = 15
+				req_ptr.pipeline_binds = 15
+				for i in 0 ..< MAX_SLOTS {
+					req_ptr.slots[i] = 99
+					req_ptr.alphas[i] = 7
+					req_ptr.plans[i].visible = true
+				}
+				prepare_batch_into(&req_ptr, &s_ptr, ff, 8, 8, layers[:n])
+				testing.expect(t, s_ptr == before && req_ptr.status == req.status && req_ptr.count == req.count &&
+					req_ptr.visible_count == req.visible_count && req_ptr.pipeline_binds == req.pipeline_binds)
+				if req_ptr.status != .Ok {
+					testing.expect(t, req_ptr == Batch_Request{status = req_ptr.status})
+				} else {
+					for i in u32(0) ..< req_ptr.count {
+						testing.expect(t, req_ptr.slots[i] == req.slots[i] && req_ptr.alphas[i] == req.alphas[i] &&
+							req_ptr.plans[i] == req.plans[i])
+					}
+				}
+				res_ptr := finish_batch_ptr(&s_ptr, &req_ptr, ef)
+				testing.expect(t, res_ptr == res && s_ptr == s)
 				effects_add(&tot, res.fx)
 				if res.status != .Ok || res.encoded == 0 {
 					testing.expect(t, s == before && res.fx == (Effects{}))

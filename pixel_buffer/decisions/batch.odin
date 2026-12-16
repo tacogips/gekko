@@ -57,46 +57,82 @@ draw_fail_status :: #force_inline proc "contextless" (f: Draw_Fail) -> Status {
 	return .Input
 }
 
-// Read-only all-or-nothing preflight across every layer including clipped-empty layers.
-// Never mutates `s`; returns zeroed Batch_Request{status = err} on any rejection.
-prepare_batch :: #force_inline proc "contextless" (
+@(private = "file")
+fail_batch_request :: proc "contextless" (req: ^Batch_Request, st: Status) {
+	req^ = {status = st}
+}
+
+// Read-only all-or-nothing preflight writing into caller-owned storage so hot callers
+// avoid redundant stack zeroing and copies on the happy path. On any rejection, zeroes
+// `req^` and sets `req.status = err` so `req^ == Batch_Request{status = err}`.
+prepare_batch_into :: #force_inline proc "contextless" (
+	req: ^Batch_Request,
 	s: ^State,
 	frame_fail: Draw_Fail,
 	tw, th: u64,
 	layers: []Batch_Layer_Input,
-) -> Batch_Request {
-	if s.active_owner == 0 {return {status = .Closed}}
+) {
+	if s.active_owner == 0 {
+		fail_batch_request(req, .Closed)
+		return
+	}
 	if s.capacity < 1 || s.capacity > MAX_SLOTS || len(layers) == 0 ||
 	   len(layers) > s.capacity || len(layers) > MAX_SLOTS {
-		return {status = .Input}
+		fail_batch_request(req, .Input)
+		return
 	}
-	if frame_fail != .None {return {status = draw_fail_status(frame_fail)}}
-	if tw < 1 || tw > MAX_AXIS || th < 1 || th > MAX_AXIS {return {status = .Target}}
+	if frame_fail != .None {
+		fail_batch_request(req, draw_fail_status(frame_fail))
+		return
+	}
+	if tw < 1 || tw > MAX_AXIS || th < 1 || th > MAX_AXIS {
+		fail_batch_request(req, .Target)
+		return
+	}
 
-	req: Batch_Request
 	seen_mask: u32
 	has_last_alpha := false
 	last_alpha: u8
+	visible_count: u32
+	pipeline_binds: u32
 
 	for layer, i in layers {
 		idx, gate := ticket_gate(s, layer.ticket)
-		if gate != .Ok {return {status = gate}}
-		if s.slots[idx].phase != .Ready {return {status = .Phase}}
+		if gate != .Ok {
+			fail_batch_request(req, gate)
+			return
+		}
+		if s.slots[idx].phase != .Ready {
+			fail_batch_request(req, .Phase)
+			return
+		}
 		bit := u32(1) << u32(idx)
-		if (seen_mask & bit) != 0 {return {status = .Duplicate}}
-		if layer.alpha > 1 {return {status = .Input}}
-		if layer.source_fail != .None {return {status = draw_fail_status(layer.source_fail)}}
+		if (seen_mask & bit) != 0 {
+			fail_batch_request(req, .Duplicate)
+			return
+		}
+		if layer.alpha > 1 {
+			fail_batch_request(req, .Input)
+			return
+		}
+		if layer.source_fail != .None {
+			fail_batch_request(req, draw_fail_status(layer.source_fail))
+			return
+		}
 		plan := plan_region(tw, th, layer.destination, layer.clip, layer.orientation)
-		if plan.status != .Ok {return {status = plan.status}}
+		if plan.status != .Ok {
+			fail_batch_request(req, plan.status)
+			return
+		}
 
 		seen_mask |= bit
 		req.slots[i] = u32(idx)
 		req.alphas[i] = layer.alpha
 		req.plans[i] = plan
 		if plan.visible {
-			req.visible_count += 1
+			visible_count += 1
 			if !has_last_alpha || last_alpha != layer.alpha {
-				req.pipeline_binds += 1
+				pipeline_binds += 1
 				last_alpha = layer.alpha
 				has_last_alpha = true
 			}
@@ -105,38 +141,81 @@ prepare_batch :: #force_inline proc "contextless" (
 
 	req.status = .Ok
 	req.count = u32(len(layers))
-	return req
+	req.visible_count = visible_count
+	req.pipeline_binds = pipeline_binds
 }
 
-// Total atomic commit for a prepared batch. Never partially mutates `s` on rejection,
-// all-hidden no-op, encoder failure, or malformed request.
-finish_batch :: #force_inline proc "contextless" (
+// Read-only all-or-nothing preflight across every layer including clipped-empty layers.
+// Never mutates `s`; returns zeroed Batch_Request{status = err} on any rejection.
+prepare_batch :: #force_inline proc "contextless" (
 	s: ^State,
-	req: Batch_Request,
+	frame_fail: Draw_Fail,
+	tw, th: u64,
+	layers: []Batch_Layer_Input,
+) -> (req: Batch_Request) {
+	prepare_batch_into(&req, s, frame_fail, tw, th, layers)
+	return
+}
+
+// Pointer-based atomic commit shared with finish_batch so hot callers avoid copying
+// the 1.2 KiB Batch_Request by value. Never partially mutates `s` on rejection,
+// all-hidden no-op, encoder failure, or malformed request.
+finish_batch_ptr :: #force_inline proc "contextless" (
+	s: ^State,
+	req: ^Batch_Request,
 	enc_fail: Draw_Fail,
-) -> Batch_Result {
-	if req.status != .Ok {return {status = req.status}}
-	if req.visible_count == 0 {return {status = .Ok}}
-	if enc_fail != .None {return {status = draw_fail_status(enc_fail)}}
-	if s.active_owner == 0 {return {status = .Closed}}
-	if s.capacity < 1 || s.capacity > MAX_SLOTS {return {status = .Input}}
-	if req.count < 1 || u64(req.count) > u64(s.capacity) {return {status = .Input}}
+) -> (res: Batch_Result) {
+	if req.status != .Ok {
+		res.status = req.status
+		return
+	}
+	if req.visible_count == 0 {
+		res.status = .Ok
+		return
+	}
+	if enc_fail != .None {
+		res.status = draw_fail_status(enc_fail)
+		return
+	}
+	if s.active_owner == 0 {
+		res.status = .Closed
+		return
+	}
+	if s.capacity < 1 || s.capacity > MAX_SLOTS {
+		res.status = .Input
+		return
+	}
+	if req.count < 1 || u64(req.count) > u64(s.capacity) {
+		res.status = .Input
+		return
+	}
 
 	seen: u32
 	vis_count: u32
 	for i in u32(0) ..< req.count {
 		if !req.plans[i].visible {continue}
 		slot := req.slots[i]
-		if u64(slot) >= u64(s.capacity) {return {status = .Stale}}
+		if u64(slot) >= u64(s.capacity) {
+			res.status = .Stale
+			return
+		}
 		bit := u32(1) << slot
-		if (seen & bit) != 0 {return {status = .Duplicate}}
-		if s.slots[slot].phase != .Ready {return {status = .Phase}}
+		if (seen & bit) != 0 {
+			res.status = .Duplicate
+			return
+		}
+		if s.slots[slot].phase != .Ready {
+			res.status = .Phase
+			return
+		}
 		seen |= bit
 		vis_count += 1
 	}
-	if vis_count != req.visible_count {return {status = .Input}}
+	if vis_count != req.visible_count {
+		res.status = .Input
+		return
+	}
 
-	res: Batch_Result
 	for i in u32(0) ..< req.count {
 		if !req.plans[i].visible {continue}
 		slot := req.slots[i]
@@ -146,5 +225,16 @@ finish_batch :: #force_inline proc "contextless" (
 	}
 	res.status = .Ok
 	res.fx.cmd_acq = u64(res.encoded)
-	return res
+	return
+}
+
+// Total atomic commit for a prepared batch. Never partially mutates `s` on rejection,
+// all-hidden no-op, encoder failure, or malformed request.
+finish_batch :: #force_inline proc "contextless" (
+	s: ^State,
+	req: Batch_Request,
+	enc_fail: Draw_Fail,
+) -> Batch_Result {
+	r := req
+	return finish_batch_ptr(s, &r, enc_fail)
 }

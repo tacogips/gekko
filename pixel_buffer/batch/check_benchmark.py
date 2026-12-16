@@ -70,7 +70,8 @@ def parse_counts_output(text):
     hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
     require(len(hw_lines) == 1, f"bench-counts: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
     hw = _parse_hardware(hw_lines[0])
-    require(hw["counters"] == "true" and int(hw["pitch"]) >= 1280 * 4
+    require(hw["counters"] == "true" and hw["validation"] == "metal_validation_on"
+            and int(hw["pitch"]) >= 1280 * 4
             and hw["warmup"] == "12" and hw["rounds"] == str(ROUNDS)
             and hw["pairs_per_round"] == str(PAIRS_PER_ROUND),
             f"bench-counts: invalid hardware header {hw}")
@@ -94,6 +95,8 @@ def parse_counts_output(text):
             key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
             require(key not in audits, f"bench-counts: duplicate audit {key}")
             audits[key] = {k: int(v) for k, v in kv.items() if k not in ("path", "arm")}
+    require(len(audits) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
+            f"bench-counts: unexpected audit row count {len(audits)}")
 
     for path in PATHS:
         for n in LAYER_COUNTS:
@@ -157,7 +160,8 @@ def parse_speed_output(text):
     hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
     require(len(hw_lines) == 1, f"bench-speed: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
     hw = _parse_hardware(hw_lines[0])
-    require(hw["counters"] == "false" and int(hw["pitch"]) >= 1280 * 4
+    require(hw["counters"] == "false" and hw["validation"] == "metal_validation_off"
+            and int(hw["pitch"]) >= 1280 * 4
             and hw["warmup"] == "12" and hw["rounds"] == str(ROUNDS)
             and hw["pairs_per_round"] == str(PAIRS_PER_ROUND),
             f"bench-speed: invalid hardware header {hw}")
@@ -190,8 +194,10 @@ def parse_speed_output(text):
                 "resident": int(kv["resident"]),
                 "resident_max": int(kv["resident_max"]),
             }
+    require(set(memory.keys()) == expected_keys,
+            f"bench-speed: unexpected memory config keys {sorted(memory.keys())}")
     for key in expected_keys:
-        require(key in memory and set(memory[key].keys()) == set(MEMORY_STAGES),
+        require(set(memory[key].keys()) == set(MEMORY_STAGES),
                 f"bench-speed: incomplete memory stages for {key}")
 
     samples = {}
@@ -220,6 +226,8 @@ def parse_speed_output(text):
                 "gpu_ns": gpu,
                 "gpu_valid": gv,
             }
+    require(len(samples) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
+            f"bench-speed: unexpected sample row count {len(samples)}")
     for path in PATHS:
         for n in LAYER_COUNTS:
             for r in range(ROUNDS):
@@ -299,6 +307,8 @@ def evaluate_adoption(memory, samples):
     round_issues = []
     summary = {}
 
+    require(len(samples) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
+            f"bench-speed: unexpected sample row count {len(samples)}")
     for path in PATHS:
         for n in LAYER_COUNTS:
             cfg_key = f"{path}_{n}"

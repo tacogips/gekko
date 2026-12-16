@@ -395,6 +395,37 @@ class TestBenchmarkVerdicts(unittest.TestCase):
                         self.assertTrue(any(metric in x and "pooled p95" in x for x in rep["regressions"]))
                         self.assertTrue(any(metric in x and "paired p95" in x for x in rep["regressions"]))
 
+        # Noise in the sequential control arm must also be flagged as INCONCLUSIVE on every interval.
+        for metric in ("encode_ns", "commit_wait_ns", "total_ns"):
+            for count, label in ((6, "p95/med"), (20, "IQR/med")):
+                with self.subTest(arm="seq", metric=metric, label=label):
+                    mem, samp = make_synthetic_benchmark()
+                    for r in range(cb.ROUNDS):
+                        samp[("Direct", 1, r, "seq")][metric][:count] = [4_000_000] * count
+                    verdict, rep = cb.evaluate_adoption(mem, samp)
+                    self.assertEqual(verdict, "INCONCLUSIVE")
+                    self.assertTrue(any(f"Direct_1 {metric} {label}" in x for x in rep["noise_issues"]))
+
+    def test_paired_median_regression_caught_even_when_pooled_median_passes(self):
+        # Construct an exact distribution where pooled medians are equal (0.0% <= +5%)
+        # while >50% of per-frame pairs regress by +7.0% (> +5%):
+        #   seq: 20 at 400_000, 40 at 500_000 -> seq_med = 500_000
+        #   bat: 20 at 435_000 (+35k), 15 at 535_000 (+35k), 25 at 500_000 (0) -> bat_med = 500_000
+        #   paired deltas: 35 at +35_000, 25 at 0 -> paired_med = +35_000 (+7.0% > +5%).
+        #   pooled p95: 500k -> 535k (+7% <= +15%); paired p95 = +35k (7% <= 15%).
+        for metric in ("commit_wait_ns", "total_ns"):
+            with self.subTest(metric=metric):
+                mem, samp = make_synthetic_benchmark()
+                seq_vals = [400_000] * 20 + [500_000] * 40
+                bat_vals = [435_000] * 20 + [535_000] * 15 + [500_000] * 25
+                for r in range(cb.ROUNDS):
+                    samp[("Direct", 1, r, "seq")][metric] = list(seq_vals)
+                    samp[("Direct", 1, r, "batch")][metric] = list(bat_vals)
+                verdict, rep = cb.evaluate_adoption(mem, samp)
+                self.assertEqual(verdict, "REGRESSION", rep)
+                self.assertTrue(any(f"Direct_1 {metric} paired median regressed" in x for x in rep["regressions"]))
+                self.assertFalse(any(f"Direct_1 {metric} pooled median regressed" in x for x in rep["regressions"]))
+
     def test_regression_on_paired_round_p95_tail(self):
         mem, samp = make_synthetic_benchmark()
         # Keep medians unchanged, inflate top 5 samples in every round for Direct_4 commit_wait_ns
@@ -472,16 +503,34 @@ class TestBenchmarkVerdicts(unittest.TestCase):
         for old, new in (
             ("path=Direct layers=2 round=0 arm=batch frames=60 encoders=60",
              "path=Direct layers=2 round=0 arm=batch frames=60 encoders=120"),
+            ("path=Direct layers=2 round=0 arm=batch frames=60 encoders=60 pipeline_binds=60",
+             "path=Direct layers=2 round=0 arm=batch frames=60 encoders=60 pipeline_binds=120"),
+            ("path=Copy layers=2 round=0 arm=batch frames=60 encoders=60 pipeline_binds=60 draw_requests=120 draws=120",
+             "path=Copy layers=2 round=0 arm=batch frames=60 encoders=60 pipeline_binds=60 draw_requests=120 draws=119"),
+            ("upload_calls=120 upload_bytes=442368000 heap=0 temp=0 resizes=0",
+             "upload_calls=121 upload_bytes=442368000 heap=0 temp=0 resizes=0"),
+            ("upload_calls=120 upload_bytes=442368000 heap=0 temp=0 resizes=0",
+             "upload_calls=120 upload_bytes=442368000 heap=1 temp=0 resizes=0"),
             ("ALLOC allocations=0 frees=0", "ALLOC allocations=1 frees=1"),
             ("BATCH_BALANCE path=Copy layers=8 balanced=true", "BATCH_BALANCE path=Copy layers=8 balanced=false"),
             ("BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=0",
              "BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=1"),
+            ("validation=metal_validation_on", "validation=metal_validation_off"),
         ):
             with self.subTest(bad=new):
                 with self.assertRaises(ValueError):
                     cb.parse_counts_output(good_counts.replace(old, new, 1))
+        # Spurious extra BATCH_AUDIT row must be rejected.
+        extra_audit = (
+            "BATCH_AUDIT path=Direct layers=1 round=6 arm=batch frames=60 encoders=60 pipeline_binds=60 "
+            "draw_requests=60 draws=60 commands=60 submits_observed=60 gpu_commits=60 upload_calls=0 "
+            "upload_bytes=0 heap=0 temp=0 resizes=0\n"
+        )
+        with self.assertRaises(ValueError):
+            cb.parse_counts_output(good_counts + extra_audit)
 
-        # Verify parse_speed_output rejects invalid gpu_valid and non-positive timings.
+        # Verify parse_speed_output rejects invalid gpu_valid, negative gpu_ns, invalid memory flags, and non-positive timings,
+        # while permitting gpu_valid=0 with gpu_ns=0.
         speed_lines = [
             "Finished 1 test in 1.0s. The test was successful",
             "BATCH_HARDWARE device=Apple M4 unified=true os=Darwin arch=arm64 odin=dev-2026-12 "
@@ -489,6 +538,7 @@ class TestBenchmarkVerdicts(unittest.TestCase):
             "counters=false pitch=5120 warmup=12 rounds=6 pairs_per_round=60",
         ]
         ones = ",".join(["1"] * cb.PAIRS_PER_ROUND)
+        zeros = ",".join(["0"] * cb.PAIRS_PER_ROUND)
         vals = ",".join(["1000"] * cb.PAIRS_PER_ROUND)
         for path in cb.PATHS:
             for n in cb.LAYER_COUNTS:
@@ -506,10 +556,22 @@ class TestBenchmarkVerdicts(unittest.TestCase):
                         )
         good_speed = "\n".join(speed_lines) + "\n"
         self.assertEqual(cb.parse_speed_output(good_speed)[0]["device"], "Apple M4")
-        with self.assertRaises(ValueError):
-            cb.parse_speed_output(good_speed.replace(f"encode_ns={vals}", "encode_ns=0," + ",".join(["1000"] * 59), 1))
-        with self.assertRaises(ValueError):
-            cb.parse_speed_output(good_speed.replace(f"gpu_valid={ones}", "gpu_valid=2," + ",".join(["1"] * 59), 1))
+        # gpu_valid=0 with gpu_ns=0 is permitted when Metal timestamps are unavailable on a frame.
+        no_gpu_speed = good_speed.replace(f"gpu_ns={vals} gpu_valid={ones}", f"gpu_ns={zeros} gpu_valid={zeros}", 1)
+        self.assertEqual(cb.parse_speed_output(no_gpu_speed)[0]["device"], "Apple M4")
+        for bad_speed in (
+            good_speed.replace(f"encode_ns={vals}", "encode_ns=0," + ",".join(["1000"] * 59), 1),
+            good_speed.replace(f"gpu_valid={ones}", "gpu_valid=2," + ",".join(["1"] * 59), 1),
+            good_speed.replace(f"gpu_ns={vals}", "gpu_ns=-1," + ",".join(["1000"] * 59), 1),
+            good_speed.replace("device_valid=true", "device_valid=false", 1),
+            good_speed.replace("resident_valid=true", "resident_valid=false", 1),
+            good_speed.replace("resident_max_valid=true", "resident_max_valid=false", 1),
+            good_speed.replace("validation=metal_validation_off", "validation=metal_validation_on", 1),
+            good_speed + f"BATCH_SAMPLES path=Direct layers=1 round=6 arm=batch encode_ns={vals} commit_wait_ns={vals} total_ns={vals} gpu_ns={vals} gpu_valid={ones}\n",
+            good_speed + "MEMORY path=Extra layers=1 stage=init device_valid=true device_allocated=1000 resident_valid=true resident=2000 resident_max_valid=true resident_max=3000\n",
+        ):
+            with self.assertRaises(ValueError):
+                cb.parse_speed_output(bad_speed)
 
     def test_validate_evidence_rejects_relative_and_symlink_paths(self):
         with self.assertRaises(ValueError):

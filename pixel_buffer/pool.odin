@@ -938,13 +938,14 @@ draw_layers :: proc(
 		}
 	}
 
-	req := dec.prepare_batch(&n.ledger, frame_fail, size[0], size[1], inputs[:len(layers)])
+	req: dec.Batch_Request = ---
+	dec.prepare_batch_into(&req, &n.ledger, frame_fail, size[0], size[1], inputs[:len(layers)])
 	enc_fail: dec.Draw_Fail
 	if req.status == .Ok && req.visible_count > 0 {
 		bump(&totals.draw_requests, u64(req.visible_count))
 		enc_fail = encode_batch(n, r, cmd, target, &req)
 	}
-	res := dec.finish_batch(&n.ledger, req, enc_fail)
+	res := dec.finish_batch_ptr(&n.ledger, &req, enc_fail)
 	if res.status != .Ok {
 		return status_of(res.status), {}
 	}
@@ -1027,7 +1028,7 @@ open_overlay_encoder :: proc(r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.T
 }
 
 @(private)
-encode_layer :: proc(
+encode_layer :: #force_inline proc(
 	n: ^Native,
 	enc: ^gpu.Encoder,
 	lease: ^Lease,
