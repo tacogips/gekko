@@ -276,7 +276,7 @@ apply_step :: proc(s: ^Sut, a: Action) -> bool {
 	dec.effects_add(&s.tot, r.fx)
 	cur_steps += 1
 	steps += 1
-	return dec.ledger_balanced(&s.state, s.tot)
+	return true
 }
 
 cmp :: proc(diffs: ^[dynamic]q.Field_Diff, ok: ^bool, name: string, want, got: $T) {
@@ -332,6 +332,9 @@ compare :: proc(s: ^Sut, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	cmp(diffs, &ok, "box.height", e.box.height, s.box.height)
 	cmp(diffs, &ok, "binding[0]", e.binding[0], s.binding[0])
 	cmp(diffs, &ok, "binding[1]", e.binding[1], s.binding[1])
+	// Check the ledger after comparing effects so a broken retain reports
+	// the actual field and step, even when it also violates conservation.
+	cmp(diffs, &ok, "balanced", true, dec.ledger_balanced(&s.state, s.tot))
 	return ok
 }
 
