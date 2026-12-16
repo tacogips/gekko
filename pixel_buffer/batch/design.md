@@ -33,7 +33,7 @@ This design introduces a small, bounded, ordered batching API (`draw_layers`) in
 | `pixel_buffer/batch_test.odin` (new) | Same-package `#+test` + `#+build darwin` tests for private fault seams (`pass`, `encoder`, `encoder_foreign`, `device_mixup`, `layer_source_device`, source-target aliasing including Linear Copy `staging_buf`), pool/owner/reentry/thread guards, skipped-layer validation, zero transient Odin allocations, and balanced counters. |
 | `pixel_buffer/benchmark_test.odin` (edit) | Preserve `test_benchmark_direct_vs_copy` and `test_benchmark_region` untouched; add `@(test) test_benchmark_batch` gated by `#config(PIXEL_BUFFER_BATCH_BENCH, false)`. |
 | `pixel_buffer/batch/design.md` | This design document (`design-review.md`, `implementation.md`, `tests.md`, `review.md` added by later workflow stages). |
-| `pixel_buffer/batch/Batch.lean` | Independent mathematical model, 11 audited Lean 4 theorems, and canonical TSV vector emitter. |
+| `pixel_buffer/batch/Batch.lean` | Independent mathematical model, 12 audited Lean 4 theorems, and canonical TSV vector emitter. |
 | `pixel_buffer/batch/batch.qnt` | Independent Quint model (4 slots, 2 command slots, directed runs, seeded random simulation). |
 | `pixel_buffer/batch/vectors/main.odin` | Headless Odin differential vector producer (debug and speed). |
 | `pixel_buffer/batch/replay/main.odin` | Headless strict ITF replay driver using pinned `vendor/raven/quint-odin`. |
@@ -176,8 +176,9 @@ finish_batch :: proc "contextless" (
 
 **Exact `prepare_batch` behavior** (read-only; never mutates `s`; returns zeroed `Batch_Request{status = err}` on any rejection):
 1. If `s.active_owner == 0`: return `{status = .Closed}`.
-2. If `len(layers) == 0 || len(layers) > s.capacity || len(layers) > MAX_SLOTS`: return `{status = .Input}`.
+2. If `s.capacity < 1 || s.capacity > MAX_SLOTS || len(layers) == 0 || len(layers) > s.capacity || len(layers) > MAX_SLOTS`: return `{status = .Input}`.
 3. If `frame_fail != .None`: return `{status = draw_fail_status(frame_fail)}`.
+3b. If `tw < 1 || tw > MAX_AXIS || th < 1 || th > MAX_AXIS`: return `{status = .Target}`. *(Enforces §4.1 Priority 8 > Priority 9 identically in pure calls even when `frame_fail == .None` and layer 0 is invalid.)*
 4. Maintain `seen_mask: u32`, `has_last_alpha := false`, `last_alpha: u8`. For `layer, i in layers`:
    - `idx, gate := ticket_gate(s, layer.ticket)`; if `gate != .Ok` return `{status = gate}`.
    - If `s.slots[idx].phase != .Ready`: return `{status = .Phase}`.
@@ -196,8 +197,9 @@ finish_batch :: proc "contextless" (
 2. If `req.visible_count == 0`: return `{status = .Ok}` (all-hidden no-op; state unchanged, `encoded = 0`, `visible = {}`, `fx = {}`, even if `enc_fail != .None`).
 3. If `enc_fail != .None`: return `{status = draw_fail_status(enc_fail)}` (encoder setup rollback; state unchanged, `encoded = 0`, `visible = {}`, `fx = {}`).
 4. Defensive total validation before any state mutation:
-   - Require `s.active_owner != 0` (else `.Closed`), `1 <= req.count <= min(s.capacity, MAX_SLOTS)` (else `.Input`).
-   - Scan `i in 0 ..< req.count` for visible entries: verify `slot < s.capacity` (else `.Stale`), slot not repeated in `seen_mask` (else `.Duplicate`), `s.slots[slot].phase == .Ready` (else `.Phase`), and total visible entries equals `req.visible_count` (else `.Input`).
+   - Require `s.active_owner != 0` (else `.Closed`).
+   - Require `s.capacity >= 1 && s.capacity <= MAX_SLOTS` (else `.Input`) **before** any unsigned conversion of `s.capacity` (preventing negative `s.capacity` wrap on arbitrary pure inputs), then require `req.count >= 1 && u64(req.count) <= u64(s.capacity)` (else `.Input`).
+   - Scan `i in 0 ..< req.count` for visible entries (`req.plans[i].visible`): verify `u64(req.slots[i]) < u64(s.capacity)` (else `.Stale`), slot not repeated in `seen_mask` (else `.Duplicate`), `s.slots[slot].phase == .Ready` (else `.Phase`), and total visible entries equals `req.visible_count` (else `.Input`).
 5. Infallible atomic commit loop: for every `i in 0 ..< req.count` with `req.plans[i].visible`, set `s.slots[req.slots[i]].phase = .Bound`, `res.visible[i] = true`, `res.encoded += 1`. Set `res.status = .Ok`, `res.fx.cmd_acq = u64(res.encoded)`, return `res`.
 
 ---
@@ -235,7 +237,23 @@ First matching failure wins deterministically. Every rejection returns `(err, {}
 | 12 | `!gpu.owns_encoder(r, enc)` (including `faults.encoder_foreign`); opened encoder is ended once via `gpu.end_overlay` before returning | `.Device` |
 | 13 | Infallible draw loop + atomic ledger commit + per-visible `cmd->retain()` | `.Ok` |
 
-**No lease indexing before validation**: In `draw_layers`'s native observation loop (`0 ..< len(layers)`), `observe_layer_source` is called **only** after `ticket_gate == .Ok`, `phase == .Ready`, `!duplicate`, and `alpha <= 1` hold for layer `i`, and the observation loop breaks immediately upon encountering the first failing layer (still handing `inputs[:len(layers)]` to `dec.prepare_batch` as the single authoritative reducer). Thus no invalid ticket can ever index `n.leases` and no fault counter is consumed past a failing earlier layer.
+**Exact `draw_layers` native preflight and observation sequence** (preventing any unchecked lease indexing, any out-of-bounds `inputs` indexing, any misreported error from zeroed `inputs[i]`, or any fault consumption past an earlier failure):
+1. **Priorities 1–3 (Pool guard)**: `st, n := enter(p)`; if `st != .Ok` return `(st, {})`; `defer leave(p)`; `NS.scoped_autoreleasepool()`.
+2. **Priority 4 (Count short-circuit before frame observation and before indexing `inputs`)**: If `len(layers) == 0 || len(layers) > n.ledger.capacity || len(layers) > dec.MAX_SLOTS`, return `(.Input, {})` immediately without calling `observe_frame`, without touching `faults.device_mixup` or `faults.layer_source_device`, and without indexing `inputs`.
+3. **Priorities 5–8 (Shared frame observation)**: Call `frame_fail := observe_frame(n, r, cmd, target, &size)` (initializing `size = {0, 0}` on failure; validating non-nil handles, renderer/device/command/target ownership, `cmd->status() == .NotEnqueued`, target width/height in `1..MAX_AXIS`, `gpu.check_overlay`, `arrayLength == 1`, `parentTexture == nil`, `buffer == nil`).
+4. **Priority 9 (Per-layer native observation loop — skipped completely when `frame_fail != .None`)**: Declare stack `inputs: [dec.MAX_SLOTS]dec.Batch_Layer_Input`. Only if `frame_fail == .None`, initialize `seen_mask: u32` and iterate `layer, i in layers`:
+   - **Populate `inputs[i]` first** with all raw fields (`ticket = to_dec_ticket(layer.ticket)`, `alpha = u8(layer.alpha)`, `destination = layer.region.destination`, `clip = layer.region.clip`, `orientation = u8(layer.region.orientation)`, `source_fail = .None`) **before** any early `break` (so `dec.prepare_batch` sees layer `i`'s actual raw fields rather than zeroed `ticket.owner == 0`).
+   - **9a–9c**: `idx, gate := dec.ticket_gate(&n.ledger, inputs[i].ticket)`; if `gate != .Ok { break }`.
+   - **9d**: if `n.ledger.slots[idx].phase != .Ready { break }`.
+   - **9e**: `bit := u32(1) << u32(idx)`; if `(seen_mask & bit) != 0 { break }`.
+   - **9f**: if `inputs[i].alpha > u8(Alpha.Premultiplied) { break }`.
+   - **9g–9h (safe lease indexing)**: `inputs[i].source_fail = observe_layer_source(n, &n.leases[idx], r, target)`; if `inputs[i].source_fail != .None { break }`.
+   - **9i–9k (geometry validation)**: if `dec.plan_region(size[0], size[1], inputs[i].destination, inputs[i].clip, inputs[i].orientation).status != .Ok { break }`.
+   - Record `seen_mask |= bit`.
+5. **Single authoritative pure preflight**: Call `req := dec.prepare_batch(&n.ledger, frame_fail, size[0], size[1], inputs[:len(layers)])` (with `size == {0, 0}` whenever `frame_fail != .None`).
+6. **Priorities 10–13 (Encode & atomic commit)**: If `req.status == .Ok && req.visible_count > 0`, bump `totals.draw_requests` by `u64(req.visible_count)` and run `enc_fail = encode_batch(n, r, cmd, target, &req)`. Commit via `res := dec.finish_batch(&n.ledger, req, enc_fail)`. If `res.status != .Ok`, return `(status_of(res.status), {})`. Otherwise retain `cmd->retain()` once per visible slot (`res.visible[i] == true`), set `n.leases[req.slots[i]].command = cmd`, bump `totals.command_retained` per visible slot, copy `res.visible[:req.count]` into `out.visible` with `out.encoded = int(res.encoded)`, and return `(.Ok, out)`.
+
+Thus no invalid ticket can ever index `n.leases`, no frame failure or earlier-layer failure (including 9i–9k geometry failures) can consume `faults.layer_source_device`, and `dec.prepare_batch` remains the single authoritative decision reducer for every outcome.
 
 ### 4.2 Shared Encoding Architecture (`pixel_buffer/pool.odin`)
 
@@ -287,35 +305,37 @@ All existing `pixel_buffer/design.md`, `pixel_buffer/region/design.md`, and `pix
 
 ### 5.1 Audited Raven Lean Proofs (`pixel_buffer/batch/Batch.lean`)
 
-Verified via `.raven/raven lean prove pixel_buffer/batch/Batch.lean` (warnings fatal + pinned `vendor/raven/lean-odin/audit_axioms.py` permitting only standard Lean axioms; zero `sorry`, `axiom`, `native_decide`, or `unsafe`), followed by `mise exec -- lean --run pixel_buffer/batch/Batch.lean --keys <keys.tsv>` on identical SHA-256-verified source.
+Verified via `.raven/raven lean prove pixel_buffer/batch/Batch.lean` (warnings fatal + pinned `vendor/raven/lean-odin/audit_axioms.py` permitting only standard Lean axioms; zero `sorry`, `axiom`, `native_decide`, or `unsafe`), followed by positional `mise exec -- lean --run pixel_buffer/batch/Batch.lean <keys.tsv>` (matching `pixel_buffer/Decisions.lean` and `pixel_buffer/region/Oracle.lean`) on identical SHA-256-verified source.
 
-**Independent mathematical model**: Defines `PoolState`, `WellFormed`, `liveInput`, `liveImage`, `liveCmd`, `planRegion` (over unbounded `Int` with explicit `maxI = 2^63 - 1`), declarative `BatchEligible`, `alphaRuns` (mathematical run count over the visible subsequence), `prepareBatch` (structural list recursion with `seen` set), and `finishBatch`.
+**Independent mathematical model**: Defines `PoolState`, `WellFormed`, `liveInput`, `liveImage`, `liveCmd`, `planRegion` (over unbounded `Int` with explicit `maxI = 2^63 - 1`), declarative `BatchEligible` (including `activeOwner ≠ 0`, `1 ≤ capacity ≤ 16`, `1 ≤ layers.length ≤ capacity`, `frameFail = 0`, `1 ≤ tw ≤ 16384`, `1 ≤ th ≤ 16384`, and per-layer validity/uniqueness), `alphaRuns` (mathematical run count over the visible subsequence), `prepareBatch` (mirroring Step 3b target extent check `tw < 1 ∨ tw > 16384 ∨ th < 1 ∨ th > 16384 → Target (19)` immediately after `frameFail ≠ 0`, then structural list recursion with `seen` set), and `finishBatch`.
 
-**Required universally-quantified theorem inventory (11 theorems)**:
+**Required universally-quantified theorem inventory (12 theorems)**:
 
 1. `batch_closed_rejected`: Closed pool (`activeOwner = 0`) rejects with `Closed (2)`, leaving state unchanged and `cmdAcq = 0`.
-2. `batch_count_bounds`: Live pool with `layers = []` or `layers.length > capacity` or `layers.length > 16` rejects with `Input (4)`, leaving state unchanged and `cmdAcq = 0`.
-3. `batch_frame_precedence`: Live pool with valid count and `frameFail ≠ 0` rejects with `drawFailStatus frameFail` regardless of layer validity or visibility.
-4. `batch_prepare_ok_iff_eligible`: `prepareBatch` succeeds (`status = Ok`) **iff** `BatchEligible` holds for all layers (proving all-or-nothing preflight across valid unique `Ready` tickets, alphas, sources, and geometries including skipped layers).
-5. `batch_first_failure_precedence`: On `prefix ++ bad :: tail` where `prefix` is valid with distinct slots and `bad` fails with `e ≠ 0`, `prepareBatch` returns `e` regardless of `tail` (proving deterministic index-order precedence and invalid-later-layer rejection).
-6. `batch_duplicate_slot_rejected`: Any batch containing two distinct indices resolving to the same valid `Ready` slot is rejected (`Duplicate (17)` or an earlier error), even when either or both layers clip empty (`visible = false`).
-7. `batch_all_hidden_noop`: When `BatchEligible` holds and every layer clips empty, `visibleCount = 0`, `pipelineBinds = 0`, encoder is never requested, and `finishBatch` returns `Ok`, `encoded = 0`, all `visible = false`, `cmdAcq = 0`, and `nextState = s` regardless of `encFail`.
-8. `batch_encoder_rollback`: When `prepareBatch` succeeds with `visibleCount > 0` and `encFail ≠ 0`, `finishBatch` returns `drawFailStatus encFail`, `encoded = 0`, all `visible = false`, `cmdAcq = 0`, and `nextState = s`.
-9. `batch_commit_transition_and_conservation`: When `BatchEligible` holds, `visibleCount > 0`, and `encFail = 0`, `finishBatch` returns `Ok` with `encoded = visibleCount`, exact per-layer `visible`, every visible slot transitioning `Ready -> Bound` (preserving `gen` and `path`), every hidden and unreferenced slot unchanged, `WellFormed nextState`, `cmdAcq = encoded`, `liveCmd nextState = liveCmd s + cmdAcq`, and `liveInput`/`liveImage` unchanged.
-10. `batch_pipeline_binds_exact`: On any valid batch, `pipelineBinds = alphaRuns (visibleAlphas)`; `visibleCount = 0 -> pipelineBinds = 0`; `visibleCount > 0 -> 1 <= pipelineBinds <= visibleCount`; uniform visible alpha yields `pipelineBinds = 1` even with interspersed hidden layers of different alpha.
-11. `batch_rejection_preserves_state`: For every input where `finishBatch` returns `status ≠ Ok`, `nextState = s`, `encoded = 0`, all `visible = false`, and `cmdAcq = 0`.
+2. `batch_count_bounds`: Live pool with `capacity ∉ 1..16`, `layers = []`, `layers.length > capacity`, or `layers.length > 16` rejects with `Input (4)`, leaving state unchanged and `cmdAcq = 0`.
+3. `batch_frame_precedence`: Live pool with valid count and `frameFail ≠ 0` rejects with `drawFailStatus frameFail` regardless of target extents `(tw, th)` or layer validity/visibility.
+4. `batch_target_extent_precedence`: Live pool with valid count, `frameFail = 0`, and out-of-range target extent (`tw < 1 ∨ tw > 16384 ∨ th < 1 ∨ th > 16384`) rejects with `Target (19)` regardless of layer validity or visibility (locking §4.1 Priority 8 > Priority 9).
+5. `batch_prepare_ok_iff_eligible`: `prepareBatch` succeeds (`status = Ok`) **iff** `BatchEligible` holds for the frame and all layers (proving all-or-nothing preflight across valid target extents and unique `Ready` tickets, alphas, sources, and geometries including skipped layers).
+6. `batch_first_failure_precedence`: On a live pool with valid count, `frameFail = 0`, valid `tw, th ∈ 1..16384`, and `prefix ++ bad :: tail` where `prefix` is valid with distinct slots and `bad` fails with `e ≠ 0`, `prepareBatch` returns `e` regardless of `tail` (proving deterministic index-order precedence and invalid-later-layer rejection).
+7. `batch_duplicate_slot_rejected`: Any batch containing two distinct indices resolving to the same valid `Ready` slot is rejected (`Duplicate (17)` or an earlier error), even when either or both layers clip empty (`visible = false`).
+8. `batch_all_hidden_noop`: When `BatchEligible` holds and every layer clips empty, `visibleCount = 0`, `pipelineBinds = 0`, encoder is never requested, and `finishBatch` returns `Ok`, `encoded = 0`, all `visible = false`, `cmdAcq = 0`, and `nextState = s` regardless of `encFail`.
+9. `batch_encoder_rollback`: When `prepareBatch` succeeds with `visibleCount > 0` and `encFail ≠ 0`, `finishBatch` returns `drawFailStatus encFail`, `encoded = 0`, all `visible = false`, `cmdAcq = 0`, and `nextState = s`.
+10. `batch_commit_transition_and_conservation`: When `BatchEligible` holds, `visibleCount > 0`, and `encFail = 0`, `finishBatch` returns `Ok` with `encoded = visibleCount`, exact per-layer `visible`, every visible slot transitioning `Ready -> Bound` (preserving `gen` and `path`), every hidden and unreferenced slot unchanged, `WellFormed nextState`, `cmdAcq = encoded`, `liveCmd nextState = liveCmd s + cmdAcq`, and `liveInput`/`liveImage` unchanged.
+11. `batch_pipeline_binds_exact`: On any valid batch, `pipelineBinds = alphaRuns (visibleAlphas)`; `visibleCount = 0 -> pipelineBinds = 0`; `visibleCount > 0 -> 1 <= pipelineBinds <= visibleCount`; uniform visible alpha yields `pipelineBinds = 1` even with interspersed hidden layers of different alpha.
+12. `batch_rejection_preserves_state`: For every input where `finishBatch` returns `status ≠ Ok`, `nextState = s`, `encoded = 0`, all `visible = false`, and `cmdAcq = 0`.
 
 ### 5.2 Keyed Differential Vectors (`pixel_buffer/batch/vectors/main.odin`)
 
 A deterministic Python generator creates a unique input-only TSV (`keys.tsv`, no result columns passed to Odin) and feeds it identically to:
-- `mise exec -- lean --run pixel_buffer/batch/Batch.lean --keys <keys.tsv>`
+- `mise exec -- lean --run pixel_buffer/batch/Batch.lean <keys.tsv>` (positional path argument, avoiding Lean CLI flag interference)
 - `batch/vectors` built in `-debug`
 - `batch/vectors` built in `-o:speed`
 - an independent Python reference oracle.
 
 **Required coverage**:
 - Closed pool; capacities `1, 2, 4, 8, 16`; counts `0, 1, 2, 3, 4, 8, 16, capacity + 1, 17`.
-- Every `frame_fail` (`None, Input, Device, Phase, Target`) × valid/invalid layers.
+- Every `frame_fail` (`None, Input, Device, Phase, Target`) × valid/invalid target extents × valid/invalid layers.
+- Target extent precedence (Priority 8 > Priority 9): `(frame_fail = .None, tw/th ∈ {0, 16385, u64_max})` paired with invalid layer 0 (foreign owner, stale generation, vacant duplicate, non-Ready phase, invalid alpha `2`, `source_fail ∈ {Device, Target}`, invalid orientation `8`, invalid dimensions, overflow) — every such vector must return `Target (19)`.
 - Multi-layer alpha patterns: all `Straight`, all `Premultiplied`, alternating `S,P,S,P`, grouped `S,S,P,P,S`, hidden-interleaved `S(vis), P(hid), S(vis)` (`pipeline_binds = 1`) and `S(vis), S(hid), P(vis)` (`pipeline_binds = 2`).
 - All-hidden batches with `enc_fail ∈ {None, Encoding, Device}`.
 - Duplicates (adjacent, non-adjacent, visible+visible, hidden+visible, visible+hidden, hidden+hidden).
@@ -329,7 +349,10 @@ Every output column (`status`, `visible_count`, `pipeline_binds`, `encoded`, per
 Verified via `.raven/raven quint check pixel_buffer/batch/batch.qnt`, pinned `quint test --backend rust --seed <S> --max-samples 1` for directed tests, and pinned `quint run --backend rust --init init --step step --invariant safe --seed <S> --max-samples 100 --n-traces 100 --max-steps 50` for independent seeds `41` and `73` (invoked with `cwd=<trace_dir>` and bare relative `--out-itf` templates).
 
 **Model structure**:
-- Starts closed (`op = "init"`), models `capacity = 4` slots, 5 ticket registers (`0..3` live slots + `4` historical/stale ticket register), and 2 independent command slots (`cmd_slot ∈ {0, 1}`) with monotonic disposition tracking (`0=NotEnqueued, 1=Submitted, 2=Completed, 3=Error, 4=Discarded`).
+- Starts closed (`op = "init"`), models `capacity = 4` slots, 5 ticket registers (`0..3` live slots + `4` historical/stale ticket register), and 2 independent command slots (`cmd_slot ∈ {0, 1}`) with per-slot monotonic disposition tracking (`disp[c] ∈ {0=NotEnqueued, 1=Submitted, 2=Completed, 3=Error, 4=Discarded}`), matching `region.qnt`'s command disposition rule:
+  - Cancelling a `.Bound` ticket bound to command slot `c` while `disp[c] == 0` transitions `disp[c]` `0 -> 4` (`Discarded`).
+  - While `disp[c] == 4`, sibling `.Bound` cancels on `c` pass `cmd = 0` (`Not_Enqueued`) to the reducer so they retire cleanly, polls on `c` observe `cmd = 0` (`Pending` with zero submit edge while keeping `disp[c] == 4`), and any new `draw_batch` or `draw_single` targeting `c` observes `frame_fail = .Phase`.
+  - Once all slots bound to `c` retire, `disp[c]` resets to `0` (`NotEnqueued`) for reuse.
 - Operations: `open`, `destroy`, `acquire` (Direct/Copy + failure rollback), `draw_batch` (count `0..5`, raw tickets, alphas, regions, frame/source/encoder faults), `draw_single`, `cancel`, `poll`.
 - Tracks cumulative `tot: Fx`, `encoders_opened`, `encoders_ended`, `draws_emitted`, `pipeline_binds_total`, `batch_encoded`, `batch_visible`.
 - Invariant `safe` verifies all-or-nothing semantics, `encoders_opened == encoders_ended`, `draws_emitted == tot.ca`, `tot.sub <= tot.ca`, exact pool/input/image/command conservation, monotone generations, slot-command binding consistency, and zero mutation on rejection/all-hidden/encoder failure.
@@ -337,15 +360,15 @@ Verified via `.raven/raven quint check pixel_buffer/batch/batch.qnt`, pinned `qu
 **5 named directed Quint tests**:
 1. `batchHappyAndReverseRetireTest`: 4-layer batch (`S,S,P,P` -> 1 encoder, 2 binds, 4 draws), submit, pending poll, busy destroy & submitted cancel rejections, completion, reverse poll (`3 -> 2 -> 1 -> 0`), destroy `Ok`.
 2. `batchMixedHiddenAndCoalesceTest`: 3-layer `[S(vis), P(hid), S(vis)]` (1 encoder, **1** bind, 2 draws, hidden stays `Ready`), all-hidden batch with armed encoder fault (`Ok`, 0 encoders), `Ready` cancel of hidden slot while visible slots are `In_Flight`, completion of visible slots.
-3. `batchPrecommitDiscardTest`: 3-layer batch onto command 0 (`NotEnqueued`), definitive discard, reverse `cancel` (`2 -> 1 -> 0`), clean destroy.
+3. `batchPrecommitDiscardTest`: 3-layer batch onto command 0 (`NotEnqueued`), definitive discard (`cancel` slot 2 moves `disp[0]` `0 -> 4`), verify poll on sibling slot 1 returns `Pending` with `tot.sub == 0` and `draw_batch`/`draw_single` on command 0 returns `Phase`, then reverse `cancel` siblings (`1 -> 0`) resetting `disp[0] -> 0`, clean destroy.
 4. `batchRejectionsAndEncoderRollbackTest`: count `0` and `5`, frame faults (`Input`, `Device`, `Phase`, `Target`), duplicate ticket (including hidden duplicate), invalid later layer (alpha, orientation, dimensions, overflow, source alias, foreign source, stale, foreign owner), pass/encoder failure (`Encoding`, 0/0 encoders), foreign encoder (`Device`, 1/1 encoders, 0 draws), verifying tickets stay `Ready` and subsequent retry succeeds.
 5. `batchCompletionErrorAndStaleReuseTest`: 2-layer batch observing `Error` (`GPU_Error` terminal retirement on both, submit edge once each), slot reuse at gen 2, stale gen 1 rejected inside a mixed batch (`Stale`), valid retry, destroy, reopen (epoch 2), old-epoch ticket rejected with `Owner`.
 
 **Strict ITF Replay (`pixel_buffer/batch/replay/main.odin`)**:
-- Uses pinned `vendor/raven/quint-odin/{itf,driver,json_strict}.odin` with `require_exact_fields`, checked integer bounds, no duplicate JSON keys, fresh per-trace state and per-step arena.
+- Uses pinned `vendor/raven/quint-odin/{itf,driver,json_strict}.odin` with `require_exact_fields`, checked integer bounds, no duplicate JSON keys, fresh per-trace state and per-step arena, and `mem.Tracking_Allocator` asserting `leaks=0 bad_frees=0` in both `-debug` and `-o:speed` builds (matching `pixel_buffer/region/check_traces.py`).
 - Drives production `dec.apply`, `dec.prepare_batch`, `dec.finish_batch`, `dec.prepare_region`, and `dec.finish_region` solely from action inputs and compares every state field, status, `visible`, `encoded`, `pipeline_binds`, native encoder/draw counts, cumulative effects, `dec.invariant`, and `dec.ledger_balanced`.
-- Requires strictly nonzero random-trace coverage across multi-layer visible batches, mixed visible/hidden batches, all-hidden batches, pipeline-bind elision, every rejection class, precommit discard, pending/completed/error polls, slot reuse, and busy/ok destroy.
-- Includes a `.raven/raven quint shrink` test on a deterministic failing trace to confirm shrink reproducibility.
+- Requires strictly nonzero random-trace coverage across multi-layer visible batches, mixed visible/hidden batches, all-hidden batches, pipeline-bind elision, every rejection class, precommit discard (including `disp[c] == 4` sibling cancel/redraw-Phase), pending/completed/error polls, slot reuse, and busy/ok destroy.
+- Runs strict negative controls on both debug and speed replay binaries after all valid traces pass: falsified field (`STATE_MISMATCH` naming exact step & field), extra JSON field (`Unexpected_Field`), empty trace (`states: []` -> `BAD_TRACE`), init-only trace (`states: [states[0]]` -> `no transitions`), plus `.raven/raven quint shrink` on a deterministic failing trace verifying minimal failing prefix and identical `STATE_MISMATCH` on the reduced trace.
 
 ---
 
@@ -375,7 +398,10 @@ Every pixel case compares completed Metal readback from `draw_layers` against **
 
 - Pool guards: nil pool, copied/moved pool, wrong thread (`.Owner`), reentry inside CV release callback (`.Busy`), closed pool (`.Closed`).
 - Frame guards: nil `r`/`cmd`/`target` (`.Input`), unready renderer / `faults.device_mixup` (`.Device`), committed/completed command (`.Phase`), target view (`parentTexture != nil`) / buffer-backed target (`.Target`), out-of-range axes (`.Target`).
-- Per-layer source guards: `faults.layer_source_device = 2` (later layer foreign device -> `.Device`, 0 encoders, ledger unchanged); source-target alias on first and later layers (identical texture, `rootResource`, Direct IOSurface ID match, Linear Copy `staging_buf` `rootResource` alias -> `.Target`, 0 encoders, ledger unchanged), including alias on a clipped-empty layer.
+- Per-layer source guards & fault non-consumption:
+  - `faults.layer_source_device = 2` (later layer foreign device -> `.Device`, 0 encoders, ledger unchanged).
+  - Source-target alias on first and later layers (identical texture, `rootResource`, Direct IOSurface ID match, Linear Copy `staging_buf` `rootResource` alias -> `.Target`, 0 encoders, ledger unchanged), including alias on a clipped-empty layer.
+  - Fault non-consumption verification: arm `faults.layer_source_device = 1` and verify it remains strictly unconsumed (`faults.layer_source_device == 1`) when Priority 4 count fails (`len == 0` or `len > capacity`), when `observe_frame` fails (nil handle, `device_mixup`, submitted command, bad target), when an earlier layer fails ticket/phase/duplicate/alpha checks (9a–9f), or when an earlier layer fails geometry checks (9i–9k: invalid orientation, invalid dimensions, overflow) ahead of a valid later layer.
 - Injected encoder failures:
   - `faults.pass = 1` and `faults.encoder = 1` on multi-layer visible batch -> `.Encoding`, `0/0` encoders, `0` binds/draws/retains, all tickets `Ready`, retry succeeds.
   - `faults.encoder_foreign = 1` on multi-layer visible batch -> `.Device`, `1/1` encoders, `0` binds/draws/retains, all tickets `Ready`, retry succeeds.
@@ -393,15 +419,18 @@ Minimal external application linking `pixel_buffer` and `gpu` (no `gputest`, no 
 
 ### 7.1 Benchmark Fixture and Schedule (`test_benchmark_batch` in `pixel_buffer/benchmark_test.odin`)
 
-Gated by `#config(PIXEL_BUFFER_BATCH_BENCH, false)` so parent `odin test`, `pixel_buffer/check.py`, and `pixel_buffer/region/check.py` remain completely unaffected.
+Gated by `#config(PIXEL_BUFFER_BATCH_BENCH, false)` so parent `odin test`, `pixel_buffer/check.py`, and `pixel_buffer/region/check.py` remain completely unaffected. `test_benchmark_batch` must compile cleanly under `-vet -strict-style -warnings-as-errors` in all three build modes: `PIXEL_BUFFER_BATCH_BENCH=false` (parent tests), `PIXEL_BUFFER_BATCH_BENCH=true` + `PIXEL_BUFFER_COUNTERS=false` (`bench-speed` with `-vet-packages:<LOCAL>`), and `PIXEL_BUFFER_BATCH_BENCH=true` + `PIXEL_BUFFER_COUNTERS=true` (`bench-counts`, full closure `-vet`).
 
 - **Matrix**: `path ∈ {Direct, Copy}` × `N ∈ {1, 2, 4, 8}` layers (pool `capacity = 8`).
-- **Target & Sources**: `1920×1080` `.Shared` color target (`gt.make_color`); `N` distinct immutable `1280×720` BGRA IOSurface CVPixelBuffers (`3.69 MB` each, so 8 layers = `28.125 MiB << 64 MiB` `COPY_IDLE_MAX_BYTES`, avoiding idle-budget eviction thrash on Copy). Both `Direct` and `Copy` (`faults.no_surface = true`, `policy = .Allow_Copy`) use the exact same `N` source buffers, overlapping clipped `960×540` destination regions with distinct orientations and `.Straight` alpha on the shared target and command.
+- **Target & Sources**: `1920×1080` `.Shared` color target (`gt.make_color`); `N` distinct immutable `1280×720` BGRA IOSurface CVPixelBuffers (`3.69 MB` each, so 8 layers = `28.125 MiB << 64 MiB` `COPY_IDLE_MAX_BYTES`, avoiding idle-budget eviction thrash on Copy). Both `Direct` and `Copy` (`faults.no_surface = true`, `policy = .Allow_Copy`) use the exact same `N` source buffers, overlapping clipped `960×540` destination regions with distinct orientations and `.Straight` alpha on the shared target and command. `regions: [8]Region` are preallocated outside the frame loop.
 - **Identical per-frame lifecycle for both arms (`seq` vs `batch`)**:
   1. `t0 := tick_now()`
-  2. Acquire `N` layers from the shared pool.
+  2. Acquire `N` layers from the shared pool into stack `imgs: [8]Image`.
   3. `gt.begin(&rig.f, &rig.k, &rig.c, size)` + `gt.open(.Clear, bg)` + `gt.end` (identical clear).
-  4. `t_enc0 := tick_now()` → **Encode**: either `N` calls to `draw_region` (`seq`) or 1 call to `draw_layers` (`batch`) → `t_enc1 := tick_now()`.
+  4. `t_enc0 := tick_now()` → **Encode**:
+     - `seq`: loop `i in 0 ..< N` calling `draw_region(pool, imgs[i].ticket, r, cmd, target, .Straight, regions[i])`.
+     - `batch`: populate stack `layer_buf: [8]Layer` from `imgs[0..<N]` and `regions[0..<N]` **inside** `t_enc0..t_enc1`, then call `draw_layers(pool, r, cmd, target, layer_buf[:N])` (so `encode_ns` measures full caller API cost with zero hidden pre-assembly advantage).
+     → `t_enc1 := tick_now()`.
   5. `t_sub0 := tick_now()` → **Commit to completion**: `gt.commit(&rig.k)` + `gt.wait(&rig.k)` → `t_sub1 := tick_now()`.
   6. Read `gt.gpu_interval(&rig.k)` (recorded separately as hardware `gpu_ns` when valid; never conflated with CPU wall time).
   7. `gt.close(&rig.k)` + terminal observation `poll` on all `N` tickets (`== .Ok`).
@@ -413,37 +442,46 @@ Gated by `#config(PIXEL_BUFFER_BATCH_BENCH, false)` so parent `odin test`, `pixe
   - `gpu_ns` / `gpu_valid` (supplementary Metal GPU timestamps when valid).
 - **Parity outside timing**: Before timing each `(path, N)` config, run 1 `seq` frame and 1 `batch` frame with full BGRA readback and require **0 mismatched bytes** across all `8,294,400` bytes and exact `img.path == expected_path`.
 - **Warmup & Rotating Paired Rounds**: `12` warmup pairs excluded, followed by **6 paired rounds × 60 pairs/round** (`360` measured pairs per `(path, N)` config). Pair `j` in round `r` alternates `(seq, batch)` when `(j + r) % 2 == 0` and `(batch, seq)` when `(j + r) % 2 == 1`.
-- **Memory after drain**: Sample `gt.memory()` before rounds, after draining all rounds for each arm/config, and after pool destroy.
+- **Memory after drain**: Sample `gt.memory(&rig.f)` (requiring `device_valid`, `resident_valid`, `resident_max_valid`) at: `mem_init` (after setup + pool init, before warmup), `mem_after_round[r]` (after draining round `r ∈ 0..5` and autorelease pool drain, with all tickets retired), and `mem_post_destroy` (after `destroy(&pool)` and autorelease pool drain), emitting structured `MEMORY` lines for every `(path, N)` config.
 
 ### 7.2 Separate Speed vs Accounting Builds
 
 1. **Uninstrumented Speed Run (`bench-speed`)**:
    - `-o:speed -define:PIXEL_BUFFER_BATCH_BENCH=true -define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch -define:PIXEL_BUFFER_COUNTERS=false -define:ODIN_TEST_TRACK_MEMORY=false -vet -strict-style -warnings-as-errors -vet-packages:<LOCAL>`, `MTL_DEBUG_LAYER=0`.
-   - Authoritative source for all timing metrics and adoption verdict.
+   - Authoritative source for all timing metrics, memory-after-drain metrics, and adoption verdict.
 2. **Validated Accounting Run (`bench-counts`)**:
    - `-o:speed -define:PIXEL_BUFFER_BATCH_BENCH=true -define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch -define:PIXEL_BUFFER_COUNTERS=true -define:ODIN_TEST_TRACK_MEMORY=true -vet -strict-style -warnings-as-errors`, `MTL_DEBUG_LAYER=1`.
-   - Requires `MTLDebug*` validation classes, zero validation diagnostics, zero Odin heap/temp allocations and zero resizes during `acquire`/`draw`/`poll`, zero leaks/bad frees on teardown, and exact per-round deltas (for `F = 60` frames of `N` visible layers):
-     - `seq`: `encoders = F*N`, `pipeline_binds = F*N`, `draws = F*N`, `commands = F*N`, `submits = F*N`.
-     - `batch`: `encoders = F`, `pipeline_binds = F`, `draws = F*N`, `commands = F*N`, `submits = F*N`.
-     - Exact deltas: `Δencoders = -F*(N-1)`, `Δpipeline_binds = -F*(N-1)`, `Δdraws = 0`, `Δcommands = 0`, `Δupload_calls = 0`, `Δupload_bytes = 0`.
+   - Explicitly emits `VALIDATION device_class=<dev_cls> command_class=<cmd_cls>` using `ObjC.class_getName(ObjC.object_getClass(...))` (matching `test_metal_validation_classes`), requiring `device_class=MTLDebugDevice` and `command_class=MTLDebugCommandBuffer` with zero Metal validation diagnostics.
+   - Requires zero Odin heap/temp allocations and zero resizes during `acquire`/`draw`/`poll`, zero leaks/bad frees on teardown, strictly balanced importer and staging counters after pool destroy, and exact per-round deltas (for `F = 60` frames of `N` visible layers; `submits = F*N` denotes `totals.submits_observed` — one submission-observation edge per retired ticket — across `F` GPU command commits per round, 1 GPU commit per frame in both arms):
+     - `seq`: `encoders = F*N`, `pipeline_binds = F*N`, `draw_requests = F*N`, `draws = F*N`, `commands = F*N`, `submits_observed = F*N`, `gpu_commits = F`.
+     - `batch`: `encoders = F`, `pipeline_binds = F`, `draw_requests = F*N`, `draws = F*N`, `commands = F*N`, `submits_observed = F*N`, `gpu_commits = F`.
+     - Exact deltas: `Δencoders = -F*(N-1)`, `Δpipeline_binds = -F*(N-1)`, `Δdraw_requests = 0`, `Δdraws = 0`, `Δcommands = 0`, `Δsubmits_observed = 0`, `Δgpu_commits = 0`, `Δupload_calls = 0`, `Δupload_bytes = 0`.
 
 ### 7.3 Statistical Analysis and Adoption Verdict (`check_benchmark.py`)
 
 From the raw `bench-speed` per-frame samples, compute and log for every `(path, N)` and interval (`encode_ns`, `commit_wait_ns`, `total_ns`):
 - **Pooled** median, p95, IQR (`p75 - p25`), relative variability (`IQR / median`).
 - **Paired** per-frame delta `batch_i - seq_i` median and p95, relative change `(batch_med - seq_med) / seq_med`, and per-round median sign consistency (`rounds_improved / 6`).
-- **Memory after drain** delta and post-destroy balance.
+- **Memory after drain** per-round growth (`mem_after_round[5].device_allocated - mem_after_round[0].device_allocated`) and post-destroy return (`mem_post_destroy.device_allocated - mem_init.device_allocated`), plus resident and resident-max diagnostics.
 - **Hardware context**: device name, unified memory, OS, SDK, Odin compiler version, flags, validation state, pitch, warmup, rounds, frames/round.
 
 **Fail-closed adoption criteria (`VERDICT=ADOPT`)**:
-1. Byte-exact parity passes for all 8 `(path, N)` configs (`0` mismatches).
-2. Validated accounting run passes with exact encoder/bind/primitive deltas, zero validation diagnostics, and zero transient allocations/leaks.
-3. **Reproducible multi-layer improvement**: For `N = 4` and `N = 8` on both `Direct` and `Copy`:
-   - `encode_ns` pooled and paired median improves by at least `15%` at `N = 4` and `25%` at `N = 8`, with `>= 5/6` rounds showing `batch_median < seq_median`, and variability `IQR / median <= 0.50`.
-   - `total_ns` pooled and paired median does not regress (`<= +5%`).
-4. **No single-layer regression**: For `N = 1` on both `Direct` and `Copy`:
-   - `encode_ns` paired median delta `<= max(+5%, +10_000 ns)` and `total_ns` paired median delta `<= +5%`.
-5. **Inconclusive / Regression diagnosis**: If noise/variability (`IQR / median > 0.50` or round consistency `< 5/6`) or any threshold fails, emit a full diagnostic breakdown (`VERDICT=INCONCLUSIVE` or `VERDICT=REGRESSION` listing per-round medians, p95s, IQR/median, and failing clauses) and exit nonzero rather than recommending adoption.
+1. **Byte-exact parity**: Passes for all 8 `(path, N)` configs (`0` mismatched bytes, exact expected path).
+2. **Validated accounting**: `bench-counts` passes with `VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer`, zero validation diagnostics, exact encoder/bind/primitive/commit/upload deltas, zero transient allocations/resizes, zero leaks/bad frees, and strictly balanced importer and staging counters after pool destroy.
+3. **Reproducible multi-layer improvement (`N ∈ {2, 4, 8}`, both `Direct` and `Copy`)**:
+   - `encode_ns` pooled and paired median improves by at least **`5%` at `N = 2`**, **`15%` at `N = 4`**, and **`25%` at `N = 8`**, with `>= 5/6` rounds showing `batch_median < seq_median`, and variability `IQR / median <= 0.50`.
+   - `encode_ns` tail (`p95`) does not regress: pooled `batch_p95 <= seq_p95 * 1.10` and paired delta `p95(batch_i - seq_i) <= 0.10 * seq_p95`.
+4. **No single-layer regression (`N = 1`, both `Direct` and `Copy`)**:
+   - `encode_ns` pooled and paired median delta `<= max(+5%, +2_000 ns)` (tightened from `+10_000 ns` so a `+30%` regression on ~15–35 µs single-layer encodes can never slip past the floor).
+   - `encode_ns` tail (`p95`) does not regress: pooled `batch_p95 <= max(seq_p95 * 1.15, seq_p95 + 10_000 ns)` and paired delta `p95(batch_i - seq_i) <= max(0.15 * seq_p95, 10_000 ns)`.
+5. **No `commit_wait_ns` or `total_ns` regression across all 8 `(path, N)` configs (`N ∈ {1, 2, 4, 8}`, both `Direct` and `Copy`)**:
+   - `commit_wait_ns` pooled and paired median delta `<= +5%`; pooled `batch_p95 <= seq_p95 * 1.15` and paired delta `p95(batch_i - seq_i) <= 0.15 * seq_p95`.
+   - `total_ns` pooled and paired median delta `<= +5%`; pooled `batch_p95 <= seq_p95 * 1.15`, paired delta `p95(batch_i - seq_i) <= 0.15 * seq_p95`, and variability `IQR / median <= 0.50`.
+6. **Memory after drain (`N ∈ {1, 2, 4, 8}`, both `Direct` and `Copy`)**:
+   - Every `gt.memory()` sample reports `device_valid == true`, `resident_valid == true`, and `resident_max_valid == true`.
+   - Post-drain device memory across rounds does not grow unboundedly: `mem_after_round[5].device_allocated - mem_after_round[0].device_allocated <= 4 MiB`.
+   - Post-destroy device memory returns within driver/cache tolerance: `mem_post_destroy.device_allocated <= mem_init.device_allocated + 8 MiB`.
+7. **Inconclusive / Regression diagnosis**: If host noise/variability (`IQR / median > 0.50`, `p95 / median > 3.0`, or multi-layer `encode_ns` round consistency `< 5/6`) prevents a clean decision, emit `VERDICT=INCONCLUSIVE` with full per-round medians, p95s, IQR/median, memory deltas, and failing clauses and exit nonzero. If any median, `p95`, multi-layer improvement, or memory-after-drain gate fails under stable variability, emit `VERDICT=REGRESSION` with the full diagnostic breakdown and exit nonzero. Never recommend adoption unless every clause 1–6 passes.
 
 ---
 
@@ -458,11 +496,11 @@ Every mutant runs inside a fresh isolated source view under `.raven` (never muta
 
 **Mandatory mutation discriminators (7 controls)**:
 1. `batch-dup-hidden` (`decisions/batch.odin`): gate `seen_mask |= bit` behind `if plan.visible` -> `batch/vectors` comparator disagrees with Lean at the exact first hidden-duplicate key (`Duplicate (17)` vs `Ok (0)`).
-2. `batch-pipeline-elide` (`decisions/batch.odin`): increment `req.pipeline_binds += 1` unconditionally per visible layer -> `batch/vectors` comparator disagrees with Lean at the exact first same-alpha multi-layer key (`1` vs `2`).
+2. `batch-pipeline-elide` (`decisions/batch.odin`): mutate the branch condition `if !has_last_alpha || last_alpha != layer.alpha {` to `if !has_last_alpha || last_alpha != layer.alpha || true {` (keeping `has_last_alpha` and `last_alpha` referenced so the mutant compiles cleanly under `-vet -strict-style -warnings-as-errors`) -> `batch/vectors` comparator disagrees with Lean at the exact first same-alpha multi-layer key (`1` vs `2`).
 3. `batch-commit-cmd-acq` (`decisions/batch.odin`): set `res.fx.cmd_acq = 0` in `finish_batch` -> `batch/replay` fails on `batchHappyAndReverseRetireTest` at the predetermined `draw_batch` step with `STATE_MISMATCH` on `fx.ca` (`expected 4 actual 0`), `tot.ca`, and `balanced`.
-4. `batch-itf-falsified` (ITF trace): falsify one `pipeline_binds` field (`STATE_MISMATCH` naming exact step & field) and separately inject an extra JSON field (`DECODE` naming the bogus key).
+4. `batch-itf-falsified` (ITF trace): falsify one `pipeline_binds` field (`STATE_MISMATCH` naming exact step & field) and separately inject an extra JSON field (`DECODE` naming the bogus key), alongside empty-trace (`BAD_TRACE`) and init-only-trace (`no transitions`) controls.
 5. `batch-reverse-order` (`pool.odin` `encode_batch`): reverse visible layer loop order -> `batch/consumer overlap_order` fails exit `1` with exact predicted RGB mismatch at the overlapping pixel.
-6. `batch-skip-pipeline-switch` (`pool.odin` `encode_layer`): bind pipeline only when `last_pipeline^ == nil` -> `batch/consumer alpha_switch` fails exit `1` with exact predicted blended RGB mismatch on the second (Premultiplied) layer.
+6. `batch-skip-pipeline-switch` (`pool.odin` `encode_layer`): bind pipeline only when `last_pipeline^ == nil` -> `batch/consumer alpha_switch` (using a 1:1 unscaled valid Premultiplied second layer `S = (R=120, G=60, B=100), A = 128` over known background `B = (R=40, G=80, B=120), Dα = 255`, where Premultiplied gives `RGB ≈ (140, 100, 160)` vs Straight `RGB ≈ (80, 70, 110)`, an unambiguous unclamped error of `60` R / `50` B levels) fails exit `1` with exact predicted blended RGB mismatch on the second layer.
 7. `batch-redundant-bind` (`pool.odin` `encode_layer`): omit `last_pipeline^ = pipeline` -> `batch/consumer coalesce_binds` fails exit `1` reporting `pipeline_binds actual=4 expected=1`.
 
 Unit self-tests (`pixel_buffer/batch/test_*.py`) verify all verdict parsers reject survivors, compile errors, wrong diagnostics, truncated logs, noisy/inconclusive benchmarks, and single-layer regressions.
