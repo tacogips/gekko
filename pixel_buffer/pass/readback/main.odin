@@ -114,7 +114,9 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 
 main :: proc() {
 	f: gt.Fixture
-	require(gt.init(&f) == .Ok)
+	init_status := gt.init(&f)
+	if init_status != .Ok {fmt.eprintln("fixture initialization failed:", init_status)}
+	require(init_status == .Ok)
 	p := Probe{r = gt.renderer(&f)}
 	require(pb.init(&p.pool, p.r, 1) == .Ok)
 	for mode in ([6]int{0, 1, 2, 3, 0, 4}) {run(&f, &p, mode)}
