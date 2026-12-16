@@ -14,6 +14,15 @@ CLASS = "VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuf
 SUMMARY = "REGION cases=204 draws=416 direct=312 copy=108 leaks=0 bad_frees=0"
 CASES = dict(mirror=1, scissor=1, clip=32, whole=32, legacy=2, identity=2, blend=2,
              opaque=2, edge=14, touch=2, empty=2, huge=4, disjoint=2, overlap=2, discard=2)
+EXPECTED_CASES = Counter()
+for case, count in CASES.items():
+    if case in ("clip", "whole"):
+        for size in ("19, 13", "38, 26"):
+            EXPECTED_CASES[(case, size, "2")] = count // 2
+    else:
+        size = {"mirror": "3, 1", "scissor": "4, 2"}.get(case, "7, 5")
+        EXPECTED_CASES[(case, size, "3" if case in ("disjoint", "overlap") else "2")] = count
+
 MUTATIONS = {
     "mirror": ("decisions/region.odin", "case 4: p.u, p.v = xr, yf",
                "case 4: p.u, p.v = xf, yf", 210, 10),
@@ -30,9 +39,28 @@ def build(log, cwd, exe, mode):
 
 
 def validated(text):
-    require(text.splitlines().count(CLASS) == 1 and not DIAGNOSTIC.search(text),
+    validation = [line for line in text.splitlines() if line.startswith("VALIDATION")]
+    require(validation == [CLASS] and not DIAGNOSTIC.search(text),
             "missing or failed Metal validation")
-    require(re.search(r"^DEVICE \S+", text, re.M), "missing device")
+    devices = [line for line in text.splitlines() if line.startswith("DEVICE")]
+    require(len(devices) == 1 and re.fullmatch(r"DEVICE \S.*", devices[0]),
+            "missing, malformed or duplicate device")
+
+
+def native_verdict(text, mode):
+    validated(text)
+    lines = text.splitlines()
+    case_lines = [line for line in lines if line.startswith("CASE")]
+    rows = [re.fullmatch(r"CASE (\w+) PASS path=(Direct|Copy) size=\[(\d+, \d+)\] draws=(\d+)", line)
+            for line in case_lines]
+    require(all(rows), f"malformed {mode} case")
+    for path in ("Direct", "Copy"):
+        require(Counter((row.group(1), row.group(3), row.group(4))
+                        for row in rows if row.group(2) == path) == EXPECTED_CASES,
+                f"missing {mode} {path} cases")
+    require([line for line in lines if line.startswith("REGION")] == [SUMMARY]
+            and "MISMATCH" not in text and "FAIL" not in text,
+            f"incorrect {mode} native results")
 
 
 def check_native(evidence):
@@ -43,12 +71,7 @@ def check_native(evidence):
             exe = work / mode
             build(log, ROOT, exe, mode)
             text = run(log, ["env", "MTL_DEBUG_LAYER=1", exe])
-            validated(text)
-            rows = re.findall(r"^CASE (\w+) PASS path=(Direct|Copy) size=.+ draws=\d+$", text, re.M)
-            for path in ("Direct", "Copy"):
-                require(Counter(k for k, p in rows if p == path) == CASES, f"missing {mode} {path} cases")
-            require(text.splitlines().count(SUMMARY) == 1 and "MISMATCH" not in text and "FAIL" not in text,
-                    f"incorrect {mode} native results")
+            native_verdict(text, mode)
     return {"native": "native/native.log"}
 
 
@@ -57,17 +80,27 @@ def verdict(case, code, text, mutant):
     _, _, _, expected, wrong = MUTATIONS[case]
     sample = wrong if mutant else expected
     line = f"READBACK {case} completed path=Direct x=0 y=0 channel=2 actual={sample}"
-    require(text.splitlines().count(line) == 1, f"missing {case} readback")
+    readbacks = [row for row in text.splitlines() if row.startswith("READBACK")]
+    require(readbacks == [line], f"missing or ambiguous {case} readback")
     if not mutant:
+        lines = text.splitlines()
+        passes = [line for line in lines if line.startswith("CASE")]
+        summaries = [line for line in lines if line.startswith("REGION")]
+        size = "[3, 1]" if case == "mirror" else "[4, 2]"
         require(code == 0 and "FAIL" not in text and "MISMATCH" not in text
-                and f"CASE {case} PASS path=Direct " in text and "REGION cases=1 " in text,
+                and passes == [f"CASE {case} PASS path=Direct size={size} draws=2"]
+                and summaries == ["REGION cases=1 draws=2 direct=2 copy=0 leaks=0 bad_frees=0"],
                 f"broken {case} control")
         return
     size = "[3, 1]" if case == "mirror" else "[4, 2]"
     mismatch = (f"MISMATCH case={case} path=Direct size={size} x=0 y=0 channel=2 "
                 f"actual={wrong} expected={expected} tolerance=0 layers=")
-    require(code == 1 and text.count("MISMATCH") == 1 and mismatch in text
-            and text.count("FAIL") == 1 and f"FAIL case={case} path=Direct size={size} action=pixels " in text,
+    lines = text.splitlines()
+    require(code == 1 and text.count("MISMATCH") == 1
+            and any(row.startswith(mismatch) for row in lines)
+            and text.count("FAIL") == 1
+            and any(row.startswith(f"FAIL case={case} path=Direct size={size} action=pixels ") for row in lines)
+            and not any(row.startswith(("CASE", "REGION")) for row in lines),
             f"unexpected {case} failure")
 
 

@@ -28,6 +28,12 @@ def controls(directory):
         (accounting.replace("outstanding=0", "outstanding=1", 1), True),
         (accounting.replace("reads=0", "reads=1", 1), True),
         (timing, True),
+        (timing + "\nPARITY", False),
+        (timing + "\nROUNDinvalid", False),
+        (timing + "\nBENCH", False),
+        (timing + "\nSAMPLESinvalid", False),
+        (timing.replace(" gpu_ns_median=", " total_ns_median=999 gpu_ns_median=", 1), False),
+        (timing.replace(" gpu_ns_median=", " encode_ns_p95=999 gpu_ns_median=", 1), False),
     ]
     for index, (text, measured) in enumerate(cases):
         try:

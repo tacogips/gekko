@@ -17,8 +17,20 @@ main :: proc() {
 }
 """
 
+UV_CLIP = """package main
+import "core:fmt"
+import dec "../../decisions"
+
+main :: proc() {
+	p := dec.plan_region(4, 2, {-2, 0, 6, 2}, {0, 0, 4, 2}, 0)
+	fmt.printfln("status=%v visible=%v x=%d width=%d u_axis=%d u_start=%d u_denominator=%d", p.status, p.visible, p.x, p.width, p.u.axis, p.u.start, p.u.denominator)
+}
+"""
+
 ANCHORS = {
     "touch": ("if hx <= lx || hy <= ly", "if hx < lx || hy <= ly"),
+    "uv_clip": ("xf := Region_Axis{1, lx-d.x, d.width}",
+                "xf := Region_Axis{1, 0, d.width}"),
     "retain": ("return result, result.status == .Ok && result.fx.cmd_acq == 1",
                "encoded = result.status == .Ok && result.fx.cmd_acq == 1\n"
                "\tif encoded {result.fx.cmd_acq = 0}\n\treturn result, encoded"),
@@ -29,8 +41,13 @@ def expect_effect(text, expected, actual):
     lines = text.splitlines()
     require(lines and lines[0].endswith(" step 4 action draw kind STATE_MISMATCH"),
             "wrong failure step or type")
-    first = next((line.strip() for line in lines if line.strip().startswith("field ")), "")
-    require(first == f"field fx.ca: expected {expected} actual {actual}", "wrong first difference")
+    fields = [line.strip() for line in lines if line.strip().startswith("field ")]
+    signature = [f"field fx.ca: expected {expected} actual {actual}"]
+    if (expected, actual) == (1, 0):
+        signature += ["field tot.ca: expected 1 actual 0",
+                      "field balanced: expected true actual false"]
+    require(fields == signature,
+            "wrong or additional differences")
 
 
 def check_decision_controls(evidence, log):
@@ -45,10 +62,11 @@ def check_decision_controls(evidence, log):
         tree.mkdir()
         shutil.copytree(ROOT / "pixel_buffer/decisions", tree / "pixel_buffer/decisions")
         runner = "pixel_buffer/region/replay"
-        if case == "touch":
+        if case in ("touch", "uv_clip"):
             (tree / runner).mkdir(parents=True)
-            (tree / runner / "main.odin").write_text(TOUCH)
-            print(TOUCH, file=log)
+            program = TOUCH if case == "touch" else UV_CLIP
+            (tree / runner / "main.odin").write_text(program)
+            print(program, file=log)
         else:
             shutil.copytree(ROOT / runner, tree / runner)
             shutil.copytree(ROOT / "vendor/raven/quint-odin", tree / "vendor/raven/quint-odin")
@@ -67,6 +85,11 @@ def check_decision_controls(evidence, log):
                 text = run(log, [exe], cwd=tree)
                 visible = "true" if mutant else "false"
                 require(text.strip() == f"status=Ok visible={visible} width=0", "touch mismatch")
+            elif case == "uv_clip":
+                text = run(log, [exe], cwd=tree)
+                start = 0 if mutant else 2
+                require(text.strip() == f"status=Ok visible=true x=0 width=4 u_axis=1 u_start={start} u_denominator=6",
+                        "clipped UV mismatch")
             elif mutant:
                 expect_effect(run(log, [exe, trace], cwd=tree, expected=1), 1, 0)
             else:

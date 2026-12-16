@@ -34,20 +34,28 @@ def verdict(output, accounting):
                                 "draws=120 encoders=120 commands=120 submits=120 heap=0 temp=0 resizes=0")
     if accounting:
         expected += ["ALLOC allocations=0 frees=0 bytes_allocated=0 bytes_freed=0 peak=0 outstanding=0"] * 2
-    require(Counter(row for row in rows if row.startswith(("PARITY ", "ROUND ", "AUDIT ", "ALLOC "))) == Counter(expected),
+    require(Counter(row for row in rows if row.startswith(("PARITY", "ROUND", "AUDIT", "ALLOC"))) == Counter(expected),
             "parity, ownership, allocation or upload mismatch")
-    series = [row for row in rows if row.startswith(("BENCH ", "SAMPLES "))]
+    series = [row for row in rows if row.startswith(("BENCH", "SAMPLES"))]
     require(len(series) == 16, "incomplete benchmark")
     for i, arm in enumerate(ARMS * 2):
         bench, samples = series[2*i:2*i+2]
         require(bench.startswith(f"BENCH path={arm} size=1920x1080 pitch={pitch} frames=120 "), "benchmark context")
+        gpu = re.findall(r" gpu_ns_median=(\d+) gpu_samples=(\d+)(?=\s|$)", bench)
+        require(len(gpu) == 1 and bench.count("gpu_ns_median=") == 1 and
+                bench.count("gpu_samples=") == 1, "missing or malformed GPU timing")
+        median_gpu, gpu_samples = map(int, gpu[0])
+        require(0 <= gpu_samples <= 120 and
+                ((gpu_samples == 0 and median_gpu == 0) or
+                 (gpu_samples > 0 and median_gpu > 0)), "invalid GPU timing")
         prefix = f"SAMPLES path={arm} size=1920x1080 total_ns="
         require(samples.startswith(prefix), "sample identity")
         times = sorted(map(int, samples[len(prefix):].split(",")))
         require(len(times) == 120 and times[0] > 0, "sample count or duration")
         for field in ("import", "encode", "total"):
             pairs = re.findall(rf" {field}_ns_median=(\d+) {field}_ns_p95=(\d+) ", bench)
-            require(len(pairs) == 1, "missing timing")
+            require(len(pairs) == 1 and bench.count(f"{field}_ns_median=") == 1 and
+                    bench.count(f"{field}_ns_p95=") == 1, "missing or ambiguous timing")
             median, p95 = map(int, pairs[0])
             require(0 < median <= p95, "invalid timing")
             if field == "total":
@@ -66,7 +74,7 @@ def check_benchmark(evidence):
             mode = str(accounting).lower()
             cmd = ["env", "MTL_DEBUG_LAYER=0", "mise", "exec", "--", "odin", "test", "pixel_buffer",
                    "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
-                   "-define:PIXEL_REGION_BENCH=true", "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_region",
+                   "-define:PIXEL_BUFFER_REGION_BENCH=true", "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_region",
                    f"-define:PIXEL_BUFFER_COUNTERS={mode}", f"-define:ODIN_TEST_TRACK_MEMORY={mode}",
                    f"-define:PIXEL_BUFFER_OS_VERSION=macOS_{os_version}", f"-define:PIXEL_BUFFER_SDK=SDK_{sdk}",
                    f"-define:PIXEL_BUFFER_FLAGS=speed_counters_{mode}", "-define:PIXEL_BUFFER_VALIDATION=metal_validation_off",
@@ -78,5 +86,5 @@ def check_benchmark(evidence):
             hardware.append(verdict(text, accounting))
         require(hardware[0] == hardware[1], "device or pitch changed")
         result = run(log, [sys.executable, "-B", REGION / "test_benchmark.py", work])
-        require("PASS benchmark and 15 negative controls" in result, "missing benchmark controls")
+        require("PASS benchmark and 21 negative controls" in result, "missing benchmark controls")
     return {"benchmark": "benchmark/benchmark.log"}

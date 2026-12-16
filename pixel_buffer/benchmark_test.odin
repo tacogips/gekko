@@ -92,7 +92,7 @@ bench_frame :: proc(pool: ^Pool, rig: ^Rig_Bench, src: rawptr, policy: Policy, r
 	img: Image
 	st: Status
 	{
-		when COUNTERS && PIXEL_REGION_BENCH {
+		when COUNTERS && PIXEL_BUFFER_REGION_BENCH {
 			context.allocator, context.temp_allocator = bench_allocators(probes)
 		}
 		img, st = acquire(pool, Buffer(src), policy)
@@ -104,18 +104,18 @@ bench_frame :: proc(pool: ^Pool, rig: ^Rig_Bench, src: rawptr, policy: Policy, r
 	gt.end(&rig.k)
 	t2 := time.tick_now()
 	{
-		when COUNTERS && PIXEL_REGION_BENCH {
+		when COUNTERS && PIXEL_BUFFER_REGION_BENCH {
 			context.allocator, context.temp_allocator = bench_allocators(probes)
 		}
 		before: Counters
-		when COUNTERS && PIXEL_REGION_BENCH {before = counters()}
+		when COUNTERS && PIXEL_BUFFER_REGION_BENCH {before = counters()}
 		if region != nil {
 			status, encoded := draw_region(pool, img.ticket, r, gt.handle(&rig.k), gt.target(&rig.c), .Straight, region^)
 			if status != .Ok || !encoded {return {}, nil, false}
 		} else if draw(pool, img.ticket, r, gt.handle(&rig.k), gt.target(&rig.c), .Straight) != .Ok {
 			return {}, nil, false
 		}
-		when COUNTERS && PIXEL_REGION_BENCH {
+		when COUNTERS && PIXEL_BUFFER_REGION_BENCH {
 			after := counters()
 			if before.wrapper_made != after.wrapper_made || before.upload_made != after.upload_made ||
 			   before.pipelines_made != after.pipelines_made {return {}, nil, false}
@@ -134,7 +134,7 @@ bench_frame :: proc(pool: ^Pool, rig: ^Rig_Bench, src: rawptr, policy: Policy, r
 	g0, g1, gvalid := gt.gpu_interval(&rig.k)
 	gt.close(&rig.k)
 	{
-		when COUNTERS && PIXEL_REGION_BENCH {
+		when COUNTERS && PIXEL_BUFFER_REGION_BENCH {
 			context.allocator, context.temp_allocator = bench_allocators(probes)
 		}
 		if poll(pool, img.ticket) != .Ok {return {}, bytes, false}
@@ -301,12 +301,12 @@ test_benchmark_direct_vs_copy :: proc(t: ^testing.T) {
 	}
 }
 
-PIXEL_REGION_BENCH :: #config(PIXEL_REGION_BENCH, false)
+PIXEL_BUFFER_REGION_BENCH :: #config(PIXEL_BUFFER_REGION_BENCH, false)
 
 // All four arms share the same IOSurface, target, renderer and depth-one schedule.
 @(test)
 test_benchmark_region :: proc(t: ^testing.T) {
-	when PIXEL_REGION_BENCH {
+	when PIXEL_BUFFER_REGION_BENCH {
 		size := [2]int{1920, 1080}
 		rig := Rig_Bench{size = size}
 		if !testing.expect_value(t, gt.init(&rig.f), gt.Status.Ok) {return}

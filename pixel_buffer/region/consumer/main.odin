@@ -235,7 +235,21 @@ main :: proc() {
 	require(len(os.args) <= 2 && (name == "" || name == "mirror" || name == "scissor"), "arguments")
 	e: Env
 	pb.reset_counters()
-	require(gt.init(&e.f) == .Ok, "fixture")
+	fixture_status := gt.init(&e.f)
+	if fixture_status != .Ok {
+		// The fixture intentionally hides renderer errors. Probe separately so a
+		// failed hardware run records which acquisition stage was unavailable.
+		probe: gpu.Renderer
+		reason := gpu.renderer_init(&probe)
+		if reason != "" {
+			fmt.eprintfln("RENDERER_DIAGNOSTIC %s", reason)
+			delete(reason)
+		} else {
+			fmt.eprintfln("RENDERER_DIAGNOSTIC retry ready=%v", gpu.ready(&probe))
+			gpu.renderer_destroy(&probe)
+		}
+	}
+	require(fixture_status == .Ok, "fixture", fixture_status)
 	e.r = gt.renderer(&e.f)
 	device, status := gt.device_name(&e.f)
 	require(status == .Ok, "device")

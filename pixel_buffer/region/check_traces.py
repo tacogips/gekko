@@ -53,26 +53,65 @@ def run(log, argv, cwd=ROOT, expected=0, timeout=1800):
 
 def inspect_trace(path, steps, counts):
     raw = path.read_bytes()
-    itf = json.loads(raw)
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f"duplicate JSON key {key!r} in {path}")
+            result[key] = value
+        return result
+
+    def invalid_constant(value):
+        raise ValueError(f"invalid JSON constant {value} in {path}")
+
+    itf = json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    def bigint(value):
+        require(isinstance(value, dict) and set(value) == {"#bigint"},
+                f"malformed bigint in {path}")
+        text = value["#bigint"]
+        require(isinstance(text, str) and re.fullmatch(r"0|-?[1-9][0-9]*", text) is not None,
+                f"noncanonical bigint in {path}")
+        return int(text)
+
     require(itf["#meta"]["status"] == "ok", f"failed trace {path}")
     states = itf["states"]
     require(len(states) == steps + 1, f"wrong trace length {path}")
     require(states[0]["act"]["op"] == "init", f"missing initialization {path}")
+    require(states[0]["legal"] is True, f"illegal initialization {path}")
     for previous, state in zip(states, states[1:]):
         require(state["legal"] is True, f"illegal transition {path}")
         op = state["act"]["op"]
-        st = int(state["result"]["st"]["#bigint"])
+        require(op != "init", f"repeated initialization {path}")
+        st = bigint(state["result"]["st"])
         counts[f"{op}/{st}"] += 1
         if op == "draw" and st == 0:
             if state["binding"] == previous["binding"]:
                 counts["skip"] += 1
             else:
-                counts["orientation/" + state["act"]["code"]["#bigint"]] += 1
-        if op == "cancel" and state["disposition"]["#bigint"] == "4":
+                counts[f"orientation/{bigint(state['act']['code'])}"] += 1
+        if op == "cancel" and bigint(state["disposition"]) == 4:
             counts["shared-discard"] += 1
-        if op == "poll" and st == 21 and previous["disposition"]["#bigint"] == "1":
+        if op == "poll" and st == 21 and bigint(previous["disposition"]) == 1:
             counts["pending-repeat"] += 1
     return hashlib.sha256(raw).hexdigest()
+
+
+def audit_quint_output(output, directed=None):
+    lines = [line.strip() for line in output.splitlines()]
+    if directed is not None:
+        # Treat malformed result records as records too; otherwise a valid
+        # summary can hide an additional truncated or failed test result.
+        tests = [line for line in lines if re.match(r"(?:ok|fail)(?:\s|$)", line)]
+        summaries = [line for line in lines if re.match(r"\d+\s+(?:passing|failing)\b", line)]
+        require(tests == [f"ok {directed} passed 1 test(s)"] and len(summaries) == 1
+                and re.fullmatch(r"1 passing \(\d+ms\)", summaries[0]) is not None,
+                f"invalid directed Quint output {directed}")
+    else:
+        invariants = [line for line in lines if line.startswith("Checked invariants")]
+        verdicts = [line for line in lines if re.match(r"\[(?:ok|error|fail)\b", line)]
+        require(invariants == ["Checked invariants: safe"] and len(verdicts) == 1
+                and re.fullmatch(r"\[ok\] No violation found \(\d+ms at \d+ traces/second\)\.",
+                                 verdicts[0]) is not None,
+                "invalid Quint invariant output")
 
 
 def generate(work, log):
@@ -82,11 +121,12 @@ def generate(work, log):
     quint = ["mise", "exec", "--", "quint"]
     files = {}
     for name, length in DIRECTED.items():
-        pattern = work / (name + ".{}.itf.json")
+        pattern = name + ".{}.itf.json"
         output = run(log, [*quint, "test", SPEC, "--backend", "rust", "--seed", 41,
-                           "--match", f"^{name}$", "--max-samples", 1, "--out-itf", pattern])
+                           "--match", f"^{name}$", "--max-samples", 1, "--out-itf", pattern], cwd=work)
         paths = list(work.glob(name + "*.itf.json"))
-        require(len(paths) == 1 and "1 passing" in output, f"missing directed test {name}")
+        require(len(paths) == 1, f"missing directed test {name}")
+        audit_quint_output(output, name)
         files[paths[0]] = length
     for seed in SEEDS:
         folder = work / str(seed)
@@ -97,7 +137,8 @@ def generate(work, log):
                            "--max-samples", 100, "--n-traces", 100, "--max-steps", 50,
                            "--out-itf", "random.{}.itf.json"], cwd=folder)
         paths = sorted(folder.glob("*.itf.json"))
-        require(len(paths) == 100 and "Checked invariants: safe" in output, f"seed {seed}")
+        require(len(paths) == 100, f"seed {seed}")
+        audit_quint_output(output)
         files.update(dict.fromkeys(paths, 50))
     return files
 
@@ -113,6 +154,32 @@ def audit(files, log):
     required.update(f"orientation/{i}" for i in range(8))
     print(json.dumps(counts, sort_keys=True), file=log, flush=True)
     require(required <= counts.keys(), f"missing transition coverage {required - counts.keys()}")
+
+
+CONTROL_FIELDS = {
+    "status": ["field status: expected 10 actual 0"],
+    "ticket": ["field regs[0].generation: expected 40 actual 1"],
+    "clip": ["field path: expected 1 actual 0", "field fx.ca: expected 1 actual 0",
+             "field tot.ca: expected 1 actual 0", "field sl[0].ph: expected Bound actual Ready",
+             "field batch: expected 1 actual 0", "field draws: expected 1 actual 0",
+             "field opened: expected 1 actual 0", "field ended: expected 1 actual 0",
+             "field box.width: expected 4 actual 0", "field box.height: expected 4 actual 0",
+             "field binding[0]: expected 1 actual 0"],
+}
+
+
+def audit_control_fields(output, name):
+    lines = output.splitlines()
+    fields = CONTROL_FIELDS[name]
+    require(len(lines) == len(fields) + 5
+            and bool(re.fullmatch(r".+ step 4 action draw kind STATE_MISMATCH", lines[0]))
+            and bool(re.fullmatch(r"  trace: source=.+ state_index=4", lines[1]))
+            and lines[2].startswith('  action: Action{op = "draw", ')
+            and lines[2].endswith("}")
+            and lines[3] == "  detail: implementation state differs from the model"
+            and lines[4:-1] == ["  " + field for field in fields]
+            and bool(re.fullmatch(r"  replay: .+", lines[-1])),
+            f"{name} unexpected replay discrepancy")
 
 
 def controls(work, exe, trace, log):
@@ -142,15 +209,21 @@ def controls(work, exe, trace, log):
         output = run(log, [exe, dest], expected=1)
         require(diagnostic in output, f"{name} rejected for wrong reason")
         if name in ("status", "ticket", "clip"):
-            require("step 4 action draw kind STATE_MISMATCH" in output, f"{name} wrong step")
+            audit_control_fields(output, name)
 
             if name == "ticket":
                 small = work / f"{exe.name}-ticket.min.json"
                 run(log, [RAVEN, "quint", "shrink", dest, small, "--runner", exe])
                 require(len(json.loads(small.read_bytes())["states"]) == 5, "wrong failing prefix")
                 reduced = run(log, [exe, small], expected=1)
-                require(diagnostic in reduced and "step 4 action draw kind STATE_MISMATCH" in reduced,
-                        "shrunk failure changed")
+                audit_control_fields(reduced, name)
+
+def audit_replay_output(output, trace_count, step_count, mode):
+    lines = output.splitlines()
+    require(lines == [f"Replayed {trace_count} traces (pixel-buffer-region) leaks=0 bad_frees=0",
+                      f"COVERAGE traces={trace_count} steps={step_count}"],
+            f"incomplete {mode} replay")
+
 
 def replay(work, files, log):
     submit = next(p for p in files if p.name.startswith("submitTest"))
@@ -160,9 +233,7 @@ def replay(work, files, log):
                   "-vet", "-strict-style", "-warnings-as-errors", "-collection:gekko=.",
                   "-debug" if mode == "debug" else "-o:speed", f"-out:{exe}"])
         output = run(log, [exe, *files])
-        require(f"Replayed {len(files)} traces (pixel-buffer-region) leaks=0 bad_frees=0" in output
-                and f"COVERAGE traces={len(files)} steps={sum(files.values())}" in output.splitlines(),
-                f"incomplete {mode} replay")
+        audit_replay_output(output, len(files), sum(files.values()), mode)
         controls(work, exe, submit, log)
 
 
