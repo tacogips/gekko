@@ -1,0 +1,1 @@
+Read .riela/workflows/pixel-region/README.md in full first. Build or improve the independent tests, check.py, evidence and negative controls. Write tests.md. Fix test defects without weakening the agreed contract. The verification command runs next.

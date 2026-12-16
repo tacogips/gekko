@@ -1,0 +1,1 @@
+Read .riela/workflows/pixel-region/README.md in full first. Implement the approved design including the Lean and Quint logic. Write implementation.md. Inspect prior failure logs, tests and review findings, fixing underlying defects. Never weaken a verification condition.
