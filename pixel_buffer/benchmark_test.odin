@@ -614,6 +614,16 @@ opt_run_batch :: proc(
 		active:    bool,
 	}
 	ring: [4]In_Flight
+	defer {
+		for i in 0 ..< depth {
+			if ring[i].active {
+				_ = gt.wait(&ring[i].cmd)
+				gt.close(&ring[i].cmd)
+				_ = poll(pool, ring[i].tk)
+				ring[i].active = false
+			}
+		}
+	}
 
 	retire_one :: proc(
 		pool: ^Pool,
@@ -674,18 +684,33 @@ opt_run_batch :: proc(
 			alloc_ns = f64(opt_bench.alloc_ns)
 			upload_ns = f64(opt_bench.upload_ns)
 		}
-		if gt.begin(f, &ring[sidx].cmd, &colors[sidx], size) != .Ok {return false}
-		if _, ost := gt.open(&ring[sidx].cmd, .Clear, gpu.Clear_Color{0, 0, 0, 1}); ost != .Ok {return false}
+		if gt.begin(f, &ring[sidx].cmd, &colors[sidx], size) != .Ok {
+			_ = cancel(pool, img.ticket)
+			return false
+		}
+		if _, ost := gt.open(&ring[sidx].cmd, .Clear, gpu.Clear_Color{0, 0, 0, 1}); ost != .Ok {
+			gt.discard(&ring[sidx].cmd)
+			_ = cancel(pool, img.ticket)
+			return false
+		}
 		gt.end(&ring[sidx].cmd)
 		t2 := time.tick_now()
 		{
 			when COUNTERS && OPT_BENCH {
 				context.allocator, context.temp_allocator = bench_allocators(probes)
 			}
-			if draw(pool, img.ticket, r, gt.handle(&ring[sidx].cmd), gt.target(&colors[sidx]), .Straight) != .Ok {return false}
+			if draw(pool, img.ticket, r, gt.handle(&ring[sidx].cmd), gt.target(&colors[sidx]), .Straight) != .Ok {
+				gt.discard(&ring[sidx].cmd)
+				_ = cancel(pool, img.ticket)
+				return false
+			}
 		}
 		t3 := time.tick_now()
-		if gt.commit(&ring[sidx].cmd) != .Ok {return false}
+		if gt.commit(&ring[sidx].cmd) != .Ok {
+			gt.discard(&ring[sidx].cmd)
+			_ = cancel(pool, img.ticket)
+			return false
+		}
 		ring[sidx].tk = img.ticket
 		ring[sidx].t_start = t0
 		ring[sidx].import_ns = f64(time.tick_diff(t0, t1))
@@ -712,6 +737,17 @@ opt_run_batch :: proc(
 opt_iqr :: proc(v: []f64) -> f64 {
 	if len(v) == 0 {return 0}
 	return percentile(v, 0.75) - percentile(v, 0.25)
+}
+
+@(private = "file")
+opt_report_frames :: proc(group, phase: string, round: int, label: string, samples: []Opt_Sample) {
+	for s, i in samples {
+		fmt.printfln(
+			"OPT_FRAME group=%s phase=%s round=%d arm=%s frame=%d acquire_ns=%.0f alloc_ns=%.0f upload_ns=%.0f encode_ns=%.0f gpu_ns=%.0f gpu_valid=%v total_ns=%.0f",
+			group, phase, round, label, i,
+			s.import_ns, s.alloc_ns, s.upload_ns, s.encode_ns, s.gpu_ns, s.gpu_valid, s.total_ns,
+		)
+	}
 }
 
 @(private = "file")
@@ -780,7 +816,14 @@ opt_run_group :: proc(t: ^testing.T, f: ^gt.Fixture, size: [2]int, src: rawptr, 
 
 	n_arms := len(cfgs)
 	pools := make([]Pool, n_arms)
-	defer delete(pools)
+	defer {
+		for &p in pools {
+			if p.state != nil {
+				_ = destroy(&p)
+			}
+		}
+		delete(pools)
+	}
 	pooled := make([][dynamic]Opt_Sample, n_arms)
 	defer {
 		for a in 0 ..< n_arms {delete(pooled[a])}
@@ -819,6 +862,7 @@ opt_run_group :: proc(t: ^testing.T, f: ^gt.Fixture, size: [2]int, src: rawptr, 
 		upl := make([]f64, len(cold_samples), context.temp_allocator)
 		tot := make([]f64, len(cold_samples), context.temp_allocator)
 		for s, i in cold_samples {imp[i], alc[i], upl[i], tot[i] = s.import_ns, s.alloc_ns, s.upload_ns, s.total_ns}
+		opt_report_frames(cfg.group, "cold", 0, cfg.label, cold_samples)
 		fmt.printfln(
 			"OPT_COLD group=%s arm=%s frames=%d import_ns_median=%.0f alloc_ns_median=%.0f upload_ns_median=%.0f total_ns_median=%.0f staging_alloc=%d staging_reuse=%d mem_before=%d mem_cold=%d",
 			cfg.group, cfg.label, cfg.depth,
@@ -848,6 +892,7 @@ opt_run_group :: proc(t: ^testing.T, f: ^gt.Fixture, size: [2]int, src: rawptr, 
 			if !testing.expectf(t, ok_steady, "steady round %d failed for %s", round, cfg.label) {return}
 			opt_accumulate(&arm_totals[a], before, after)
 			for s in round_buf {append(&pooled[a], s)}
+			opt_report_frames(cfg.group, "steady", round, cfg.label, round_buf)
 			opt_report_round(cfg.group, round, cfg.label, round_buf)
 
 			rc: Counters
@@ -937,7 +982,7 @@ test_benchmark_optimization :: proc(t: ^testing.T) {
 	} else {
 		opt_bench_epoch = time.tick_now()
 		opt_bench.now_ns = opt_bench_now_ns
-		defer opt_bench.now_ns = nil
+		defer opt_bench = {}
 		defer opt_clear_arm_faults()
 
 		f: gt.Fixture
@@ -1040,11 +1085,11 @@ test_benchmark_optimization :: proc(t: ^testing.T) {
 		workers := make([]Opt_Load_Worker, load_k)
 		defer delete(workers)
 		opt_load_start(workers)
+		defer opt_load_stop(workers)
 		load_arms := [2]Opt_Arm_Cfg{
 			{group = "load_1080p", label = "load_baseline_1080p", policy = .Allow_Copy, expected_path = .Copy, no_staging_reuse = true, depth = 1, capacity = 2},
 			{group = "load_1080p", label = "load_candidate_1080p", policy = .Allow_Copy, expected_path = .Copy, depth = 1, capacity = 2},
 		}
 		opt_run_group(t, &f, size_1080, tight_1080, 7680, load_arms[:])
-		opt_load_stop(workers)
 	}
 }
