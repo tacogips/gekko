@@ -122,6 +122,7 @@ rasterize :: proc(
 	scale: [2]f64,
 	allocator := context.allocator,
 	byte_limit: int = MAX_BITMAP_BYTES,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> (
 	err: Error,
 ) {
@@ -129,7 +130,7 @@ rasterize :: proc(
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil || byte_limit < 0 {
+	if line == nil || byte_limit < 0 || !(abs(phase_x) <= 0.5) {
 		return .Bad_Input
 	}
 	if !line.ready {
@@ -196,7 +197,7 @@ rasterize :: proc(
 	CG.ContextSetRGBFillColor(ctx, CG.Float(rgba[0]), CG.Float(rgba[1]), CG.Float(rgba[2]), 1)
 	// Default context is y up with the origin at the bottom left. The baseline pen must
 	// land at row -top from the top, i.e. y = height + top from the bottom.
-	CG.ContextTranslateCTM(ctx, CG.Float(-x0), CG.Float(height + y0))
+	CG.ContextTranslateCTM(ctx, CG.Float(f64(-x0) + phase_x), CG.Float(height + y0))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 	CG.ContextSetTextMatrix(ctx, CG.AffineTransform{1, 0, 0, 1, 0, 0})
 	CG.ContextSetTextPosition(ctx, 0, 0)

@@ -227,8 +227,9 @@ rasterize_styled :: proc(
 	runs: []Color_Run,
 	scale: [2]f64,
 	allocator := context.allocator,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> Error {
-	return rasterize_styled_impl(bm, line, rgba, runs, scale, allocator, nil)
+	return rasterize_styled_impl(bm, line, rgba, runs, scale, allocator, nil, phase_x)
 }
 
 @(private)
@@ -240,17 +241,18 @@ rasterize_styled_impl :: proc(
 	scale: [2]f64,
 	allocator: runtime.Allocator,
 	probe: ^Styled_Probe,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> (
 	err: Error,
 ) {
 	if len(runs) == 0 {
-		return rasterize(bm, line, rgba, scale, allocator)
+		return rasterize(bm, line, rgba, scale, allocator, phase_x = phase_x)
 	}
 	if bm == nil {
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil {
+	if line == nil || !(abs(phase_x) <= 0.5) {
 		return .Bad_Input
 	}
 	if !line.ready {
@@ -265,10 +267,10 @@ rasterize_styled_impl :: proc(
 
 	plan := styled_plan(line, rgba, runs)
 	if !plan.visible {
-		return rasterize(bm, line, {0, 0, 0, 0}, scale, allocator)
+		return rasterize(bm, line, {0, 0, 0, 0}, scale, allocator, phase_x = phase_x)
 	}
 	if !plan.multi_color {
-		return rasterize(bm, line, plan.first, scale, allocator)
+		return rasterize(bm, line, plan.first, scale, allocator, phase_x = phase_x)
 	}
 	if line.ct_line == nil {
 		return .Native
@@ -313,7 +315,7 @@ rasterize_styled_impl :: proc(
 	CG.ContextSetShouldAntialias(ctx, true)
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
-	CG.ContextTranslateCTM(ctx, CG.Float(-x0), CG.Float(height + y0))
+	CG.ContextTranslateCTM(ctx, CG.Float(f64(-x0) + phase_x), CG.Float(height + y0))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 
 	sm := Style_Map {

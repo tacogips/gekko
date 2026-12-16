@@ -103,4 +103,15 @@ theorem vertex_record (n i corner : Nat) (hn : n ≤ 127) (hi : i < n) (hc : cor
     (i+1) * 32 ≤ n * 32 ∧ n * 32 < 4096 := by
   omega
 
+/-- In 1/1024-pixel units, snapping each local offset relative to the
+    common integer pen and retaining its phase preserves the full origin.
+    This covers negative offsets too. The native tests check raster output. -/
+theorem fractional_pen (pen delta : Int) :
+    let shift := (delta + 512) / 1024
+    let phase := delta - 1024 * shift
+    (-512 : Int) ≤ phase ∧ phase < 512 ∧
+      1024 * (pen + shift) + phase = 1024 * pen + delta := by
+  dsimp
+  omega
+
 end Gekko.Text.Placement

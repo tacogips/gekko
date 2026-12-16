@@ -648,8 +648,9 @@ rasterize_emphasized :: proc(
 	runs: []Emphasis_Run,
 	scale: [2]f64,
 	allocator := context.allocator,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> Error {
-	return emph_impl(bm, line, rgba, runs, scale, allocator, nil)
+	return emph_impl(bm, line, rgba, runs, scale, allocator, nil, phase_x)
 }
 
 @(private)
@@ -661,10 +662,11 @@ emph_impl :: proc(
 	scale: [2]f64,
 	allocator: runtime.Allocator,
 	probe: ^Emph_Probe,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> (
 	err: Error,
 ) {
-	err = emph_core(bm, line, rgba, runs, scale, allocator, probe)
+	err = emph_core(bm, line, rgba, runs, scale, allocator, probe, phase_x)
 	emph_event(probe, .Return, .None, int(err))
 	return
 }
@@ -678,17 +680,18 @@ emph_core :: proc(
 	scale: [2]f64,
 	allocator: runtime.Allocator,
 	probe: ^Emph_Probe,
+	phase_x: f64 = 0, // fractional device-pixel offset from the snapped pen
 ) -> (
 	err: Error,
 ) {
 	if len(runs) == 0 {
-		return rasterize(bm, line, rgba, scale, allocator)
+		return rasterize(bm, line, rgba, scale, allocator, phase_x = phase_x)
 	}
 	if bm == nil {
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil {
+	if line == nil || !(abs(phase_x) <= 0.5) {
 		return .Bad_Input
 	}
 	if !line.ready {
@@ -701,9 +704,9 @@ emph_core :: proc(
 	plan := emph_plan(line, rgba, runs)
 	switch emph_mode(plan) {
 	case .Empty:
-		return rasterize(bm, line, {0, 0, 0, 0}, scale, allocator)
+		return rasterize(bm, line, {0, 0, 0, 0}, scale, allocator, phase_x = phase_x)
 	case .Uniform:
-		return rasterize(bm, line, plan.first.rgba, scale, allocator)
+		return rasterize(bm, line, plan.first.rgba, scale, allocator, phase_x = phase_x)
 	case .Styled, .Emphasized:
 		// Both use the same span renderer. Only visible flags add shear or a second strike.
 	}
@@ -801,7 +804,7 @@ emph_core :: proc(
 	CG.ContextSetShouldAntialias(ctx, true)
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
-	CG.ContextTranslateCTM(ctx, CG.Float(-x0), CG.Float(height + y0))
+	CG.ContextTranslateCTM(ctx, CG.Float(f64(-x0) + phase_x), CG.Float(height + y0))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 
 	em := Emph_Map {
