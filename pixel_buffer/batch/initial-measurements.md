@@ -110,3 +110,29 @@ pooled over six rounds, in microseconds, sequential then batched.
 The lower encoding cost did not establish a reliable end-to-end benefit.
 The paired tail exceeded the allowed latency change, and sequential Copy
 completion p95 was 3.09 times its median. Keep the batch path experimental.
+
+## Third run on December 16, 2026
+
+The Apple M4 run at 18:59 JST returned INCONCLUSIVE. Eight paired tail
+checks exceeded their limits. Two-layer Copy also failed the noise checks
+for completion and commit wait. Keep the sequential path as the default.
+
+Times are in microseconds. Pairs show sequential then batched measurements.
+The last column takes the p95 of the differences within each pair. This
+can be positive even when the two pooled p95 values suggest a speedup.
+
+| Path | Layers | Encode median | Completion median | Completion p95 | Paired completion delta p95 |
+|---|---:|---:|---:|---:|---:|
+| Direct | 1 | 25.396 → 25.750 | 537.958 → 540.605 | 676.596 → 673.844 | +81.051 |
+| Direct | 2 | 55.980 → 39.729 | 1002.875 → 965.208 | 1424.783 → 1562.287 | +352.418 |
+| Direct | 4 | 85.729 → 44.855 | 1304.021 → 1212.521 | 1502.028 → 1376.804 | +47.614 |
+| Direct | 8 | 131.812 → 47.062 | 1824.062 → 1624.333 | 2323.539 → 2227.619 | +76.337 |
+| Copy | 1 | 38.625 → 38.751 | 1141.271 → 1122.958 | 2238.944 → 2058.989 | +644.162 |
+| Copy | 2 | 58.854 → 42.979 | 1772.958 → 1728.438 | 5939.852 → 4443.763 | +1668.023 |
+| Copy | 4 | 86.875 → 48.125 | 3103.166 → 2987.416 | 4685.285 → 4696.052 | +923.702 |
+| Copy | 8 | 135.458 → 51.875 | 4934.605 → 4660.958 | 8239.625 → 7243.554 | +1093.375 |
+
+Two-layer Direct is a useful regression case. Its median encode time fell
+by about 16 µs, while the paired p95 increase in commit wait alone was
+301 µs. The sample cannot isolate the contribution of host contention.
+Retain the separate encode and commit-wait measurements in future runs.
