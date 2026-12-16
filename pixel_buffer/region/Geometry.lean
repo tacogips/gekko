@@ -47,6 +47,19 @@ theorem clip_invariant (rev : Bool) (d n l l' p : Int) :
     cell rev d n l p = cell rev d n l' p := by
   rw [cell_index, cell_index]
 
+-- The odd numerator describes the center without dividing or rounding.  This
+-- form also covers reversed axes and rectangles whose origins are negative.
+theorem center_ratio (rev : Bool) (d n l p : Int) :
+    2 * cell rev d n l p + 1 =
+      if rev then 2 * (n - 1 - (p - d)) + 1 else 2 * (p - d) + 1 := by
+  rw [cell_index]
+  cases rev <;> simp
+
+theorem clipped_center_ratio (rev : Bool) (d n l l' p : Int) :
+    (2 * cell rev d n l p + 1) * (2 * n) =
+      (2 * cell rev d n l' p + 1) * (2 * n) := by
+  rw [clip_invariant rev d n l l' p]
+
 theorem bounded_center (rev : Bool) (d n l p : Int) (a : d ≤ l) (b : l ≤ p)
     (c : p < d+n) (size : n ≤ 9223372036854775807) :
     0 ≤ l-d ∧ l-d < n ∧ 0 ≤ d+n-l-1 ∧ d+n-l-1 < n ∧
