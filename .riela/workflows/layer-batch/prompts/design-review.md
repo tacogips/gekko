@@ -1,0 +1,1 @@
+Read .riela/workflows/layer-batch/README.md in full first. Independently review the design, proof plan, boundaries, feasibility and performance. Write design-review.md only. Reject unresolved requirements. Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"precise findings and required fixes"}} with true only for explicit approval.
