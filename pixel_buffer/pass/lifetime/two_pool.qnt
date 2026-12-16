@@ -91,4 +91,23 @@ module two_pool {
     .then(apply(0,p::acq(1))).expect(safe and result.tk == {o: 3,g: 1,s: 0})
     .then(apply(0,p::drw(1,1,0))).expect(safe and result.st == 1)
     .then(apply(0,p::can(3,1,0,0))).then(apply(0,p::destroyA)).expect(safe)
+
+  // An unsuccessful allocation consumes a global epoch but must not affect
+  // the other pool. A submitted lease prevents destruction and cancellation
+  // until a terminal observation, even while the peer is torn down.
+  run independentRetirementTest = init.expect(safe)
+    .then(apply(0,{ ...p::initA(1), failAt: 3 })).expect(safe and epoch == 1 and pools.nth(0).owner == 0)
+    .then(apply(1,p::initA(1))).expect(safe and pools.nth(1).owner == 2)
+    .then(apply(0,p::initA(1))).expect(safe and pools.nth(0).owner == 3)
+    .then(apply(0,p::acq(2))).expect(safe and result.tk == {o: 3,g: 1,s: 0})
+    .then(apply(1,p::acq(1))).expect(safe and result.tk == {o: 2,g: 1,s: 0})
+    .then(apply(0,p::drw(3,1,0))).expect(safe and result.st == 0)
+    .then(apply(0,p::pol(3,1,0,1))).expect(safe and result.st == 21)
+    .then(apply(0,p::can(3,1,0,0))).expect(safe and result.st == 18)
+    .then(apply(0,p::destroyA)).expect(safe and result.st == 3)
+    .then(apply(1,p::can(2,1,0,0))).expect(safe and result.st == 0)
+    .then(apply(1,p::destroyA)).expect(safe and result.st == 0)
+    .then(apply(0,{ ...p::pol(3,1,0,2), ident: true, reent: true })).expect(safe and result.st == 1 and result.fx == p::noFx)
+    .then(apply(0,p::pol(3,1,0,2))).expect(safe and result.st == 0)
+    .then(apply(0,p::destroyA)).expect(safe and result.st == 0)
 }

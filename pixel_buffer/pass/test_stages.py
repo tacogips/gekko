@@ -29,10 +29,10 @@ class StageTests(unittest.TestCase):
             self.assertFalse((evidence / 'manifest.json').exists())
 
     def test_two_pool_random_audits_results_and_command(self):
-        good = b'two-pool production replay passed 201 traces and 10018 transitions in debug and speed\n'
+        good = b'two-pool production replay passed 202 traces and 10032 transitions in debug and speed\n'
         for code, output, valid in ((0, good, True), (1, good, False),
-                                    (0, good.replace(b'201 traces', b'200 traces'), False),
-                                    (0, good.replace(b'10018', b'10017'), False),
+                                    (0, good.replace(b'202 traces', b'201 traces'), False),
+                                    (0, good.replace(b'10032', b'10018'), False),
                                     (0, b'', False)):
             with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
@@ -66,9 +66,10 @@ class StageTests(unittest.TestCase):
             with mock.patch.object(check, 'run_stage', return_value='quint.log') as run:
                 check.run_quint(Path(tmp))
             commands = run.call_args.args[2]
-            self.assertTrue(any('pixel_buffer/pass/lifetime/two_pool.qnt' in command
-                                and '^crossPoolTest$' in command and required
-                                for command, required in commands))
+            for name in ('crossPoolTest', 'independentRetirementTest'):
+                self.assertTrue(any('pixel_buffer/pass/lifetime/two_pool.qnt' in command
+                                    and f'^{name}$' in command and required
+                                    for command, required in commands))
 
     def test_parent_audits_manifest_logs_sources_and_status(self):
         for defect in ('none', 'exit', 'missing', 'incomplete', 'duplicate', 'source'):

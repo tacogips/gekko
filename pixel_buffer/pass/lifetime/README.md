@@ -1,12 +1,13 @@
 # Scoped encoder lifetime checks
 
 From the Gekko checkout, with the pinned Raven CLI built at `.raven/raven`,
-run both commands in the checkout's isolated build environment.
+run these commands in the checkout's isolated build environment.
 
 ```sh
 mise exec -- python -B pixel_buffer/pass/lifetime/verify.py
 mise exec -- python -B pixel_buffer/pass/lifetime/verify_traces.py
 mise exec -- python -B pixel_buffer/pass/lifetime/verify_pool.py
+mise exec -- python -B pixel_buffer/pass/lifetime/verify_dual.py
 ```
 
 The first check compares the production Odin transitions with Lean on
@@ -23,7 +24,7 @@ These checks cover scalar admission and callback lifetime. They do not
 establish native identity, pool and command interleavings, clip geometry,
 pixel correctness or performance. The overall pass gate remains separate.
 
-The pool runner separately generates the thirteen directed pool scenarios and
+The pool runner separately generates the fourteen directed pool scenarios and
 two seeded sets of random Rust traces, audits their coverage and replays the
 requests through the public decisions package in debug and speed builds. The identity and reentry scenario checks precedence and preserves a bound command without observing it. It
 checks a deliberately altered status between clean replays. Its results cover
@@ -32,3 +33,17 @@ the production decision layer, not native command or resource behavior.
 The foreign-ticket directed case changes the owner on a draw request and checks
 that owner rejection precedes geometry and leaves a bound sibling intact. This
 is a synthetic foreign owner, not a model of two independently initialized pools.
+
+The fourth check drives two production ledgers over a shared epoch counter.
+It replays 18 cross-pool steps, 14 independent retirement steps and 200
+random traces of 50 transitions each. The directed cases include a failed
+allocation and peer teardown during pending submission. The runner checks
+the selected result, both ledgers, cumulative effects and global epoch after
+every request. It alters the untouched pool in the first step, requires a
+field-specific failure and replays the pristine trace again. This model
+leaves shared native commands and scoped callbacks to separate tests.
+
+Each build must link only libSystem and reproduce the operation and status
+counts derived from the Quint traces. See the emitted directory under
+`.raven/pass-dual.*` for both executables, all input traces and check.log.
+These checks do not issue GPU commands.
