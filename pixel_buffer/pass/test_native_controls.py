@@ -1,4 +1,5 @@
 """A failed process alone cannot establish an observed rendering defect."""
+import tempfile
 import subprocess
 import unittest
 from pathlib import Path
@@ -14,6 +15,26 @@ class NativeControls(unittest.TestCase):
     baseline = (device + 'matrix scenes=128 pixels=59840 video=256 host=384 max_error=1\n'
                 'balanced fixture commands=134 setup=128 readback=132 importer=262 hot_allocations=0\n'
                 'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands\n')
+
+    def test_audit_saved_requires_complete_clean_streams(self):
+        with tempfile.TemporaryDirectory(dir=controls.ROOT / '.raven') as tmp:
+            out = Path(tmp)
+            for stage in ('build', 'run'):
+                for channel, content in [('exit', '0\n'), ('stdout', self.baseline), ('stderr', self.diagnostics)]:
+                    if stage == 'build' and channel != 'exit':
+                        content = ''
+                    (out / f'debug.{stage}.{channel}').write_text(content)
+            controls.audit_saved(out, 'debug')
+            for path in list(out.iterdir()):
+                clean = path.read_bytes()
+                path.unlink()
+                with self.subTest(missing=path.name), self.assertRaises(ValueError):
+                    controls.audit_saved(out, 'debug')
+                path.write_bytes(clean + b'bad\n')
+                with self.subTest(corrupt=path.name), self.assertRaises(ValueError):
+                    controls.audit_saved(out, 'debug')
+                path.write_bytes(clean)
+            controls.audit_saved(out, 'debug')
 
     def test_requires_inventory_validation_and_balanced_resources(self):
         controls.audit(0, self.baseline, self.diagnostics)

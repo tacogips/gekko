@@ -499,10 +499,11 @@ class EvidenceTests(unittest.TestCase):
                                     check=False)
             self.assertEqual(result.returncode, 1)
             self.assertIn('verification is incomplete', result.stderr)
+            self.assertNotIn('Stage failures:', result.stderr)
             self.assertFalse((evidence / 'manifest.json').exists())
             self.assertEqual(result.stdout, '')
             self.assertEqual(list(cwd.iterdir()), [])
-            self.assertEqual({p.name for p in evidence.iterdir()} - {'native-artifacts', 'pixel-controls'}, {'lean.log', 'vectors.log', 'quint.log', 'two-pool-witness.log', 'two-pool-witness', 'two-pool-random.log', 'replay.log', 'debug.log', 'speed.log', 'debug-build', 'speed-build', 'deps.log', 'native.log', 'mutations.log', 'benchmark.log', 'parent.log', 'parent-region', 'incomplete.log'})
+            self.assertEqual({p.name for p in evidence.iterdir()}, {'native-artifacts', 'pixel-controls', 'lean.log', 'vectors.log', 'quint.log', 'two-pool-witness.log', 'two-pool-witness', 'two-pool-random.log', 'replay.log', 'debug.log', 'speed.log', 'debug-build', 'speed-build', 'deps.log', 'native.log', 'mutations.log', 'benchmark.log', 'parent.log', 'parent-region', 'incomplete.log'})
             self.assertEqual((evidence / 'incomplete.log').read_text(encoding='utf-8'),
                              result.stderr)
             # Retry the exact same incomplete directory, without another expensive

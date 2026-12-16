@@ -52,6 +52,22 @@ def audit(code, stdout, stderr, case=None):
     return lines[0]
 
 
+def audit_saved(out, label, case=None):
+    """Recheck the persisted build and run records, including exact exit codes."""
+    def record(stage, channel):
+        path = out / f'{label}.{stage}.{channel}'
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'missing regular evidence: {path.name}')
+        return path.read_bytes()
+
+    if record('build', 'exit') != b'0\n' or record('build', 'stdout') or record('build', 'stderr'):
+        raise ValueError('invalid build evidence')
+    code = 0 if case is None else 1
+    if record('run', 'exit') != f'{code}\n'.encode():
+        raise ValueError('invalid run status')
+    return audit(code, record('run', 'stdout').decode(), record('run', 'stderr').decode(), case)
+
+
 def execute(root, out, label, flag, case=None):
     binary = out / label
     build = ['odin', 'build', str(root / ENTRY), flag, *FLAGS, '-out:' + str(binary)]
@@ -63,10 +79,14 @@ def execute(root, out, label, flag, case=None):
             (out / f'{label}.{name}.{channel}').write_bytes(data)
             if data:
                 print(data.decode(), end='', flush=True)
+        (out / f'{label}.{name}.exit').write_text(f'{proc.returncode}\n', encoding='ascii')
         print(f'{label} {name} exit={proc.returncode}', flush=True)
         if name == 'build' and (proc.returncode or proc.stdout or proc.stderr):
             raise ValueError('expected a clean build')
-    return audit(proc.returncode, proc.stdout.decode(), proc.stderr.decode(), case)
+    device = audit(proc.returncode, proc.stdout.decode(), proc.stderr.decode(), case)
+    if audit_saved(out, label, case) != device:
+        raise ValueError('saved device identity changed')
+    return device
 
 
 def snapshot(tree):
