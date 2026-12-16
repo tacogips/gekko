@@ -214,3 +214,12 @@ Copy exceeded two paired p95 limits. Commit and wait increased by 130 µs
 against a 98 µs limit and the full frame increased by 201 µs against a
 156 µs limit. Four-layer Direct and two-layer Copy exceeded the encode
 noise limit. The overall verdict remains inconclusive.
+
+The 360 single-layer Copy pairs used a one-minute host load average of
+15.72 at the start of timing and 13.15 at the end. With linear interpolation
+at 0.95 × (n − 1), the p95 of batch minus sequential was 130.1 µs for
+commit and wait and 200.9 µs for full-frame time. Reversing the subtraction
+gave 136.9 µs and 201.6 µs. Both arms saw slow frames. The timing
+samples alone cannot identify the scheduling cause. Device memory stayed
+flat across rounds. The post-destroy delta was 720 KiB on Direct with one
+layer and zero for the other seven configurations.
