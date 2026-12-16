@@ -1,0 +1,471 @@
+"""Benchmark runner, statistical analysis, and fail-closed adoption gate (design.md §7)."""
+import json
+import re
+import sys
+
+from check_traces import ROOT, BATCH, require, run
+from check_native import DIAGNOSTIC, VALIDATION_LINE
+
+PATHS = ("Direct", "Copy")
+LAYER_COUNTS = (1, 2, 4, 8)
+ROUNDS = 6
+PAIRS_PER_ROUND = 60
+MEMORY_STAGES = ("init", "round_0", "round_1", "round_2", "round_3", "round_4", "round_5", "post_destroy")
+MIN_ENCODE_IMPROVEMENT = {2: 0.05, 4: 0.15, 8: 0.25}
+MIB = 1024 * 1024
+
+# Odin dev-2026-12 core:testing leaves sync unused with ODIN_TEST_TRACK_MEMORY=false.
+# Vet every local package in bench-speed, and the full closure in bench-counts.
+LOCAL_PACKAGES = "gekko_pixel_buffer,gekko_pixel_buffer_decisions,gekko_gpu,gekko_metal,gputest,gputest_lifecycle"
+
+
+def percentile(values, p):
+    require(len(values) > 0, "empty sample set")
+    s = sorted(values)
+    if len(s) == 1:
+        return float(s[0])
+    pos = (len(s) - 1) * p
+    lo = int(pos)
+    hi = min(lo + 1, len(s) - 1)
+    frac = pos - lo
+    return s[lo] + (s[hi] - s[lo]) * frac
+
+
+HARDWARE_RE = re.compile(
+    r"^BATCH_HARDWARE device=(.+?) unified=(true|false) os=(\S+) arch=(\S+) odin=(\S+) "
+    r"os_version=(\S+) sdk=(\S+) flags=(\S+) validation=(\S+) counters=(true|false) "
+    r"pitch=(\d+) warmup=(\d+) rounds=(\d+) pairs_per_round=(\d+)$"
+)
+
+
+def _parse_hardware(line):
+    m = HARDWARE_RE.fullmatch(line)
+    require(m is not None, f"malformed BATCH_HARDWARE line: {line!r}")
+    keys = ("device", "unified", "os", "arch", "odin", "os_version", "sdk",
+            "flags", "validation", "counters", "pitch", "warmup", "rounds", "pairs_per_round")
+    return dict(zip(keys, m.groups()))
+
+
+def _parse_kv(line):
+    out = {}
+    for tok in line.split()[1:]:
+        k, sep, v = tok.partition("=")
+        require(sep == "=", f"malformed kv token {tok!r} in {line!r}")
+        require(k not in out, f"duplicate kv key {k!r} in {line!r}")
+        out[k] = v
+    return out
+
+
+def parse_counts_output(text):
+    require(len(re.findall(r"Finished 1 test\b.*The test was successful", text)) == 1,
+            "bench-counts: missing single passing test summary")
+    require(not re.search(r"leaked|bad free|incorrect free|FAILED", text, re.I),
+            "bench-counts: leak, bad free, or failure reported")
+    val_lines = [line for line in text.splitlines() if line.startswith("VALIDATION ")]
+    require(val_lines == [VALIDATION_LINE] and not DIAGNOSTIC.search(text),
+            f"bench-counts: missing or failed Metal validation: {val_lines}")
+
+    lines = text.splitlines()
+    hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
+    require(len(hw_lines) == 1, f"bench-counts: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
+    hw = _parse_hardware(hw_lines[0])
+    require(hw["counters"] == "true" and int(hw["pitch"]) >= 1280 * 4
+            and hw["warmup"] == "12" and hw["rounds"] == str(ROUNDS)
+            and hw["pairs_per_round"] == str(PAIRS_PER_ROUND),
+            f"bench-counts: invalid hardware header {hw}")
+
+    parity = {}
+    for line in lines:
+        if line.startswith("BATCH_PARITY "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]))
+            require(key not in parity, f"bench-counts: duplicate parity {key}")
+            require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
+                    f"bench-counts: parity failed {kv}")
+            parity[key] = kv
+    expected_keys = {(p, n) for p in PATHS for n in LAYER_COUNTS}
+    require(set(parity.keys()) == expected_keys, "bench-counts: missing parity configs")
+
+    audits = {}
+    for line in lines:
+        if line.startswith("BATCH_AUDIT "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
+            require(key not in audits, f"bench-counts: duplicate audit {key}")
+            audits[key] = {k: int(v) for k, v in kv.items() if k not in ("path", "arm")}
+
+    for path in PATHS:
+        for n in LAYER_COUNTS:
+            for r in range(ROUNDS):
+                seq = audits.get((path, n, r, "seq"))
+                bat = audits.get((path, n, r, "batch"))
+                require(seq is not None and bat is not None, f"bench-counts: missing audit ({path}, {n}, r={r})")
+                f = PAIRS_PER_ROUND
+                fn = f * n
+                copies = fn if path == "Copy" else 0
+                cbytes = copies * 1280 * 720 * 4
+
+                require(seq["frames"] == f and seq["encoders"] == fn and seq["pipeline_binds"] == fn
+                        and seq["draw_requests"] == fn and seq["draws"] == fn and seq["commands"] == fn
+                        and seq["submits_observed"] == fn and seq["gpu_commits"] == f
+                        and seq["upload_calls"] == copies and seq["upload_bytes"] == cbytes
+                        and seq["heap"] == 0 and seq["temp"] == 0 and seq["resizes"] == 0,
+                        f"bench-counts: invalid seq audit ({path}, {n}, r={r}): {seq}")
+
+                require(bat["frames"] == f and bat["encoders"] == f and bat["pipeline_binds"] == f
+                        and bat["draw_requests"] == fn and bat["draws"] == fn and bat["commands"] == fn
+                        and bat["submits_observed"] == fn and bat["gpu_commits"] == f
+                        and bat["upload_calls"] == copies and bat["upload_bytes"] == cbytes
+                        and bat["heap"] == 0 and bat["temp"] == 0 and bat["resizes"] == 0,
+                        f"bench-counts: invalid batch audit ({path}, {n}, r={r}): {bat}")
+
+                # Verify exact deltas
+                require(bat["encoders"] - seq["encoders"] == -f * (n - 1), "delta encoders mismatch")
+                require(bat["pipeline_binds"] - seq["pipeline_binds"] == -f * (n - 1), "delta pipeline_binds mismatch")
+                require(bat["draw_requests"] - seq["draw_requests"] == 0, "delta draw_requests mismatch")
+                require(bat["draws"] - seq["draws"] == 0, "delta draws mismatch")
+                require(bat["commands"] - seq["commands"] == 0, "delta commands mismatch")
+                require(bat["submits_observed"] - seq["submits_observed"] == 0, "delta submits_observed mismatch")
+                require(bat["gpu_commits"] - seq["gpu_commits"] == 0, "delta gpu_commits mismatch")
+                require(bat["upload_calls"] - seq["upload_calls"] == 0, "delta upload_calls mismatch")
+                require(bat["upload_bytes"] - seq["upload_bytes"] == 0, "delta upload_bytes mismatch")
+
+    alloc_lines = [line for line in lines if line.startswith("ALLOC ")]
+    require(alloc_lines == ["ALLOC allocations=0 frees=0 bytes_allocated=0 bytes_freed=0 peak=0 outstanding=0"] * 8,
+            f"bench-counts: unexpected ALLOC lines: {alloc_lines}")
+
+    balances = {}
+    for line in lines:
+        if line.startswith("BATCH_BALANCE "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]))
+            require(kv["balanced"] == "true" and kv["outstanding"] == "0" and kv["bad_frees"] == "0",
+                    f"bench-counts: unbalanced counters {kv}")
+            balances[key] = kv
+    require(set(balances.keys()) == expected_keys, "bench-counts: missing BATCH_BALANCE configs")
+    return hw
+
+
+def parse_speed_output(text):
+    require(len(re.findall(r"Finished 1 test\b.*The test was successful", text)) == 1,
+            "bench-speed: missing single passing test summary")
+    require(not re.search(r"leaked|bad free|incorrect free|FAILED|Metal API Validation Enabled", text, re.I),
+            "bench-speed: unexpected diagnostic or validation enabled in speed run")
+
+    lines = text.splitlines()
+    hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
+    require(len(hw_lines) == 1, f"bench-speed: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
+    hw = _parse_hardware(hw_lines[0])
+    require(hw["counters"] == "false" and int(hw["pitch"]) >= 1280 * 4
+            and hw["warmup"] == "12" and hw["rounds"] == str(ROUNDS)
+            and hw["pairs_per_round"] == str(PAIRS_PER_ROUND),
+            f"bench-speed: invalid hardware header {hw}")
+
+    expected_keys = {(p, n) for p in PATHS for n in LAYER_COUNTS}
+    parity = {}
+    for line in lines:
+        if line.startswith("BATCH_PARITY "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]))
+            require(key not in parity, f"bench-speed: duplicate parity {key}")
+            require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
+                    f"bench-speed: parity failed {kv}")
+            parity[key] = kv
+    require(set(parity.keys()) == expected_keys, "bench-speed: missing parity configs")
+
+    memory = {}
+    for line in lines:
+        if line.startswith("MEMORY "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]))
+            stage = kv["stage"]
+            require(stage in MEMORY_STAGES, f"bench-speed: unknown memory stage {stage}")
+            cfg = memory.setdefault(key, {})
+            require(stage not in cfg, f"bench-speed: duplicate memory stage {key} {stage}")
+            require(kv["device_valid"] == "true" and kv["resident_valid"] == "true" and kv["resident_max_valid"] == "true",
+                    f"bench-speed: invalid memory sample {kv}")
+            cfg[stage] = {
+                "device_allocated": int(kv["device_allocated"]),
+                "resident": int(kv["resident"]),
+                "resident_max": int(kv["resident_max"]),
+            }
+    for key in expected_keys:
+        require(key in memory and set(memory[key].keys()) == set(MEMORY_STAGES),
+                f"bench-speed: incomplete memory stages for {key}")
+
+    samples = {}
+    for line in lines:
+        if line.startswith("BATCH_SAMPLES "):
+            kv = _parse_kv(line)
+            key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
+            require(key not in samples, f"bench-speed: duplicate sample row {key}")
+            enc = [int(x) for x in kv["encode_ns"].split(",")]
+            cw = [int(x) for x in kv["commit_wait_ns"].split(",")]
+            tot = [int(x) for x in kv["total_ns"].split(",")]
+            gpu = [int(x) for x in kv["gpu_ns"].split(",")]
+            gv = [int(x) for x in kv["gpu_valid"].split(",")]
+            require(len(enc) == PAIRS_PER_ROUND and len(cw) == PAIRS_PER_ROUND
+                    and len(tot) == PAIRS_PER_ROUND and len(gpu) == PAIRS_PER_ROUND
+                    and len(gv) == PAIRS_PER_ROUND,
+                    f"bench-speed: wrong sample count for {key}")
+            require(min(enc) > 0 and min(cw) > 0 and min(tot) > 0,
+                    f"bench-speed: non-positive timing in {key}")
+            samples[key] = {
+                "encode_ns": enc,
+                "commit_wait_ns": cw,
+                "total_ns": tot,
+                "gpu_ns": gpu,
+                "gpu_valid": gv,
+            }
+    for path in PATHS:
+        for n in LAYER_COUNTS:
+            for r in range(ROUNDS):
+                for arm in ("seq", "batch"):
+                    require((path, n, r, arm) in samples, f"bench-speed: missing samples {(path, n, r, arm)}")
+
+    return hw, memory, samples
+
+
+def summarize_interval(seq_rounds, bat_rounds):
+    seq_all = [v for r in seq_rounds for v in r]
+    bat_all = [v for r in bat_rounds for v in r]
+    paired_deltas = [b - s for s, b in zip(seq_all, bat_all)]
+
+    seq_med = percentile(seq_all, 0.50)
+    seq_p25 = percentile(seq_all, 0.25)
+    seq_p75 = percentile(seq_all, 0.75)
+    seq_p95 = percentile(seq_all, 0.95)
+    seq_iqr = seq_p75 - seq_p25
+
+    bat_med = percentile(bat_all, 0.50)
+    bat_p25 = percentile(bat_all, 0.25)
+    bat_p75 = percentile(bat_all, 0.75)
+    bat_p95 = percentile(bat_all, 0.95)
+    bat_iqr = bat_p75 - bat_p25
+
+    paired_med = percentile(paired_deltas, 0.50)
+    paired_p95 = percentile(paired_deltas, 0.95)
+    rel_change = (bat_med - seq_med) / seq_med
+    paired_rel = paired_med / seq_med
+
+    round_seq_meds = [percentile(r, 0.50) for r in seq_rounds]
+    round_bat_meds = [percentile(r, 0.50) for r in bat_rounds]
+    rounds_improved = sum(1 for sm, bm in zip(round_seq_meds, round_bat_meds) if bm < sm)
+
+    return {
+        "seq_med": seq_med,
+        "seq_p95": seq_p95,
+        "seq_iqr": seq_iqr,
+        "seq_var": seq_iqr / seq_med,
+        "seq_tail_ratio": seq_p95 / seq_med,
+        "bat_med": bat_med,
+        "bat_p95": bat_p95,
+        "bat_iqr": bat_iqr,
+        "bat_var": bat_iqr / bat_med,
+        "bat_tail_ratio": bat_p95 / bat_med,
+        "paired_med": paired_med,
+        "paired_p95": paired_p95,
+        "rel_change": rel_change,
+        "paired_rel": paired_rel,
+        "round_seq_meds": round_seq_meds,
+        "round_bat_meds": round_bat_meds,
+        "rounds_improved": rounds_improved,
+    }
+
+
+def evaluate_adoption(memory, samples):
+    """Evaluate all fail-closed adoption criteria from design.md §7.3.
+    Returns (verdict, report_dict) where verdict in {'ADOPT', 'INCONCLUSIVE', 'REGRESSION'}."""
+    regressions = []
+    noise_issues = []
+    round_issues = []
+    summary = {}
+
+    for path in PATHS:
+        for n in LAYER_COUNTS:
+            cfg_key = f"{path}_{n}"
+            cfg_report = {}
+
+            for interval in ("encode_ns", "commit_wait_ns", "total_ns"):
+                seq_r = [samples[(path, n, r, "seq")][interval] for r in range(ROUNDS)]
+                bat_r = [samples[(path, n, r, "batch")][interval] for r in range(ROUNDS)]
+                st = summarize_interval(seq_r, bat_r)
+                cfg_report[interval] = st
+
+                if interval == "encode_ns":
+                    if n in MIN_ENCODE_IMPROVEMENT:
+                        req_imp = MIN_ENCODE_IMPROVEMENT[n]
+                        if st["seq_var"] > 0.50 or st["bat_var"] > 0.50:
+                            noise_issues.append(f"{cfg_key} encode_ns IQR/med noisy (seq={st['seq_var']:.3f} bat={st['bat_var']:.3f})")
+                        if st["seq_tail_ratio"] > 3.0 or st["bat_tail_ratio"] > 3.0:
+                            noise_issues.append(f"{cfg_key} encode_ns p95/med noisy (seq={st['seq_tail_ratio']:.2f} bat={st['bat_tail_ratio']:.2f})")
+                        if st["rounds_improved"] < 5:
+                            round_issues.append(f"{cfg_key} encode_ns rounds_improved={st['rounds_improved']}/6 < 5")
+                        if -st["rel_change"] < req_imp:
+                            regressions.append(f"{cfg_key} encode_ns pooled improvement {-st['rel_change']*100:.1f}% < {req_imp*100:.0f}%")
+                        if -st["paired_rel"] < req_imp:
+                            regressions.append(f"{cfg_key} encode_ns paired improvement {-st['paired_rel']*100:.1f}% < {req_imp*100:.0f}%")
+                        if st["bat_p95"] > st["seq_p95"] * 1.10:
+                            regressions.append(f"{cfg_key} encode_ns pooled p95 regressed ({st['bat_p95']:.0f} > {st['seq_p95']*1.10:.0f})")
+                        if st["paired_p95"] > 0.10 * st["seq_p95"]:
+                            regressions.append(f"{cfg_key} encode_ns paired p95 regressed ({st['paired_p95']:.0f} > {0.10*st['seq_p95']:.0f})")
+                    else:
+                        # Single-layer N=1 non-regression gate
+                        med_lim = max(0.05 * st["seq_med"], 2000.0)
+                        if (st["bat_med"] - st["seq_med"]) > med_lim:
+                            regressions.append(f"{cfg_key} encode_ns N=1 pooled median regressed (+{st['bat_med']-st['seq_med']:.0f}ns > +{med_lim:.0f}ns)")
+                        if st["paired_med"] > med_lim:
+                            regressions.append(f"{cfg_key} encode_ns N=1 paired median regressed (+{st['paired_med']:.0f}ns > +{med_lim:.0f}ns)")
+                        p95_lim = max(st["seq_p95"] * 1.15, st["seq_p95"] + 10000.0)
+                        if st["bat_p95"] > p95_lim:
+                            regressions.append(f"{cfg_key} encode_ns N=1 pooled p95 regressed ({st['bat_p95']:.0f} > {p95_lim:.0f})")
+                        pp95_lim = max(0.15 * st["seq_p95"], 10000.0)
+                        if st["paired_p95"] > pp95_lim:
+                            regressions.append(f"{cfg_key} encode_ns N=1 paired p95 regressed ({st['paired_p95']:.0f} > {pp95_lim:.0f})")
+
+                elif interval == "commit_wait_ns":
+                    if st["rel_change"] > 0.05:
+                        regressions.append(f"{cfg_key} commit_wait_ns pooled median regressed ({st['rel_change']*100:+.1f}% > +5%)")
+                    if st["paired_rel"] > 0.05:
+                        regressions.append(f"{cfg_key} commit_wait_ns paired median regressed ({st['paired_rel']*100:+.1f}% > +5%)")
+                    if st["bat_p95"] > st["seq_p95"] * 1.15:
+                        regressions.append(f"{cfg_key} commit_wait_ns pooled p95 regressed ({st['bat_p95']:.0f} > {st['seq_p95']*1.15:.0f})")
+                    if st["paired_p95"] > 0.15 * st["seq_p95"]:
+                        regressions.append(f"{cfg_key} commit_wait_ns paired p95 regressed ({st['paired_p95']:.0f} > {0.15*st['seq_p95']:.0f})")
+
+                elif interval == "total_ns":
+                    if st["seq_var"] > 0.50 or st["bat_var"] > 0.50:
+                        noise_issues.append(f"{cfg_key} total_ns IQR/med noisy (seq={st['seq_var']:.3f} bat={st['bat_var']:.3f})")
+                    if st["rel_change"] > 0.05:
+                        regressions.append(f"{cfg_key} total_ns pooled median regressed ({st['rel_change']*100:+.1f}% > +5%)")
+                    if st["paired_rel"] > 0.05:
+                        regressions.append(f"{cfg_key} total_ns paired median regressed ({st['paired_rel']*100:+.1f}% > +5%)")
+                    if st["bat_p95"] > st["seq_p95"] * 1.15:
+                        regressions.append(f"{cfg_key} total_ns pooled p95 regressed ({st['bat_p95']:.0f} > {st['seq_p95']*1.15:.0f})")
+                    if st["paired_p95"] > 0.15 * st["seq_p95"]:
+                        regressions.append(f"{cfg_key} total_ns paired p95 regressed ({st['paired_p95']:.0f} > {0.15*st['seq_p95']:.0f})")
+
+            # Supplementary Metal GPU interval (never conflated with CPU commit_wait_ns)
+            gpu_seq = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "seq")]["gpu_ns"], samples[(path, n, r, "seq")]["gpu_valid"]) if v == 1]
+            gpu_bat = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "batch")]["gpu_ns"], samples[(path, n, r, "batch")]["gpu_valid"]) if v == 1]
+            cfg_report["gpu_ns_diagnostic"] = {
+                "seq_samples": len(gpu_seq),
+                "seq_med": percentile(gpu_seq, 0.50) if gpu_seq else 0.0,
+                "bat_samples": len(gpu_bat),
+                "bat_med": percentile(gpu_bat, 0.50) if gpu_bat else 0.0,
+            }
+
+            # Signed memory-after-drain deltas (design-review note #2)
+            m = memory[(path, n)]
+            round_growth = int(m["round_5"]["device_allocated"]) - int(m["round_0"]["device_allocated"])
+            destroy_delta = int(m["post_destroy"]["device_allocated"]) - int(m["init"]["device_allocated"])
+            cfg_report["memory"] = {
+                "init_device_allocated": m["init"]["device_allocated"],
+                "round_0_device_allocated": m["round_0"]["device_allocated"],
+                "round_5_device_allocated": m["round_5"]["device_allocated"],
+                "post_destroy_device_allocated": m["post_destroy"]["device_allocated"],
+                "round_growth_bytes": round_growth,
+                "destroy_delta_bytes": destroy_delta,
+                "post_destroy_resident": m["post_destroy"]["resident"],
+                "post_destroy_resident_max": m["post_destroy"]["resident_max"],
+            }
+            if round_growth > 4 * MIB:
+                regressions.append(f"{cfg_key} device memory grew across rounds by {round_growth} bytes > 4 MiB")
+            if destroy_delta > 8 * MIB:
+                regressions.append(f"{cfg_key} post-destroy device memory delta {destroy_delta} bytes > 8 MiB")
+
+            summary[cfg_key] = cfg_report
+
+    if not regressions and not noise_issues and not round_issues:
+        verdict = "ADOPT"
+    elif noise_issues or (round_issues and not regressions):
+        verdict = "INCONCLUSIVE"
+    else:
+        verdict = "REGRESSION"
+
+    return verdict, {
+        "verdict": verdict,
+        "regressions": regressions,
+        "noise_issues": noise_issues,
+        "round_issues": round_issues,
+        "configs": summary,
+    }
+
+
+def check_benchmark(evidence):
+    work = evidence / "benchmark"
+    work.mkdir()
+    with (evidence / "benchmark.log").open("x") as log:
+        os_version = run(log, ["sw_vers", "-productVersion"]).strip()
+        sdk = run(log, ["xcrun", "--sdk", "macosx", "--show-sdk-version"]).strip()
+        host_model = run(log, ["sysctl", "-n", "hw.model"]).strip()
+
+        # 1. Separate uninstrumented speed run (authoritative timing & memory)
+        speed_cmd = [
+            "env", "MTL_DEBUG_LAYER=0", "mise", "exec", "--", "odin", "test", "pixel_buffer",
+            "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
+            "-define:PIXEL_BUFFER_BATCH_BENCH=true",
+            "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch",
+            "-define:PIXEL_BUFFER_COUNTERS=false",
+            "-define:ODIN_TEST_TRACK_MEMORY=false",
+            f"-define:PIXEL_BUFFER_HOST_MODEL={host_model}",
+            f"-define:PIXEL_BUFFER_OS_VERSION=macOS_{os_version}",
+            f"-define:PIXEL_BUFFER_SDK=SDK_{sdk}",
+            "-define:PIXEL_BUFFER_FLAGS=speed_counters_false",
+            "-define:PIXEL_BUFFER_VALIDATION=metal_validation_off",
+            f"-vet-packages:{LOCAL_PACKAGES}",
+            f"-out:{work}/batch-bench-speed",
+        ]
+        speed_text = run(log, speed_cmd)
+        (work / "speed.txt").write_text(speed_text)
+
+        # 2. Separate validated accounting run (MTL_DEBUG_LAYER=1, counters + memory tracking)
+        counts_cmd = [
+            "env", "MTL_DEBUG_LAYER=1", "mise", "exec", "--", "odin", "test", "pixel_buffer",
+            "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
+            "-define:PIXEL_BUFFER_BATCH_BENCH=true",
+            "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch",
+            "-define:PIXEL_BUFFER_COUNTERS=true",
+            "-define:ODIN_TEST_TRACK_MEMORY=true",
+            f"-define:PIXEL_BUFFER_HOST_MODEL={host_model}",
+            f"-define:PIXEL_BUFFER_OS_VERSION=macOS_{os_version}",
+            f"-define:PIXEL_BUFFER_SDK=SDK_{sdk}",
+            "-define:PIXEL_BUFFER_FLAGS=speed_counters_true",
+            "-define:PIXEL_BUFFER_VALIDATION=metal_validation_on",
+            f"-out:{work}/batch-bench-counts",
+        ]
+        counts_text = run(log, counts_cmd)
+        (work / "counts.txt").write_text(counts_text)
+
+        hw_speed, memory, samples = parse_speed_output(speed_text)
+        hw_counts = parse_counts_output(counts_text)
+        require(hw_speed["device"] == hw_counts["device"] and hw_speed["pitch"] == hw_counts["pitch"],
+                f"hardware or pitch changed between speed and counts runs: {hw_speed} vs {hw_counts}")
+
+        verdict, report = evaluate_adoption(memory, samples)
+        (work / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True))
+        print("NOTE: encode_ns, commit_wait_ns, and total_ns are CPU wall-clock intervals (never GPU device time); gpu_ns is supplementary Metal GPU timestamp data.", file=log)
+        for cfg_key, cfg in report["configs"].items():
+            enc = cfg["encode_ns"]
+            cw = cfg["commit_wait_ns"]
+            tot = cfg["total_ns"]
+            mem = cfg["memory"]
+            print(
+                f"SUMMARY {cfg_key}: "
+                f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, iqr/med={enc['bat_var']:.2f}, rounds={enc['rounds_improved']}/6) | "
+                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%) | "
+                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%) | "
+                f"mem round_delta={mem['round_growth_bytes']}B destroy_delta={mem['destroy_delta_bytes']}B",
+                file=log,
+            )
+        print(f"VERDICT={verdict}", file=log, flush=True)
+        if report["regressions"]:
+            print("REGRESSIONS:", json.dumps(report["regressions"]), file=log)
+        if report["noise_issues"]:
+            print("NOISE_ISSUES:", json.dumps(report["noise_issues"]), file=log)
+        if report["round_issues"]:
+            print("ROUND_ISSUES:", json.dumps(report["round_issues"]), file=log)
+        require(verdict == "ADOPT",
+                f"benchmark gate failed with VERDICT={verdict} "
+                f"regressions={report['regressions']} noise={report['noise_issues']} rounds={report['round_issues']}")
+    return {"benchmark": "benchmark.log"}

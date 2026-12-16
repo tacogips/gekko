@@ -35,3 +35,37 @@ frame. Batching leaves the transfer cost in place.
 To repeat the comparison, use the two test_benchmark_batch builds in the
 design. The benchmark is opt-in. A successful Odin test verifies execution
 and accounting. Adoption also requires the separate timing and memory checks.
+
+## Follow-up on two Direct layers
+
+Three additional speed runs under concurrent load used the same executable.
+The following p95 values use linear interpolation in check_benchmark.py.
+GPU intervals come from the Metal command timestamps. Full-frame intervals
+also include time outside the GPU. Times are microseconds.
+
+| Run | Encode p95 | GPU p95 | Full frame p95 |
+|---|---:|---:|---:|
+| 1 | 51.39 → 35.29 | 353.34 → 323.86 | 910.63 → 874.72 |
+| 2 | 49.89 → 34.71 | 225.22 → 175.85 | 926.67 → 854.01 |
+| 3 | 48.48 → 35.29 | 221.93 → 167.12 | 926.97 → 792.05 |
+
+The initial increase in full-frame p95 did not repeat for Direct with two
+layers. All three runs still failed the overall adoption criteria. In
+particular, all three exceeded the 15% paired tail limit for commit and
+wait on Direct with one layer and Copy with one and two layers.
+
+Run the following diagnostic from the repository root to estimate timing
+variation with identical rendering in both timed arms.
+
+~~~sh
+mise exec -- python -B pixel_buffer/batch/diagnose_pairing.py
+~~~
+
+The diagnostic copies the benchmark under .raven, sends both timed arms
+through draw_region, then runs the same binary three times. It leaves the
+warmup and parity checks intact. Only the timed dispatch changes. For
+Direct with two layers the p95 of paired full-frame differences divided
+by the reference p95 was 16.6%, 56.9% and 29.6% in these control runs.
+Differences this large can occur when the two timed paths are identical.
+These measurements neither isolate the cause nor establish that the batch
+path is safe to adopt. The control cannot authorize a release.
