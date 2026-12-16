@@ -136,3 +136,31 @@ Two-layer Direct is a useful regression case. Its median encode time fell
 by about 16 µs, while the paired p95 increase in commit wait alone was
 301 µs. The sample cannot isolate the contribution of host contention.
 Retain the separate encode and commit-wait measurements in future runs.
+
+## Fourth run on December 16, 2026
+
+At 19:22 JST all Direct configurations stayed within the paired limits.
+Copy exceeded six limits across one, four and eight layers. For eight
+layers, batched commit-to-completion p95 was 3.19 times its median.
+The verdict remains INCONCLUSIVE. The one-minute host load average fell
+from 21.8 to 20.4 during timing.
+
+Times are in microseconds, sequential then batched. The paired column
+measures the p95 of the per-pair change in full-frame time.
+
+| Path | Layers | Encode median | Completion median | Completion p95 | Paired completion delta p95 |
+|---|---:|---:|---:|---:|---:|
+| Direct | 1 | 17.584 → 18.166 | 420.479 → 421.667 | 483.877 → 488.013 | +54.512 |
+| Direct | 2 | 41.541 → 29.063 | 685.333 → 629.000 | 808.029 → 781.560 | +52.724 |
+| Direct | 4 | 71.645 → 35.875 | 987.062 → 929.500 | 1495.619 → 1338.898 | +87.854 |
+| Direct | 8 | 123.230 → 42.938 | 1631.958 → 1461.708 | 2069.062 → 1790.466 | +7.228 |
+| Copy | 1 | 23.584 → 23.625 | 699.521 → 707.562 | 972.696 → 997.313 | +151.359 |
+| Copy | 2 | 52.541 → 36.709 | 1356.479 → 1300.312 | 1944.823 → 1976.746 | +230.919 |
+| Copy | 4 | 78.770 → 41.666 | 2380.938 → 2282.396 | 3147.352 → 3150.795 | +583.156 |
+| Copy | 8 | 128.833 → 48.375 | 4801.375 → 4688.000 | 8177.629 → 8674.071 | +2048.173 |
+
+Eight-layer Direct reduced median encode time by 65% and median
+full-frame time by 10%. Eight-layer Copy reduced median encode time
+by 62% but saved only 2% on the full frame. Measure upload and GPU
+queue time separately in the next Copy investigation. Keep the same
+end-to-end acceptance limits and the sequential default.
