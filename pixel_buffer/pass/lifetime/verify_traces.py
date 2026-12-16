@@ -10,14 +10,14 @@ sys.path.insert(0, str(ROOT / "pixel_buffer/region"))
 from check_traces import RAVEN, audit_quint_output, require, run
 
 SPEC = Path(__file__).with_name("scope.qnt").resolve()
-DIRECTED = {"failureTest": 10, "borrowTest": 22}
+DIRECTED = {"failureTest": 10, "borrowTest": 22, "rendererDamageTest": 15,
+            "cellDamageTest": 10}
 
 
-def audit_replay_output(output, trace_count, step_count, mode):
-    require(output.splitlines() == [
-        f"Replayed {trace_count} traces (pass-lifetime) leaks=0 bad_frees=0",
-        f"COVERAGE traces={trace_count} steps={step_count}",
-    ], f"incomplete {mode} replay")
+def require_distinct(states, seen, path):
+    key = json.dumps(states, sort_keys=True, separators=(",", ":"))
+    require(key not in seen, f"duplicate random trace {path}")
+    seen.add(key)
 
 
 def generate(work, log):
@@ -42,9 +42,11 @@ def generate(work, log):
         paths = sorted(folder.glob("*.itf.json"))
         require(len(paths) == 100, f"incomplete seed {seed}")
         counts = Counter()
+        sequences = set()
         for path in paths:
             states = load(path)
             require(len(states) == 51, f"short trace {path}")
+            require_distinct(states, sequences, path)
             for row in states[1:]:
                 action = row["act"]
                 op = action["op"]
@@ -63,7 +65,18 @@ def generate(work, log):
 
 
 def load(path):
-    obj = json.loads(path.read_bytes())
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, f"duplicate JSON key {key} in {path}")
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError(f"invalid JSON constant {value} in {path}")
+
+    obj = json.loads(path.read_bytes(), object_pairs_hook=unique_object,
+                     parse_constant=reject_constant)
     require(obj["#meta"]["status"] == "ok", str(path))
     return obj["states"]
 

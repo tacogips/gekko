@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -46,7 +47,7 @@ def table(data):
     return rows
 
 
-def verify(out):
+def verify(out, mutations_only=False):
     def run(*args, env=None):
         return subprocess.run(args, check=True, cwd=ROOT, env=env, timeout=240,
                               stdout=subprocess.PIPE).stdout
@@ -73,12 +74,13 @@ def verify(out):
         (out / (label + ".txt")).write_bytes(body)
         return table(body)
 
-    for mode in ("none", "speed"):
-        rows = evaluate(HERE, mode, mode)
-        if rows != expected:
-            key = next(k for k in expected if rows[k] != expected[k])
-            raise ValueError(f"{mode} {key} got {rows[key]} expected {expected[key]}")
-        print(mode, len(rows), "lifetime vectors matched")
+    if not mutations_only:
+        for mode in ("none", "speed"):
+            rows = evaluate(HERE, mode, mode)
+            if rows != expected:
+                key = next(k for k in expected if rows[k] != expected[k])
+                raise ValueError(f"{mode} {key} got {rows[key]} expected {expected[key]}")
+            print(mode, len(rows), "lifetime vectors matched")
 
     # Independent production mutation. A build failure, omitted row or a
     # difference in any unrelated action is a failed control.
@@ -112,6 +114,8 @@ def verify(out):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--mutations-only"]):
+        raise SystemExit("usage: verify.py [--mutations-only]")
     directory = Path(tempfile.mkdtemp(prefix="lifetime.", dir=ROOT / ".raven"))
     print(directory, flush=True)
-    verify(directory)
+    verify(directory, mutations_only=bool(sys.argv[1:]))

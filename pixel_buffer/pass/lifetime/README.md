@@ -6,11 +6,12 @@ run both commands in the checkout's isolated build environment.
 ```sh
 mise exec -- python -B pixel_buffer/pass/lifetime/verify.py
 mise exec -- python -B pixel_buffer/pass/lifetime/verify_traces.py
+mise exec -- python -B pixel_buffer/pass/lifetime/verify_pool.py
 ```
 
 The first check compares the production Odin transitions with Lean on
 48,300 keyed inputs per build and exercises the retained-end mutation.
-The second uses the Rust Quint evaluator, two directed traces and 100
+The second uses the Rust Quint evaluator, four directed traces and 100
 traces of 50 steps for each of seeds 41 and 73. It passes requests to Odin
 and checks both snapshots, return status and end consumption. The model
 derives outstanding encoder ownership from creations minus ends. Replay
@@ -21,3 +22,13 @@ Malformed and altered traces must fail between clean runs. Inspect
 These checks cover scalar admission and callback lifetime. They do not
 establish native identity, pool and command interleavings, clip geometry,
 pixel correctness or performance. The overall pass gate remains separate.
+
+The pool runner separately generates the thirteen directed pool scenarios and
+two seeded sets of random Rust traces, audits their coverage and replays the
+requests through the public decisions package in debug and speed builds. The identity and reentry scenario checks precedence and preserves a bound command without observing it. It
+checks a deliberately altered status between clean replays. Its results cover
+the production decision layer, not native command or resource behavior.
+
+The foreign-ticket directed case changes the owner on a draw request and checks
+that owner rejection precedes geometry and leaves a bound sibling intact. This
+is a synthetic foreign owner, not a model of two independently initialized pools.

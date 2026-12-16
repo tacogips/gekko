@@ -11,6 +11,25 @@ theorem membership (lo hi a b p : Int) :
   unfold left right
   omega
 
+/-- Restricting a visible interval by two clips in either order preserves
+exactly the same pixels. This also covers disjoint and empty intervals. -/
+theorem successive_clip_membership (lo hi a b c d p : Int) :
+    (left (left lo a) c ≤ p ∧ p < right (right hi b) d) ↔
+    (left (left lo c) a ≤ p ∧ p < right (right hi d) b) := by
+  simp only [left, right]
+  omega
+
+/-- Applying the axis intersection independently gives exactly the pixels in
+both the original visible rectangle and the parent rectangle. -/
+theorem rectangle_membership (lx hx ly hy ax bx ay upperY px py : Int) :
+    (left lx ax ≤ px ∧ px < right hx bx ∧
+      left ly ay ≤ py ∧ py < right hy upperY) ↔
+    ((lx ≤ px ∧ px < hx ∧ ly ≤ py ∧ py < hy) ∧
+      (ax ≤ px ∧ px < bx ∧ ay ≤ py ∧ py < upperY)) := by
+  have x := membership lx hx ax bx px
+  have y := membership ly hy ay upperY py
+  omega
+
 theorem skip_iff (lo hi a b : Int) :
     right hi b ≤ left lo a ↔ ¬ ∃ p : Int, lo ≤ p ∧ p < hi ∧ a ≤ p ∧ p < b := by
   constructor
@@ -23,6 +42,32 @@ theorem skip_iff (lo hi a b : Int) :
     intro hv
     apply h
     exact ⟨max lo a, by omega⟩
+
+/-- The two-dimensional empty-clip test skips exactly when no integer pixel
+belongs to both rectangles. This includes empty and merely touching edges. -/
+theorem rectangle_skip_iff (lx hx ly hy ax bx ay by_ : Int) :
+    (right hx bx ≤ left lx ax ∨ right hy by_ ≤ left ly ay) ↔
+    ¬ ∃ px py : Int, (lx ≤ px ∧ px < hx ∧ ly ≤ py ∧ py < hy) ∧
+      (ax ≤ px ∧ px < bx ∧ ay ≤ py ∧ py < by_) := by
+  rw [skip_iff, skip_iff]
+  constructor
+  · rintro (hx | hy) ⟨px, py, h⟩
+    · exact hx ⟨px, by omega⟩
+    · exact hy ⟨py, by omega⟩
+  · intro h
+    apply Classical.byContradiction
+    intro hn
+    have x : ∃ px : Int, lx ≤ px ∧ px < hx ∧ ax ≤ px ∧ px < bx := by
+      apply Classical.byContradiction
+      intro hx
+      exact hn (Or.inl hx)
+    have y : ∃ py : Int, ly ≤ py ∧ py < hy ∧ ay ≤ py ∧ py < by_ := by
+      apply Classical.byContradiction
+      intro hy
+      exact hn (Or.inr hy)
+    obtain ⟨px, hpx⟩ := x
+    obtain ⟨py, hpy⟩ := y
+    exact h ⟨px, py, by omega⟩
 
 theorem touching_skips (lo hi a b : Int) (edge : hi = a ∨ b = lo ∨ a = b) :
     right hi b ≤ left lo a := by
