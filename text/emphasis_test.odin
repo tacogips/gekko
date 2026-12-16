@@ -20,6 +20,9 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
+import CT "core:sys/darwin/CoreText"
 
 EMPHASIS_REQUIRE_EXTERNAL :: #config(EMPHASIS_REQUIRE_EXTERNAL, false)
 
@@ -127,7 +130,18 @@ et_line :: proc(t: ^testing.T, line: ^Line, text: string, size: f64 = 24) -> boo
 // Observable shaping state of a line: stops, carets for both affinities, a hit sweep and
 // the native identity.
 @(private)
+Et_Glyph :: struct {
+	run: int,
+	font: rawptr,
+	id: CG.Glyph,
+	x, y: f64,
+	unit: int,
+}
+
+@(private)
 Et_Snap :: struct {
+	glyphs: [dynamic]Et_Glyph,
+	prefix: [dynamic][2]int,
 	stops:   []Stop,
 	carets:  [dynamic]Caret,
 	hits:    [dynamic]Caret,
@@ -138,6 +152,26 @@ Et_Snap :: struct {
 
 @(private)
 et_snap :: proc(line: ^Line) -> (s: Et_Snap) {
+	for b, i in line.table.bytes {
+		append(&s.prefix, [2]int{b, line.table.units[i]})
+	}
+	if line.ct_line != nil {
+		runs := CT.LineGetGlyphRuns(line.ct_line)
+		for r in 0 ..< int(CF.ArrayGetCount(runs)) {
+			run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, CF.Index(r)))
+			font := CF.DictionaryGetValue(CT.RunGetAttributes(run), rawptr(CT.kFontAttributeName))
+			for i in 0 ..< int(CT.RunGetGlyphCount(run)) {
+				span := CF.Range{CF.Index(i), 1}
+				id: CG.Glyph
+				pos: CG.Point
+				unit: CF.Index
+				CT.RunGetGlyphs(run, span, &id)
+				CT.RunGetPositions(run, span, &pos)
+				CT.RunGetStringIndices(run, span, &unit)
+				append(&s.glyphs, Et_Glyph{r, font, id, f64(pos.x), f64(pos.y), int(unit)})
+			}
+		}
+	}
 	s.stops = make([]Stop, len(line.stops))
 	copy(s.stops, line.stops)
 	for st in line.stops {
@@ -159,6 +193,8 @@ et_snap :: proc(line: ^Line) -> (s: Et_Snap) {
 
 @(private)
 et_snap_destroy :: proc(s: ^Et_Snap) {
+	delete(s.glyphs)
+	delete(s.prefix)
 	delete(s.stops)
 	delete(s.carets)
 	delete(s.hits)
@@ -166,6 +202,13 @@ et_snap_destroy :: proc(s: ^Et_Snap) {
 
 @(private)
 et_snap_equal :: proc(a, b: ^Et_Snap) -> bool {
+	if len(a.glyphs) != len(b.glyphs) || len(a.prefix) != len(b.prefix) {return false}
+	for g, i in a.glyphs {
+		if g != b.glyphs[i] {return false}
+	}
+	for pair, i in a.prefix {
+		if pair != b.prefix[i] {return false}
+	}
 	if len(a.stops) != len(b.stops) || len(a.carets) != len(b.carets) || len(a.hits) != len(b.hits) {
 		return false
 	}
@@ -1419,4 +1462,82 @@ emphasis_work_report :: proc(t: ^testing.T) {
 		bitmap_destroy(&bm)
 		delete(probe.events)
 	}
+}
+
+// A style change inside an actual ligature cannot create another glyph.
+// The lead scalar owns both the color and the two synthetic strikes.
+@(test)
+emphasis_ligature_owner :: proc(t: ^testing.T) {
+	for family in ([?]string{"Hoefler Text", "Palatino", "Baskerville", "Didot", "Times New Roman", "Georgia", ""}) {
+		for text in ([?]string{"fi", "fl"}) {
+			line: Line
+			if line_init(&line, text, family, 64) != .None {continue}
+			defer line_destroy(&line)
+			before := et_snap(&line)
+			defer et_snap_destroy(&before)
+			if len(before.glyphs) != 1 {continue}
+			g := before.glyphs[0]
+			if !testing.expect(t, g.unit == 0 && g.id != 0 && g.font != nil, "valid ligature owner") {return}
+			for scale in ([?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}) {
+				ref, split: Bitmap
+				defer bitmap_destroy(&ref)
+				defer bitmap_destroy(&split)
+				whole := [?]Emphasis_Run{{0, 2, ET_RED, {.Bold, .Oblique}}}
+				parts := [?]Emphasis_Run{{0, 1, ET_RED, {.Bold, .Oblique}}, {1, 2, ET_BLUE, {}}}
+				testing.expect_value(t, rasterize_emphasized(&ref, &line, ET_CLEAR, whole[:], scale), Error.None)
+				testing.expect_value(t, rasterize_emphasized(&split, &line, ET_CLEAR, parts[:], scale), Error.None)
+				testing.expectf(t, len(ref.pixels) > 0 && et_same(&ref, &split), "%s %s %v: split ligature", family, text, scale)
+			}
+			after := et_snap(&line)
+			defer et_snap_destroy(&after)
+			testing.expect(t, et_snap_equal(&before, &after), "ligature unchanged")
+			return
+		}
+	}
+	testing.expect(t, false, "no confirmed system ligature")
+}
+
+@(test)
+emphasis_rtl_owner :: proc(t: ^testing.T) {
+	line: Line
+	if !et_line(t, &line, "abc שלום def", 48) {return}
+	defer line_destroy(&line)
+	before := et_snap(&line)
+	defer et_snap_destroy(&before)
+	// ASCII prefix occupies four UTF-16 units. Confirm descending indices
+	// in the same native run, with the whole run displaced from the origin.
+	first, last := -1, -1
+	for g, i in before.glyphs {
+		if g.unit == 4 {first = i}
+		if g.unit == 7 {last = i}
+	}
+	if !testing.expect(t, first > last && last >= 0, "descending native glyph indices") {return}
+	a, b := before.glyphs[first], before.glyphs[last]
+	testing.expect(t, a.run == b.run && a.run > 0 && a.x > b.x && b.x > 0, "offset RTL run")
+	for scale in ([?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}) {
+		for swap in ([?]bool{false, true}) {
+			bm: Bitmap
+			defer bitmap_destroy(&bm)
+			left, right := ET_BLUE, ET_RED
+			if swap {left, right = right, left}
+			runs := [?]Emphasis_Run{{4, 6, right, {.Bold}}, {10, 12, left, {.Oblique}}}
+			if !testing.expect_value(t, rasterize_emphasized(&bm, &line, ET_CLEAR, runs[:], scale), Error.None) {continue}
+			lo, hi := bm.width, -1
+			for y in 0 ..< bm.height {
+				for x in 0 ..< bm.width {
+					o := y * bm.stride + 4*x
+					if bm.pixels[o+3] < 192 {continue}
+					if (bm.pixels[o+2] > bm.pixels[o]) != swap {
+						lo = min(lo, x)
+					} else {
+						hi = max(hi, x)
+					}
+				}
+			}
+			testing.expectf(t, lo < bm.width && hi >= 0 && lo > hi, "RTL order at %v swap %v", scale, swap)
+		}
+	}
+	after := et_snap(&line)
+	defer et_snap_destroy(&after)
+	testing.expect(t, et_snap_equal(&before, &after), "RTL layout unchanged")
 }

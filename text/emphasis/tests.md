@@ -2,6 +2,29 @@
 
 ## Independent checks on 2026-12-16
 
+The 113-test snapshot before the negative-bearing and shaping additions
+passed all 31 verification commands, including debug, speed and bare runs.
+The current candidate requires its own full run and Neon review.
+
+### Added native checks
+
+* Debug and speed builds passed the three shaping tests. Each snapshot
+  records glyph IDs, run identity by index, font pointers, native positions,
+  UTF-16 indices, byte prefixes, stops, carets and hit tests. A confirmed
+  single-glyph ligature survives a style change inside the pair. A Hebrew
+  run after a Latin prefix has descending logical indices and reverses
+  the positions of the colored stems when the colors swap.
+* Metal validation passed in both builds with bold alone and combined with
+  shear. The bold-only sample must gain coverage without tilting.
+* Both builds passed full BGRA comparisons against two independently drawn
+  Core Text masks. Each side must contain solid overlap and single-strike
+  fringe pixels for upright and oblique text at three scales. The permitted
+  channel error is two levels on the 0–255 scale.
+* Both builds passed edge fixtures covering a left descender, first and last stems, a clear
+  override crossed by adjacent oblique bold ink and translucent emoji.
+
+### Model and replay coverage
+
 * Raven audited 83 theorems across 147 declarations in `Emphasis.lean` after
   the additional projection, stop scanning, tiling, strike and allocation proofs. Lean 4.36.0
   accepted the file with warnings treated as errors. The audit reported only
@@ -54,6 +77,5 @@ under `.raven`. Only a complete successful run establishes a gate pass.
 Run `mise run test` for integration. The checks above are component results.
 
 The proof assumes valid line tables and uses exact coordinates. Pixel output,
-Core Text shaping and floating-point rounding require native checks. The
-remaining review includes shaping, alpha and bold-only GPU fixtures.
+Core Text shaping and floating-point rounding require native checks.
 The plan_agrees theorem compares visible flags with a nonterminal stop scan.

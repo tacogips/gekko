@@ -480,7 +480,7 @@ emphasis_neighbor_unchanged :: proc(t: ^testing.T) {
 // Ink box (pen-relative, inclusive) of the original line drawn with `CT.LineDraw` once per
 // offset under shear `k`, on a canvas much larger than any overhang.
 @(private = "file")
-reference_box :: proc(line: ^Line, scale: [2]f64, k: f64, offsets: []f64) -> (x0, y0, x1, y1: int, ok: bool) {
+reference_box :: proc(line: ^Line, scale: [2]f64, k: f64, offsets: []f64, snapshot: ^Bitmap = nil) -> (x0, y0, x1, y1: int, ok: bool) {
 	margin := 200
 	m := line.metrics
 	w := int(m.advance * scale.x) + 2 * margin
@@ -516,6 +516,10 @@ reference_box :: proc(line: ^Line, scale: [2]f64, k: f64, offsets: []f64) -> (x0
 	CG.ContextRelease(ctx)
 	x0, y0, x1, y1 = max(int), max(int), min(int), min(int)
 	pen_row := h - base
+	if snapshot != nil {
+		view := Bitmap{pixels = pixels, width = w, height = h, stride = 4*w, left = -margin, top = -pen_row}
+		snapshot^ = ink_snapshot(&view)
+	}
 	for y in 0 ..< h {
 		for x in 0 ..< w {
 			if pixels[(y * w + x) * 4 + 3] > 0 {
@@ -532,7 +536,7 @@ reference_box :: proc(line: ^Line, scale: [2]f64, k: f64, offsets: []f64) -> (x0
 
 @(test)
 emphasis_overhang_matches_reference :: proc(t: ^testing.T) {
-	texts := [?]string{"Hello jgy fl", "Typography Qy", "日本語 jp"}
+	texts := [?]string{"jgy", "Hello jgy fl", "Typography Qy", "日本語 jp"}
 	for text in texts {
 		line: Line
 		if !et_line(t, &line, text, 30) {continue}
@@ -672,21 +676,27 @@ emphasis_alpha_rules :: proc(t: ^testing.T) {
 	emoji: Line
 	if et_line(t, &emoji, "😀", 48) {
 		defer line_destroy(&emoji)
-		eb: Bitmap
-		defer bitmap_destroy(&eb)
-		runs_e := []Emphasis_Run{{0, len(emoji.text), RED, {.Bold}}}
-		testing.expect_value(t, rasterize_emphasized(&eb, &emoji, RED, runs_e, {1, 1}), Error.None)
-		testing.expect(t, et_premultiplied(&eb), "emoji premultiplied")
-		colored := false
-		for y in 0 ..< eb.height {
-			for x in 0 ..< eb.width {
-				o := y * eb.stride + 4 * x
-				if eb.pixels[o + 1] > 0 && eb.pixels[o] != eb.pixels[o + 2] {
-					colored = true
+		for flags in ([?]Emphasis_Flags{{.Bold}, {.Oblique}, {.Bold, .Oblique}}) {
+			tint := RED
+			if .Oblique in flags {tint[3] = 0.5}
+			eb: Bitmap
+			defer bitmap_destroy(&eb)
+			runs_e := []Emphasis_Run{{0, len(emoji.text), tint, flags}}
+			testing.expect_value(t, rasterize_emphasized(&eb, &emoji, tint, runs_e, {1, 1}), Error.None)
+			testing.expect(t, et_premultiplied(&eb), "emoji premultiplied")
+			colored := false
+			for y in 0 ..< eb.height {
+				for x in 0 ..< eb.width {
+					o := y * eb.stride + 4 * x
+					if eb.pixels[o + 1] > 0 && eb.pixels[o] != eb.pixels[o + 2] {
+						colored = true
+					}
 				}
 			}
+			testing.expect(t, colored, "emoji keeps native colors")
+			peak := max_alpha(&eb, eb.left, eb.left + eb.width - 1)
+			testing.expect(t, abs(int(peak) - int(tint[3]*255 + 0.5)) <= 2, "emoji opacity")
 		}
-		testing.expect(t, colored, "emoji keeps native colors")
 	}
 }
 
@@ -730,6 +740,12 @@ render_one :: proc(t: ^testing.T, g: ^Gpu, w, h: int, clear: MTL.ClearColor, d: 
 
 @(test)
 emphasis_gpu_readback :: proc(t: ^testing.T) {
+	emphasis_stem_readback(t, {.Bold})
+	emphasis_stem_readback(t, {.Bold, .Oblique})
+}
+
+@(private = "file")
+emphasis_stem_readback :: proc(t: ^testing.T, weight: Emphasis_Flags) {
 	g: Gpu
 	if !gpu_init(t, &g) {return}
 	defer gpu_destroy(&g)
@@ -741,6 +757,7 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 		line: Line
 		if !et_line(t, &line, STEMS, STEM_SIZE) {continue}
 		runs := stem_runs()
+		runs[1].flags = weight
 		plain, em: Bitmap
 		perr := rasterize(&plain, &line, RED, scale)
 		eerr := rasterize_emphasized(&em, &line, RED, runs[:], scale)
@@ -796,6 +813,10 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 			if !testing.expectf(t, len(cl) == 5, "x%d readback stems: %d", factor, len(cl)) {continue}
 			for i in ([?]int{1, 3}) {
 				measured, predicted, ok := stem_slant(&ve, &vp, cl[:], i, scale)
+				if i == 3 && .Oblique not_in weight {
+					testing.expectf(t, ok && abs(measured) <= 0.25, "gpu x%d bold-only stem slanted by %.2f", factor, measured)
+					continue
+				}
 				testing.expectf(t, ok && predicted > 4 && abs(measured - predicted) <= 2.5, "gpu x%d slant centroid stem %d: %.2f vs %.2f", factor, i, measured, predicted)
 			}
 			added, expected, hi_expected, wok := stem_weight(&ve, &vp, cl[:], 3, scale, STEM_SIZE)
@@ -818,5 +839,103 @@ emphasis_gpu_readback :: proc(t: ^testing.T) {
 			// The emphasized sprite is padded, not trimmed: its box is no smaller than plain.
 			testing.expect(t, ref_e.width >= ref_p.width && ref_e.left <= ref_p.left, "padded sprite box")
 		}
+	}
+}
+
+// Two well-separated stems keep the masks independent of the span walker.
+// Compare every BGRA byte, including edges reached by only one strike.
+@(test)
+emphasis_alpha_masks :: proc(t: ^testing.T) {
+	line: Line
+	if !et_line(t, &line, "I     I", 48) {return}
+	defer line_destroy(&line)
+	for scale in ([?][2]f64{{1, 1}, {2, 2}, {1.25, 1.5}}) {
+		for slanted in ([?]bool{false, true}) {
+			flags := Emphasis_Flags{.Bold}
+			if slanted {flags += {.Oblique}}
+			k := DESIGN_SHEAR if slanted else 0.0
+			masks: [2]Bitmap
+			defer delete(masks[0].pixels)
+			defer delete(masks[1].pixels)
+			for off, i in ([2]f64{0, design_bold(48)}) {
+				_, _, _, _, ok := reference_box(&line, scale, k, []f64{off}, &masks[i])
+				if !testing.expect(t, ok, "independent strike missing") {return}
+			}
+			for common in ([?]bool{true, false}) {
+				left := [4]f32{1, 0, 0, 0.5}
+				right := [4]f32{0, 0, 1, 0.5 if common else 0.75}
+				bm: Bitmap
+				defer bitmap_destroy(&bm)
+				runs := []Emphasis_Run{{0, 1, left, flags}, {6, 7, right, flags}}
+				if !testing.expect_value(t, rasterize_emphasized(&bm, &line, left, runs, scale), Error.None) {continue}
+				split := int(line.metrics.advance * scale.x / 2)
+				overlap, fringe: [2]int
+				worst := 0
+				for y in bm.top ..< bm.top + bm.height {
+					for x in bm.left ..< bm.left + bm.width {
+						u := f64(ink_px(&masks[0], x, y)[3]) / 255
+						v := f64(ink_px(&masks[1], x, y)[3]) / 255
+						side := int(x >= split)
+						if u == 1 && v == 1 {overlap[side] += 1}
+						if (u == 0) != (v == 0) {fringe[side] += 1}
+						a := f64(left[3] if side == 0 else right[3])
+						p := 1 - math.sqrt(1 - a)
+						cov := a * (1 - (1-u)*(1-v)) if common else 1 - (1-p*u)*(1-p*v)
+						expected := int(math.round(255 * cov))
+						for byte_value, c in ink_px(&bm, x, y) {
+							want := expected if c == 3 || c == 2 - 2*side else 0
+							worst = max(worst, abs(int(byte_value) - want))
+						}
+					}
+				}
+				for side in 0 ..< 2 {
+					testing.expect(t, overlap[side] > 0 && fringe[side] > 0, "missing overlap or fringe")
+				}
+				testing.expectf(t, worst <= 2, "%v shear %v common %v: largest channel error %d", scale, k, common, worst)
+			}
+		}
+	}
+}
+
+@(test)
+emphasis_ink_edges :: proc(t: ^testing.T) {
+	for scale in TEST_SCALES {
+		s: Stems
+		sb := STEM_BYTE
+		runs := []Emphasis_Run{{sb[0], sb[0]+1, RED, {.Bold}}, {sb[4], sb[4]+1, RED, {.Oblique}}}
+		if !stems_init(t, &s, scale, runs) {continue}
+		defer stems_destroy(&s)
+		slope, _, valid := stem_slant(&s.em, &s.plain, s.cl[:], 0, scale)
+		testing.expect(t, valid && abs(slope) <= 0.25, "bold-only first stem stays vertical")
+		added, expected, upper, ok := stem_weight(&s.em, &s.plain, s.cl[:], 0, scale, STEM_SIZE)
+		testing.expect(t, ok && added >= 0.7*expected && added <= 1.3*upper, "bold-only weight")
+		measured, predicted, visible := stem_slant(&s.em, &s.plain, s.cl[:], 4, scale)
+		testing.expect(t, visible && predicted > 4 && abs(measured-predicted) <= 2, "last stem slants")
+		diff := 0
+		for y in s.plain.top ..< s.plain.top+s.plain.height {
+			for x in s.cl[1].x-1 ..= s.cl[1].y+1 {
+				if ink_px(&s.em, x, y) != ink_px(&s.plain, x, y) {diff += 1}
+			}
+		}
+		testing.expect_value(t, diff, 0)
+	}
+}
+
+@(test)
+emphasis_transparent_neighbor :: proc(t: ^testing.T) {
+	line: Line
+	if !et_line(t, &line, "TI", 64) {return}
+	defer line_destroy(&line)
+	if !testing.expect_value(t, len(line.stops), 3) {return}
+	for scale in TEST_SCALES {
+		ref, got: Bitmap
+		defer bitmap_destroy(&ref)
+		defer bitmap_destroy(&got)
+		runs := []Emphasis_Run{{0, 1, RED, {.Oblique, .Bold}}, {1, 2, {}, {.Bold}}}
+		testing.expect_value(t, rasterize_emphasized(&ref, &line, {}, runs[:1], scale), Error.None)
+		testing.expect_value(t, rasterize_emphasized(&got, &line, RED, runs, scale), Error.None)
+		testing.expect(t, et_same(&ref, &got), "transparent override must not erase neighboring ink")
+		boundary := int(math.ceil(line.stops[1].primary * scale.x))
+		testing.expect(t, max_alpha(&got, boundary, got.left+got.width-1) > 0, "ink crosses caret")
 	}
 }

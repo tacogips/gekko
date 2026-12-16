@@ -1,6 +1,6 @@
-# Optimization and Verification Evidence: Inline Emphasis
+# Inline emphasis profiling baseline
 
-Independent inspection, profiling, targeted hardening, and full verification of `rasterize_emphasized` in [text/emphasis.odin](../emphasis.odin) against [design.md](design.md), [design-review.md](design-review.md), and [review.md](review.md).
+The measurements below predate the dispatch extraction and extended proof and readback checks. See [tests.md](tests.md) for current coverage. The original pass covered independent inspection, profiling, targeted hardening, and verification of `rasterize_emphasized` in [text/emphasis.odin](../emphasis.odin) against [design.md](design.md), [design-review.md](design-review.md), and [review.md](review.md).
 
 ## Machine, Toolchain, and Measurement Setup
 
@@ -108,68 +108,9 @@ Source: `.raven/text-emphasis-check.wxgy3iji/bench/work-counts.txt` (log `013-od
 
 Every line allocates exactly 1 bitmap (`bitmaps = 1`), inspects each glyph once, issues `draws == strikes <= 2 * glyphs`, achieves the exact 3.00 lookup-step/glyph floor on sequential runs (`normal`, `dense`, `japanese`, plus the 300-glyph leading-gap fixture at 900 steps), and uses `0` scratch bytes when Core Text exposes direct index pointers (and one `96`-byte buffer for `max_glyphs = 12` on `mixed` where a native run requires copy).
 
-## Complete Verification Evidence
+## Reproduction
 
-Full foreground gate command:
-
-```sh
-mise exec -- python -B text/emphasis/check.py 2>&1 | tee .raven/text-emphasis-check.log; exit ${pipestatus[1]}
-```
-
-* **Overall exit**: `0` (`EMPHASIS CHECK PASS`)
-* **Combined log**: `.raven/text-emphasis-check.log`
-* **Evidence directory**: `.raven/text-emphasis-check.wxgy3iji`
-* **Manifest**: `.raven/text-emphasis-check.wxgy3iji/manifest.json` (`complete: true`, `overall_exit: 0`)
-
-### Coverage Summary
-
-* **Production closure**: `['metal', 'text']` before and after build; `otool -L` on consumer links only `/System/Library/Frameworks/{CoreFoundation,CoreGraphics,CoreText,Foundation}` and `/usr/lib/libSystem.B.dylib`; negative private-access compile fails specifically on `text.emph_box`.
-* **Lean proof & vectors**: 33 theorems audited clean (`0` warnings, no `sorry`/axioms); 2,052 independent vectors (`box`: 520, `grp`: 1,368, `proj`: 153, `flags`: 11) matched field-for-field in both debug and speed builds.
-* **Quint model & replay**: Typecheck passed; Rust evaluator generated 12 directed traces + 100 random traces (seed `12345`, max 32 steps, invariant `safe`); all 112 traces / 3,369 steps replayed field-for-field in both debug and speed builds.
-* **Odin tests**: All 109 tests in `text` (including the stricter review-repair assertions in `emphasis_ink_test.odin` and `emphasis_test.odin`) passed in `debug`, `speed`, and `bare` builds with `-vet`, `ODIN_TEST_TRACK_MEMORY=true`, `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`, and `MTL_DEBUG_LAYER=1` (`Metal API Validation Enabled`, zero leaks or validation errors). `tests/imports` and `text/emphasis/consumer` passed.
-* **Mutants (unmodified baseline passed 3/3 first, single-threaded `ODIN_TEST_THREADS=1`)**:
-  * `mutant-slant` (`exit=1`, `023-mutant-slant.log`): `emphasis_ink_slant()` — `slant centroid: scale [1, 1] stem 1 measured 0.00 predicted 5.20`
-  * `mutant-weight` (`exit=1`, `024-mutant-weight.log`): `emphasis_ink_weight()` — `weight coverage: scale [1, 1] bold stem added 0.12 expected 34.00..34.00`
-  * `mutant-stale` (`exit=1`, `025-mutant-stale.log`): `emphasis_neighbor_unchanged()` — `neighbor pixels: scale [1, 1] upright stem 0 has 71 changed pixels`
-* **Controls**:
-  * Vector comparator control rejected exact `case box 0 field w: Lean '13' Odin '12'`
-  * Trace comparator control rejected exact `trace 55 step 1 field cursor`
-  * Proof control baseline passed (`026-control-theorem-baseline.log`, `exit=0`), falsified theorem rejected inside `limit_ok` at `Emphasis.lean:155` (`027-control-theorem-mutant.log`, `exit=1`)
-
-### Open Review Scope Note
-
-This optimization pass kept independent test files, `check.py`, Lean proofs, and Quint specs unchanged. All source edits from `implement`'s repair round (strict `w_em > w_up`, exact `et_same` combining-mark check, exact direct-mode allocation count, `-Inf`/destroyed-line/precedence validation, and `ODIN_TEST_THREADS=1` mutant execution) have now been compiled and verified cleanly in `.raven/text-emphasis-check.wxgy3iji`. The remaining unimplemented acceptance-test, proof, Quint, and control-harness gaps documented in [review.md](review.md) and [implementation.md](implementation.md) remain open for the test/implementation stages.
-
-### Command Log Index (`.raven/text-emphasis-check.wxgy3iji/logs/`)
-
-| # | Command | Exit | Expected | Log |
-| --- | --- | ---: | --- | --- |
-| 001 | `odin-version` | 0 | pass | `001-odin-version.log` |
-| 002 | `lean-version` | 0 | pass | `002-lean-version.log` |
-| 003 | `quint-version` | 0 | pass | `003-quint-version.log` |
-| 004 | `sw-vers` | 0 | pass | `004-sw-vers.log` |
-| 005 | `machine` | 0 | pass | `005-machine.log` |
-| 006 | `closure-before-build` | 0 | pass | `006-closure-before-build.log` |
-| 007 | `lean-prove` | 0 | pass | `007-lean-prove.log` |
-| 008 | `lean-olean` | 0 | pass | `008-lean-olean.log` |
-| 009 | `lean-vectors` | 0 | pass | `009-lean-vectors.log` |
-| 010 | `quint-typecheck` | 0 | pass | `010-quint-typecheck.log` |
-| 011 | `quint-test-directed` | 0 | pass | `011-quint-test-directed.log` |
-| 012 | `quint-run-random` | 0 | pass | `012-quint-run-random.log` |
-| 013 | `odin-test-debug` | 0 | pass | `013-odin-test-debug.log` |
-| 014 | `odin-test-speed` | 0 | pass | `014-odin-test-speed.log` |
-| 015 | `odin-test-bare` | 0 | pass | `015-odin-test-bare.log` |
-| 016 | `closure-after-build` | 0 | pass | `016-closure-after-build.log` |
-| 017 | `odin-test-imports` | 0 | pass | `017-odin-test-imports.log` |
-| 018 | `consumer-build` | 0 | pass | `018-consumer-build.log` |
-| 019 | `consumer-run` | 0 | pass | `019-consumer-run.log` |
-| 020 | `otool-consumer` | 0 | pass | `020-otool-consumer.log` |
-| 021 | `negative-private-access` | 1 | fail | `021-negative-private-access.log` |
-| 022 | `mutant-baseline` | 0 | pass | `022-mutant-baseline.log` |
-| 023 | `mutant-slant` | 1 | fail | `023-mutant-slant.log` |
-| 024 | `mutant-weight` | 1 | fail | `024-mutant-weight.log` |
-| 025 | `mutant-stale` | 1 | fail | `025-mutant-stale.log` |
-| 026 | `control-theorem-baseline` | 0 | pass | `026-control-theorem-baseline.log` |
-| 027 | `control-theorem-mutant` | 1 | fail | `027-control-theorem-mutant.log` |
-| 028 | `bench-build` | 0 | pass | `028-bench-build.log` |
-| 029 | `bench-run` | 0 | pass | `029-bench-run.log` |
+Run `mise run verify:text-emphasis` on macOS. Inspect the new manifest and
+the log entries for the benchmark, work counts, mutation controls and native
+test runs. The earlier timing sample above is historical. Its timings do
+not establish performance under concurrent verification workloads.
