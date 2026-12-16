@@ -353,6 +353,9 @@ main :: proc() {
 	if len(os.args) < 2 {os.exit(2)}
 	code := q.run_cli(driver())
 	if code != 0 {os.exit(code)}
-	if traces == 0 || cur_steps == 0 {os.exit(1)}
+	if traces == 0 || cur_steps == 0 {
+		fmt.eprintln("region: no transitions")
+		os.exit(1)
+	}
 	fmt.printfln("COVERAGE traces=%d steps=%d", traces, steps)
 }
