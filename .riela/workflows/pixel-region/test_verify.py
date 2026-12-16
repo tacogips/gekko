@@ -22,7 +22,7 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "exit", "stale", "empty", "duplicate", "missing", "skip", "outside"):
+            for case in ("valid", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside"):
                 calls = []
 
                 def run(command, *, env, **kwargs):
@@ -46,13 +46,16 @@ def main():
                             "complete": True, "failures": [], "stages": stages,
                             "skipped": ["native"] if case == "skip" else [],
                         }))
-                    return subprocess.CompletedProcess(command, 1 if case == "exit" and len(calls) == 2 else 0)
+                    fail_at = {"build": 1, "exit": 2, "regression": 3}.get(case)
+                    return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
                 with patch("subprocess.run", run), contextlib.redirect_stdout(output):
                     runpy.run_path(str(verify), run_name="__main__")
                 gate = json.loads(output.getvalue())
-                if gate["passed"] is not (case == "valid") or len(calls) != (2 if case == "exit" else 3):
+                expected = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/region/check.py'], ['mise', 'run', 'verify:pixel-buffer']]
+                limit = 1 if case == "build" else 3 if case in ("valid", "regression") else 2
+                if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

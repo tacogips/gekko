@@ -11,7 +11,8 @@ name = Path(__file__).parent.name
 base = root / ".raven"
 base.mkdir(exist_ok=True)
 log = base / (name + "-workflow.log")
-commands = [['mise', 'run', 'build:raven'], ['mise', 'run', 'verify:pixel-buffer'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/region/check.py']]
+commands = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/region/check.py']]
+regression = ['mise', 'run', 'verify:pixel-buffer']
 groups = set("lean vectors quint replay debug speed deps native mutations benchmark".split())
 passed = False
 with log.open("w") as out:
@@ -46,7 +47,12 @@ with log.open("w") as out:
                 if not info.st_size or info.st_ino in seen:
                     raise ValueError("empty or duplicate evidence for " + key)
                 seen.add(info.st_ino)
-            passed = True
+            # Do not spend a full native regression run on incomplete feature work.
+            print(regression, file=out, flush=True)
+            status = subprocess.run(regression, env=dict(os.environ, MISE_JOBS="1"),
+                                    stdout=out, stderr=subprocess.STDOUT).returncode
+            print("exit", status, file=out, flush=True)
+            passed = status == 0
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(error, file=out)
 print(json.dumps(dict(passed=passed, log=str(log))))
