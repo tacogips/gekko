@@ -11,10 +11,23 @@ from check_native import (
     CONSUMER_CASES,
     audit_consumer_output,
     audit_otool_output,
+    audit_probe_output,
 )
 
 
 class NativeAuditTest(unittest.TestCase):
+    def test_import_only_probe_has_no_command_or_cache_activity(self):
+        good = ("VALIDATION device_class=MTLDebugDevice command_class=none\n"
+                "PROBE ok=true cache_made=0\n")
+        audit_probe_output(good)
+        for bad in (good + good, good.replace("=none", "=MTLDebugCommandBuffer"),
+                    good.replace("=0", "=01"), good.replace("true", "false"),
+                    good.replace("MTLDebugDevice", "notMTLDebugDevice"),
+                    good + "PROBE ok=false cache_made=1\n",
+                    good + "MTLDebugTexture validation error: bad input\n"):
+            with self.assertRaises(ValueError):
+                audit_probe_output(bad)
+
     def _clean_consumer(self):
         lines = [
             "VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer",

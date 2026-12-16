@@ -271,6 +271,15 @@ def check_closure(log, label, entry, expected, forbid):
     print(f"CLOSURE {label} exact={sorted(got)}", file=log, flush=True)
 
 
+def audit_probe_output(text):
+    # The import-only probe creates a device but never creates a command.
+    # It must not satisfy the stricter draw-consumer evidence requirement.
+    check_validation_output(text, "probe-nocnt", require_debug=True, require_cmd=False)
+    records = [line for line in text.splitlines() if line.lstrip().startswith(("VALIDATION", "PROBE"))]
+    require(records == ["VALIDATION device_class=MTLDebugDevice command_class=none",
+                        "PROBE ok=true cache_made=0"], f"invalid telemetry-off probe: {records}")
+
+
 def check_deps(evidence):
     """Verify exact closures, otool allowlists, caller purity, negative visibility probes, and telemetry-off builds."""
     work = evidence / "deps"
@@ -308,8 +317,8 @@ def check_deps(evidence):
         )
         run(log, ["mise", "exec", "--", "odin", "check", pos_dir, "-collection:gekko=.", "-no-entry-point"])
 
-        for sym in ALL_PRIVATE_NAMES:
-            neg_dir = work / f"neg-{sym}"
+        for idx, sym in enumerate(ALL_PRIVATE_NAMES):
+            neg_dir = work / f"neg-{idx:02d}-{sym}"
             neg_dir.mkdir()
             (neg_dir / "main.odin").write_text(
                 f'package main\nimport pb "gekko:pixel_buffer"\nmain :: proc() {{ _ = pb.{sym} }}\n'
@@ -352,9 +361,7 @@ def check_deps(evidence):
             otool_check(log, name, "speed", out_bin, headless=False)
             if name == "probe-nocnt":
                 probe_out = run(log, [out_bin], env=NATIVE_ENV, timeout=600)
-                check_validation_output(probe_out, "probe-nocnt", require_debug=True)
-                require("PROBE ok=true" in probe_out and "cache_made=0" in probe_out,
-                        f"telemetry-off probe failed: {probe_out}")
+                audit_probe_output(probe_out)
         print("TELEMETRY_OFF all_builds_and_probe=ok", file=log, flush=True)
     return {"deps": log_rel}
 

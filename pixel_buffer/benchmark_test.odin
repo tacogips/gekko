@@ -933,10 +933,8 @@ opt_run_group :: proc(t: ^testing.T, f: ^gt.Fixture, size: [2]int, src: rawptr, 
 		hw_bytes := nat.staging.high_water_bytes
 		idle_bytes := nat.staging.idle_bytes
 		mem_hw := gt.memory(f)
-		when COUNTERS {
-			testing.expect(t, hw_entries <= u64(cfg.capacity))
-			testing.expect(t, idle_bytes <= dec.COPY_IDLE_MAX_BYTES)
-		}
+		testing.expect(t, hw_entries <= u64(cfg.capacity))
+		testing.expect(t, idle_bytes <= dec.COPY_IDLE_MAX_BYTES)
 		fmt.printfln(
 			"OPT_HIGHWATER group=%s arm=%s capacity=%d staging_hw_entries=%d staging_hw_bytes=%d idle_bytes=%d mem_high_water=%d",
 			cfg.group, cfg.label, cfg.capacity, hw_entries, hw_bytes, idle_bytes, mem_hw.device_allocated,

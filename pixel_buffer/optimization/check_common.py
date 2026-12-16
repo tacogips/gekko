@@ -126,17 +126,23 @@ def run(log, argv, cwd=ROOT, expected=0, timeout=1800, env=None):
     return output
 
 
-def check_validation_output(text, label, require_debug=True):
+def check_validation_output(text, label, require_debug=True, require_cmd=True):
     """Reject Metal validation diagnostics and require MTLDebug* class evidence."""
     hits = [line for line in text.splitlines() if VALIDATION_DIAG.search(line)]
     require(not hits, f"{label}: Metal validation diagnostics: {hits[:5]}")
     lines = re.findall(r"^VALIDATION device_class=(\S+) command_class=(\S+)$", text, re.M)
     if require_debug:
         require(bool(lines), f"{label}: missing VALIDATION class evidence line")
-        require(
-            any("MTLDebug" in dev and "MTLDebug" in cmd for dev, cmd in lines),
-            f"{label}: Metal validation not active: {lines}",
-        )
+        if require_cmd:
+            require(
+                any("MTLDebug" in dev and "MTLDebug" in cmd for dev, cmd in lines),
+                f"{label}: Metal validation not active (device+cmd): {lines}",
+            )
+        else:
+            require(
+                any("MTLDebug" in dev for dev, _ in lines),
+                f"{label}: Metal validation not active (device): {lines}",
+            )
     return lines
 
 
