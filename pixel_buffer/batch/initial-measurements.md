@@ -164,3 +164,28 @@ full-frame time by 10%. Eight-layer Copy reduced median encode time
 by 62% but saved only 2% on the full frame. Measure upload and GPU
 queue time separately in the next Copy investigation. Keep the same
 end-to-end acceptance limits and the sequential default.
+
+## Fifth run on December 16, 2026
+
+The result was inconclusive. One-minute host load averaged 16.23 before
+the speed test and 14.23 afterward. The spread of encode times exceeded
+the noise limit for eight Direct layers and all four Copy configurations.
+Times are microseconds. The final column is the 95th percentile of the
+within-pair difference in full-frame time.
+
+| Path | Layers | Encode median | Completion median | Completion p95 | Paired completion delta p95 |
+|---|---:|---:|---:|---:|---:|
+| Direct | 1 | 7.458 → 7.604 | 364.854 → 363.916 | 533.646 → 526.394 | +77.963 |
+| Direct | 2 | 14.375 → 7.750 | 514.562 → 469.542 | 601.582 → 542.756 | +1.808 |
+| Direct | 4 | 29.730 → 9.084 | 692.146 → 600.084 | 842.427 → 717.841 | +7.764 |
+| Direct | 8 | 68.062 → 13.980 | 1313.521 → 1050.438 | 1816.869 → 1505.340 | -2.629 |
+| Copy | 1 | 17.438 → 18.083 | 673.020 → 682.542 | 937.211 → 922.116 | +174.403 |
+| Copy | 2 | 25.000 → 14.688 | 984.354 → 961.313 | 1923.340 → 1688.868 | +354.881 |
+| Copy | 4 | 54.562 → 24.708 | 2113.834 → 1961.834 | 2955.317 → 2767.827 | +586.771 |
+| Copy | 8 | 93.230 → 28.021 | 3894.021 → 3690.937 | 5309.413 → 5621.258 | +953.898 |
+
+Eight Direct layers saved 263 µs at the full-frame median. For eight
+Copy layers, the median fell by 203 µs while the p95 rose by 312 µs.
+Keep sequential rendering as the default. Device memory stayed flat
+across rounds. After teardown, Direct with one layer showed a 720 KiB
+increase and all other cases returned to baseline.
