@@ -60,8 +60,6 @@ def make_synthetic_benchmark(
                 if bad_rounds_n2 and path == "Direct" and n == 2 and r in (0, 1):
                     # 2 of 6 rounds fail bat < seq -> only 4/6 rounds improved
                     be = [seq_enc_map[n] + 500 for _ in range(cb.PAIRS_PER_ROUND)]
-                    if r == 0:
-                        pass
                 scw = [500_000 + (j % 7) * 500 for j in range(cb.PAIRS_PER_ROUND)]
                 bcw = [500_000 + (j % 7) * 500 for j in range(cb.PAIRS_PER_ROUND)]
                 if commit_reg and path == "Copy" and n == 4:
@@ -307,6 +305,21 @@ class TestBenchmarkVerdicts(unittest.TestCase):
         verdict, rep = cb.evaluate_adoption(mem, samp)
         self.assertEqual(verdict, "REGRESSION")
         self.assertTrue(any("Copy_2 total_ns pooled p95" in issue for issue in rep["regressions"]))
+
+    def test_noise_never_suppresses_tail_diagnostics(self):
+        for metric in ("encode_ns", "commit_wait_ns", "total_ns"):
+            for layers in (1, 4):
+                for count, label in ((6, "p95/med"), (20, "IQR/med")):
+                    with self.subTest(metric=metric, layers=layers, label=label):
+                        mem, samp = make_synthetic_benchmark()
+                        for r in range(cb.ROUNDS):
+                            values = samp[("Copy", layers, r, "batch")][metric]
+                            values[:count] = [4_000_000] * count
+                        verdict, rep = cb.evaluate_adoption(mem, samp)
+                        self.assertEqual(verdict, "INCONCLUSIVE")
+                        self.assertTrue(any(metric in x and label in x for x in rep["noise_issues"]))
+                        self.assertTrue(any(metric in x and "pooled p95" in x for x in rep["regressions"]))
+                        self.assertTrue(any(metric in x and "paired p95" in x for x in rep["regressions"]))
 
     def test_regression_on_paired_round_p95_tail(self):
         mem, samp = make_synthetic_benchmark()

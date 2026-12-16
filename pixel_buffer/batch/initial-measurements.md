@@ -74,8 +74,10 @@ path is safe to adopt. The control cannot authorize a release.
 
 A verifier revision changed paired-frame tail limits into round-level
 comparisons. Its ADOPT verdict is invalid. Replaying the same saved speed
-samples with the design's original limits yields REGRESSION on eight
-clauses. All were on the Copy path.
+samples with the design's original limits finds eight threshold breaches
+on the Copy path. The overall result is INCONCLUSIVE because Direct with
+one layer exceeded the noise limit for commit and wait (sequential p95 /
+median 3.085, limit 3.0). Noise does not suppress the individual failures.
 
 | Layers | Metric | Observed (µs) | Limit (µs) |
 | ---: | --- | ---: | ---: |

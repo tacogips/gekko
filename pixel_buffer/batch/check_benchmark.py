@@ -307,13 +307,16 @@ def evaluate_adoption(memory, samples):
                 st = summarize_interval(seq_r, bat_r)
                 cfg_report[interval] = st
 
+                # Classify noise for every interval. Still collect all breaches
+                # below so a noisy run never hides a failing tail constraint.
+                for field, limit, label in (("var", 0.50, "IQR/med"), ("tail_ratio", 3.0, "p95/med")):
+                    seq, bat = st["seq_" + field], st["bat_" + field]
+                    if max(seq, bat) > limit:
+                        noise_issues.append(f"{cfg_key} {interval} {label} noisy (seq={seq:.3f} bat={bat:.3f})")
+
                 if interval == "encode_ns":
                     if n in MIN_ENCODE_IMPROVEMENT:
                         req_imp = MIN_ENCODE_IMPROVEMENT[n]
-                        if st["seq_var"] > 0.50 or st["bat_var"] > 0.50:
-                            noise_issues.append(f"{cfg_key} encode_ns IQR/med noisy (seq={st['seq_var']:.3f} bat={st['bat_var']:.3f})")
-                        if st["seq_tail_ratio"] > 3.0 or st["bat_tail_ratio"] > 3.0:
-                            noise_issues.append(f"{cfg_key} encode_ns p95/med noisy (seq={st['seq_tail_ratio']:.2f} bat={st['bat_tail_ratio']:.2f})")
                         if st["rounds_improved"] < 5:
                             round_issues.append(f"{cfg_key} encode_ns rounds_improved={st['rounds_improved']}/6 < 5")
                         if -st["rel_change"] < req_imp:
@@ -349,8 +352,6 @@ def evaluate_adoption(memory, samples):
                         regressions.append(f"{cfg_key} commit_wait_ns paired p95 regressed ({st['paired_p95']:.0f} > {0.15*st['seq_p95']:.0f})")
 
                 elif interval == "total_ns":
-                    if st["seq_var"] > 0.50 or st["bat_var"] > 0.50:
-                        noise_issues.append(f"{cfg_key} total_ns IQR/med noisy (seq={st['seq_var']:.3f} bat={st['bat_var']:.3f})")
                     if st["rel_change"] > 0.05:
                         regressions.append(f"{cfg_key} total_ns pooled median regressed ({st['rel_change']*100:+.1f}% > +5%)")
                     if st["paired_rel"] > 0.05:
