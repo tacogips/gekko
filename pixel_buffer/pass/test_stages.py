@@ -131,30 +131,36 @@ class StageTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         check.run_mutations(Path(tmp))
                 self.assertIn(f'exit: {code}', (Path(tmp) / 'mutations.log').read_text())
-        with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good)) as run:
-                self.assertEqual(check.run_mutations(Path(tmp)), 'mutations.log')
-                self.assertIn('--mutations-only', run.call_args.args[0])
+        restored = (b'restore exact mismatch and restored pixels verified\n'
+                    b'order exact mismatch and restored pixels verified\n')
+        for code, output in ((0, restored), (1, restored), (0, restored.splitlines()[0]),
+                             (0, restored.splitlines()[1])):
+            with tempfile.TemporaryDirectory() as tmp:
+                results = [subprocess.CompletedProcess([], 0, good),
+                           subprocess.CompletedProcess([], code, output)]
+                with mock.patch.object(check.subprocess, 'run', side_effect=results) as run:
+                    if code == 0 and output == restored:
+                        self.assertEqual(check.run_mutations(Path(tmp)), 'mutations.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_mutations(Path(tmp))
+                    self.assertIn('--mutations-only', run.call_args_list[0].args[0])
+                    self.assertIn('controls', run.call_args_list[1].args[0])
 
     def test_native_requires_build_and_readback_success(self):
-        good = b'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands\n'
-        for build_code, run_code, output in ((1, 0, good), (0, 1, good),
-                                              (0, 0, b'fixture initialization failed: Unavailable\n')):
-            with self.subTest(build=build_code, run=run_code), tempfile.TemporaryDirectory() as tmp:
-                results = [subprocess.CompletedProcess([], build_code, b''),
-                           subprocess.CompletedProcess([], run_code, output)]
-                with mock.patch.object(check.subprocess, 'run', side_effect=results):
-                    with self.assertRaises(ValueError):
-                        check.run_native(Path(tmp))
-                self.assertTrue((Path(tmp) / 'native.log').is_file())
-        with tempfile.TemporaryDirectory() as tmp:
-            results = [subprocess.CompletedProcess([], 0, b''),
-                       subprocess.CompletedProcess([], 0, good)]
-            with mock.patch.object(check.subprocess, 'run', side_effect=results) as run:
-                self.assertEqual(check.run_native(Path(tmp)), 'native.log')
-            self.assertIn('-define:PIXEL_BUFFER_COUNTERS=true', run.call_args_list[0].args[0])
-            self.assertIn('MTL_DEBUG_LAYER=1', run.call_args_list[1].args[0])
-            self.assertIn('exit: 0', (Path(tmp) / 'native.log').read_text())
+        good = b'debug run exit=0\nspeed run exit=0\nnative debug and speed verified\n'
+        for code, output in ((0, good), (1, good), (0, good.replace(b'speed run exit=0', b'')),
+                             (0, good.replace(b'debug run exit=0', b'')), (0, b'Unavailable')):
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.CompletedProcess([], code, output)
+                with mock.patch.object(check.subprocess, 'run', return_value=result) as run:
+                    if code == 0 and output == good:
+                        self.assertEqual(check.run_native(Path(tmp)), 'native.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_native(Path(tmp))
+                    self.assertIn('pixel_buffer/pass/native_controls.py', run.call_args.args[0])
+                self.assertIn(f'exit: {code}', (Path(tmp) / 'native.log').read_text())
 
     PRIVATE_OK = (b'Memory tracking is enabled.\nStarting test runner inline\n'
                   b'Metal API Validation Enabled\nMetal GPU Validation Enabled\n'

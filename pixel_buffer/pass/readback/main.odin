@@ -1,6 +1,8 @@
 package main
 
 import "core:fmt"
+import "core:os"
+import "core:mem"
 import gpu "../../../gpu"
 import gt "../../../gputest"
 import pb "../.."
@@ -113,6 +115,11 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 }
 
 main :: proc() {
+	saved := context.allocator
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, saved)
+	context.allocator = mem.tracking_allocator(&track)
+	pb.reset_counters()
 	f: gt.Fixture
 	init_status := gt.init(&f)
 	if init_status != .Ok {fmt.eprintln("fixture initialization failed:", init_status)}
@@ -121,7 +128,27 @@ main :: proc() {
 	require(pb.init(&p.pool, p.r, 1) == .Ok)
 	for mode in ([6]int{0, 1, 2, 3, 0, 4}) {run(&f, &p, mode)}
 	require(pb.destroy(&p.pool) == .Ok)
+	ok := run_matrix(&f)
 	require(gt.destroy(&f) == .Ok)
+	c := pb.counters()
+	require(c.input_retained == c.input_released && c.command_retained == c.command_released)
+	require(c.wrapper_made == c.wrapper_released && c.upload_made == c.upload_released)
+	require(c.cache_made == c.cache_released && c.device_retained == c.device_released)
+	require(c.state_made == c.state_released && c.pipelines_made == c.pipelines_released)
+	require(c.locks == c.unlocks && c.staging_alloc == c.staging_release)
+	require(c.staging_bytes_allocated == c.staging_bytes_released)
+	require(len(track.allocation_map) == 0)
+	context.allocator = saved
+	mem.tracking_allocator_destroy(&track)
+	n := gt.native_counts(&f)
+	require(n.commands_made == n.commands_released && n.textures_made == n.textures_released)
+	require(n.buffers_made == n.buffers_released && n.descriptors_made == n.descriptors_freed)
+	require(n.encoders_opened == n.encoders_ended && n.blits_opened == n.blits_ended)
+	if !ok {os.exit(1)}
+	require(n.commands_made == 134 && n.encoders_opened == 128 && n.blits_opened == 132)
+	require(n.submits == 132 && n.waits == 132)
+	require(c.encoder_begins == 262 && c.encoder_ends == 262)
+	fmt.println("balanced fixture commands=134 setup=128 readback=132 importer=262 hot_allocations=0")
 	fmt.println("scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands")
 }
 

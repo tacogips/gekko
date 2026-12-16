@@ -238,31 +238,24 @@ def run_deps(evidence):
 
 
 def run_native(evidence):
-    """Run the existing partial public readback fixture with Metal validation requested.
-
-    Its coverage and proof of an actual debug device are incomplete; this
-    runner alone must never authorize an integrated success manifest.
-    """
-    binary = str(evidence / 'native-readback')
+    """Require validated render, lifetime and readback evidence in both modes."""
     return run_stage(evidence, 'native', [
-        (['mise', 'exec', '--', 'odin', 'build', 'pixel_buffer/pass/readback',
-          '-vet', '-strict-style', '-warnings-as-errors',
-          '-define:PIXEL_BUFFER_COUNTERS=true', '-out:' + binary], []),
-        (['env', 'MTL_DEBUG_LAYER=1', 'MTL_SHADER_VALIDATION=1',
-          'mise', 'exec', '--', binary],
-         [r'^scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands$'])])
+        (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/native_controls.py',
+          'native', str(evidence / 'native-artifacts')],
+         [r'^debug run exit=0$', r'^speed run exit=0$', r'^native debug and speed verified$'])])
 
 
 def run_mutations(evidence):
-    """Audit one production end-obligation mutant and its restored control.
-
-    This is partial mutation coverage and cannot establish integrated success.
-    """
+    """Require pristine, designated failure and byte-restored native controls."""
     return run_stage(evidence, 'mutations', [
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify.py', '--mutations-only'],
          [r'^definition audit ok: pixel_buffer/pass/PassLifetime\.lean ',
-          r'^23 retained end obligations detected and restored [0-9a-f]{64}$'])])
+          r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
+        (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/native_controls.py',
+          'controls', str(evidence / 'pixel-controls')],
+         [r'^restore exact mismatch and restored pixels verified$',
+          r'^order exact mismatch and restored pixels verified$'])])
 
 
 def run_benchmark(evidence):
