@@ -11,6 +11,5 @@ python3 -B ../emaki/scripts/riela_terra.py surface
 ```
 
 Astra designs. Neon reviews the design and the final implementation.
-The implementation and test steps use Sonnet. The launcher can retry a
-Sonnet usage limit with GPT Terra in the same checkout. Check the latest
+The implementation and test steps use GPT 6.1 Terra. Check the latest
 command output in `.raven/surface-check.log` and the final approval.
