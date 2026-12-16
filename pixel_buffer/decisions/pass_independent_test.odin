@@ -52,3 +52,22 @@ test_scoped_region_pixel_oracle :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, s == before)
 }
+
+// An admitted preflight failure must remain the result through child exit,
+// body exit, and encoder retirement even when later checks also fail.
+@(test)
+test_pass_paint_failure_survives_cleanup :: proc(t: ^testing.T) {
+	s := Pass_State{}
+	admission := Pass_Admission{true, true, true, true, true, true}
+	testing.expect(t, pass_reserve(&s) == .Ok)
+	testing.expect(t, pass_open_result(&s, true, .Ok) == .Ok)
+	testing.expect(t, pass_child_enter(&s, admission, .Painting) == .Ok)
+	decision := pass_prepare_paint(&s, false, false, false)
+	testing.expect(t, decision.status == .Input && !decision.invoke)
+	testing.expect(t, pass_child_exit(&s, 22) == .Input)
+	testing.expect(t, pass_body_exit(&s, false, false, 255) == .Input)
+	testing.expect(t, s.active_serial == 0 && s.end_owed)
+	testing.expect(t, pass_finish_close(&s) == .Busy)
+	testing.expect(t, pass_take_end(&s) && !pass_take_end(&s))
+	testing.expect(t, pass_finish_close(&s) == .Input && s.phase == .Idle)
+}

@@ -88,4 +88,52 @@ theorem balanced (s : State) (h : s.phase = .opening) (made c r : Bool) (status 
   cases made <;> by_cases ok : status = 0 <;>
     simp [opened, leave, takeEnd, finish, h, ok]
 
+structure Probe where
+  main : Bool
+  cell : Bool
+  serial : Bool
+  intact : Bool
+  owner : Bool
+  snapshot : Bool
+
+/-- Return the observed status and the resulting first error separately. -/
+def admit (s : State) (p : Probe) : Nat × Nat :=
+  if !p.main then (1, s.first)
+  else if s.phase = .idle then (2, s.first)
+  else if s.phase ≠ .body then (3, s.first)
+  else if !p.cell then (1, s.first)
+  else if !p.serial then (16, s.first)
+  else if !p.intact then (16, latch s.first 16)
+  else if !p.owner then (1, s.first)
+  else if !p.snapshot then (1, latch s.first 1)
+  else (s.first, s.first)
+
+theorem admitted_iff (s : State) (p : Probe) :
+    (admit s p).1 = 0 ↔ s.phase = .body ∧ p.main ∧ p.cell ∧ p.serial ∧
+      p.intact ∧ p.owner ∧ p.snapshot ∧ s.first = 0 := by
+  unfold admit
+  (repeat' split) <;> simp_all
+
+theorem no_admission_after_close (s : State) (p : Probe) (closed : s.phase = .closing) :
+    (admit (finish s) p).1 ≠ 0 := by
+  intro h
+  have phase := ((admitted_iff _ _).mp h).1
+  unfold finish at phase
+  split at phase <;> simp_all
+
+theorem stale_probe (s : State) (p : Probe) (body : s.phase = .body)
+    (main : p.main) (cell : p.cell) (stale : p.serial = false) :
+    admit s p = (16, s.first) := by simp [admit, body, main, cell, stale]
+
+theorem foreign_probe (s : State) (p : Probe) (body : s.phase = .body)
+    (main : p.main) (cell : p.cell) (idOk : p.serial) (intact : p.intact)
+    (foreignOwner : p.owner = false) :
+    admit s p = (1, s.first) := by
+  simp [admit, body, main, cell, idOk, intact, foreignOwner]
+
+theorem admission_sticky (s : State) (p : Probe) (bad : s.first ≠ 0) :
+    (admit s p).2 = s.first := by
+  unfold admit
+  (repeat' split) <;> simp [latch, bad]
+
 end Gekko.PixelBuffer.PassLifetime
