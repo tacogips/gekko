@@ -126,9 +126,19 @@ Counters :: struct {
 	upload_bytes:      u64,
 	draw_requests:     u64,
 	draw_calls:        u64,
-	encoder_begins:    u64,
-	encoder_ends:      u64,
-	submits_observed:  u64,
+	encoder_begins:             u64,
+	encoder_ends:               u64,
+	submits_observed:           u64,
+	staging_alloc:              u64,
+	staging_release:            u64,
+	staging_reuse:              u64,
+	staging_evict:              u64,
+	staging_linear_uploads:     u64,
+	staging_tiled_uploads:      u64,
+	staging_bytes_allocated:    u64,
+	staging_bytes_released:     u64,
+	staging_high_water_entries: u64,
+	staging_high_water_bytes:   u64,
 }
 
 COUNTERS :: #config(PIXEL_BUFFER_COUNTERS, true)
@@ -166,6 +176,22 @@ bump :: #force_inline proc "contextless" (c: ^u64, n: u64 = 1) {
 	}
 }
 
+@(private)
+bump_max :: #force_inline proc "contextless" (c: ^u64, v: u64) {
+	when COUNTERS {
+		for {
+			cur := intrinsics.atomic_load_explicit(c, .Relaxed)
+			if v <= cur {return}
+			if _, swapped := intrinsics.atomic_compare_exchange_weak_explicit(c, cur, v, .Relaxed, .Relaxed); swapped {
+				return
+			}
+		}
+	} else {
+		_ = c
+		_ = v
+	}
+}
+
 // Test seam: counted failures. Only in-package tests assign it.
 @(private)
 Fault_Plan :: struct {
@@ -187,13 +213,49 @@ Fault_Plan :: struct {
 	pass:            int,
 	encoder:         int,
 	encoder_foreign: int, // opened encoder fails the renderer ownership check, Device
-	device_mixup:    bool,
+	device_mixup:     bool,
 	// Benchmark only: pretend the source has no IOSurface during selection.
-	no_surface:      bool,
+	no_surface:       bool,
+	// Optimization test seams: linear view failure, forced tiled fallback, benchmark baseline mode.
+	staging_view:     int,
+	force_tiled:      bool,
+	no_staging_reuse: bool,
 }
 
 @(private)
 faults: Fault_Plan
+
+// Compile-time gated sub-phase timing hook for test_benchmark_optimization only.
+@(private)
+OPT_BENCH :: #config(PIXEL_BUFFER_OPT_BENCH, false)
+
+@(private)
+Opt_Bench_Timing :: struct {
+	now_ns:    proc() -> i64,
+	alloc_ns:  i64,
+	upload_ns: i64,
+}
+
+@(private)
+opt_bench: Opt_Bench_Timing
+
+@(private)
+opt_bench_mark :: #force_inline proc() -> i64 {
+	when OPT_BENCH {
+		if opt_bench.now_ns != nil {return opt_bench.now_ns()}
+	}
+	return 0
+}
+
+@(private)
+opt_bench_record :: #force_inline proc(dst: ^i64, start: i64) {
+	when OPT_BENCH {
+		if opt_bench.now_ns != nil {dst^ = opt_bench.now_ns() - start}
+	} else {
+		_ = dst
+		_ = start
+	}
+}
 
 // Returns true when the Nth next acquisition must fail.
 @(private)

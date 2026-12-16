@@ -7,29 +7,43 @@ package gekko_pixel_buffer
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:mem"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import "../gpu"
 import dec "decisions"
 
 @(private)
+Staging_Res :: struct {
+	buffer:  ^MTL.Buffer,
+	texture: ^MTL.Texture,
+}
+
+@(private)
 Lease :: struct {
-	input:   rawptr, // CVPixelBufferRef +1
-	wrapper: rawptr, // CVMetalTextureRef +1, Direct only
-	texture: ^MTL.Texture, // borrowed from wrapper (Direct) or owned +1 (Copy)
-	command: ^gpu.Command, // +1 once drawn
-	src_id:  u32,
+	input:               rawptr, // CVPixelBufferRef +1
+	wrapper:             rawptr, // CVMetalTextureRef +1, Direct only
+	texture:             ^MTL.Texture, // borrowed from wrapper (Direct), borrowed from staging_res (Copy), or owned +1 (no_staging_reuse)
+	command:             ^gpu.Command, // +1 once drawn
+	src_id:              u32,
+	staging_entry_plus1: u32, // 0 = none; 1..=u32(capacity) = staging entry index (staging_entry_plus1 - 1)
+	staging_buf:         ^MTL.Buffer, // borrowed alias of staging_res[entry].buffer (Linear Copy only), nil otherwise
 }
 
 @(private)
 Native :: struct {
-	allocator:     runtime.Allocator,
-	device:        ^gpu.Device,
-	cache:         rawptr,
-	straight:      ^MTL.RenderPipelineState,
-	premultiplied: ^MTL.RenderPipelineState,
-	ledger:        dec.State,
-	leases:        [dec.MAX_SLOTS]Lease,
+	allocator:      runtime.Allocator,
+	device:         ^gpu.Device,
+	cache:          rawptr,
+	straight:       ^MTL.RenderPipelineState,
+	premultiplied:  ^MTL.RenderPipelineState,
+	unified:        bool,
+	linear_align:   u64,
+	max_buffer_len: u64,
+	ledger:         dec.State,
+	staging:        dec.Staging_State,
+	staging_res:    [dec.MAX_SLOTS]Staging_Res,
+	leases:         [dec.MAX_SLOTS]Lease,
 }
 
 // Process-wide epoch high-water mark. Ticket owners are drawn from it.
@@ -124,6 +138,9 @@ init :: proc(p: ^Pool, r: ^gpu.Renderer, capacity: int, allocator := context.all
 		n.allocator = allocator
 		n.device = gpu.retain_device(gpu.borrow_device(r))
 		bump(&totals.device_retained)
+		n.unified = bool(n.device->hasUnifiedMemory())
+		n.linear_align = u64(n.device->minimumLinearTextureAlignmentForPixelFormat(.BGRA8Unorm))
+		n.max_buffer_len = u64(n.device->maxBufferLength())
 		failed_at = prepare_cache_and_pipelines(n)
 	}
 	if failed_at != 0 {
@@ -137,6 +154,7 @@ init :: proc(p: ^Pool, r: ^gpu.Renderer, capacity: int, allocator := context.all
 		last_epoch = id - 1,
 	}
 	dec.apply(&n.ledger, step)
+	dec.staging_open(&n.staging, capacity)
 	p.state = n
 	ok = true
 	return .Ok
@@ -213,6 +231,9 @@ destroy :: proc(p: ^Pool) -> Status {
 	res := dec.apply(&n.ledger, dec.Step{op = .Destroy})
 	if res.status != .Ok {return status_of(res.status)}
 	if res.fx.pool_rel > 0 {
+		close_fx := dec.staging_close(&n.staging)
+		release_staging_mask(n, close_fx.release_mask)
+		apply_staging_counters(n, close_fx)
 		CVMetalTextureCacheFlush(n.cache, 0)
 		bump(&totals.flushes)
 		if n.straight != nil {n.straight->release()}
@@ -295,19 +316,94 @@ import_direct :: proc(n: ^Native, input: rawptr, w, h: u64) -> (lease: Lease, fa
 	return Lease{input = input, wrapper = wrapper, texture = tex, src_id = src_id}, .None, true
 }
 
-// One checked synchronous upload for a source without an IOSurface.
+// ---- staging helpers ------------------------------------------------------------------------
+
 @(private)
-import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (lease: Lease, fail: dec.Acquire_Fail, partial: bool) {
+release_staging_res :: proc(res: ^Staging_Res) {
+	if res.texture != nil {gpu.release_texture(&res.texture)}
+	if res.buffer != nil {
+		res.buffer->release()
+		res.buffer = nil
+	}
+}
+
+@(private)
+release_staging_mask :: proc(n: ^Native, mask: u32) {
+	if mask == 0 {return}
+	for i in 0 ..< dec.MAX_SLOTS {
+		if (mask & (u32(1) << u32(i))) != 0 {
+			release_staging_res(&n.staging_res[i])
+		}
+	}
+}
+
+@(private)
+apply_staging_counters :: proc "contextless" (n: ^Native, fx: dec.Staging_Effects) {
+	when COUNTERS {
+		if fx.allocated > 0 {bump(&totals.staging_alloc, fx.allocated)}
+		if fx.released > 0 {bump(&totals.staging_release, fx.released)}
+		if fx.reused > 0 {bump(&totals.staging_reuse, fx.reused)}
+		if fx.evicted > 0 {bump(&totals.staging_evict, fx.evicted)}
+		if fx.allocated_bytes > 0 {bump(&totals.staging_bytes_allocated, fx.allocated_bytes)}
+		if fx.released_bytes > 0 {bump(&totals.staging_bytes_released, fx.released_bytes)}
+		bump_max(&totals.staging_high_water_entries, n.staging.in_use_count + n.staging.idle_count)
+		bump_max(&totals.staging_high_water_bytes, n.staging.live_bytes)
+	} else {
+		_ = n
+		_ = fx
+	}
+}
+
+@(private)
+copy_rows :: proc(dst, src: rawptr, w, h, src_pitch, dst_pitch: u64, contiguous: bool) {
+	row := 4 * w
+	if contiguous {
+		mem.copy(dst, src, int(row * h))
+		return
+	}
+	dst_b := ([^]u8)(dst)
+	src_b := ([^]u8)(src)
+	for y in u64(0) ..< h {
+		mem.copy(dst_b[y * dst_pitch:], src_b[y * src_pitch:], int(row))
+	}
+}
+
+@(private)
+check_copy_texture :: proc(n: ^Native, tex: ^MTL.Texture, buf: ^MTL.Buffer, plan: dec.Staging_Plan) -> dec.Acquire_Fail {
+	if tex->device() != n.device || (buf != nil && buf->device() != n.device) || should_fail(&faults.tex_device) {
+		return .Device
+	}
+	if tex->pixelFormat() != .BGRA8Unorm || tex->textureType() != ._2D {return .Layout}
+	if u64(tex->width()) != plan.width || u64(tex->height()) != plan.height {return .Layout}
+	if tex->sampleCount() != 1 || tex->arrayLength() != 1 || tex->mipmapLevelCount() != 1 {return .Layout}
+	if .ShaderRead not_in tex->usage() || bool(tex->isFramebufferOnly()) {return .Layout}
+	if tex->storageMode() == .Memoryless {return .Layout}
+	if tex->parentTexture() != nil || tex->iosurface() != nil {return .Layout}
+	if plan.kind == .Linear {
+		if buf == nil || tex->buffer() != buf || tex->rootResource() != (^MTL.Resource)(buf) {return .Layout}
+		if tex->bufferOffset() != 0 || u64(tex->bufferBytesPerRow()) != plan.dst_pitch {return .Layout}
+		if tex->storageMode() != .Shared || tex->cpuCacheMode() != .WriteCombined {return .Layout}
+		if buf->contents() == nil || u64(buf->length()) < plan.backing_bytes {return .Layout}
+	} else {
+		if buf != nil || tex->buffer() != nil {return .Layout}
+	}
+	return .None
+}
+
+// Benchmark-only baseline path: fresh tiled texture allocated and destroyed on every frame.
+@(private = "file")
+import_copy_unpooled :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (lease: Lease, fail: dec.Acquire_Fail, partial: bool) {
+	alloc_t0 := opt_bench_mark()
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(w), NS.UInteger(h), false)
 	if td == nil {return {}, .Allocation, false}
 	td->setUsage({.ShaderRead})
-	mode := MTL.StorageMode.Managed
-	if bool(n.device->hasUnifiedMemory()) {mode = .Shared}
+	mode := MTL.StorageMode.Shared if n.unified else MTL.StorageMode.Managed
 	td->setStorageMode(mode)
 	tex: ^MTL.Texture
 	if !should_fail(&faults.texture) {
 		tex = n.device->newTextureWithDescriptor(td)
 	}
+	opt_bench_record(&opt_bench.alloc_ns, alloc_t0)
 	if tex == nil {return {}, .Allocation, false}
 	bump(&totals.upload_made)
 	release_tex := proc(t: ^^MTL.Texture) {
@@ -337,11 +433,13 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (lease: Leas
 		return {}, .Access, true
 	}
 	bump(&totals.base_reads)
+	upload_t0 := opt_bench_mark()
 	region := MTL.Region {
 		origin = {0, 0, 0},
 		size   = {NS.UInteger(w), NS.UInteger(h), 1},
 	}
 	tex->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, base, NS.UInteger(pitch))
+	opt_bench_record(&opt_bench.upload_ns, upload_t0)
 	bump(&totals.upload_calls)
 	bump(&totals.upload_bytes, 4 * w * h)
 	unlock_rc := CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
@@ -352,6 +450,155 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (lease: Leas
 		return {}, .Access, true
 	}
 	return Lease{input = input, texture = tex}, .None, true
+}
+
+// One checked synchronous upload for a source without an IOSurface, backed by the bounded
+// retirement-gated staging pool (shared write-combined linear buffer + aligned texture view
+// on unified memory, or tiled texture fallback).
+@(private)
+import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen: u64) -> (lease: Lease, fail: dec.Acquire_Fail, partial: bool) {
+	if faults.no_staging_reuse {
+		return import_copy_unpooled(n, input, w, h, pitch)
+	}
+	plan := dec.plan_copy_staging(w, h, pitch, n.unified, n.linear_align, n.max_buffer_len, faults.force_tiled)
+	if plan.kind == .None {return {}, .Layout, false}
+	prep := dec.staging_prepare(&n.staging, plan)
+	if prep.mode == .Unavailable {return {}, .Allocation, false}
+
+	alloc_t0 := opt_bench_mark()
+	if prep.mode == .Alloc_Evict {
+		ev_fx := dec.staging_evict_for_miss(&n.staging, prep)
+		release_staging_mask(n, ev_fx.release_mask)
+		apply_staging_counters(n, ev_fx)
+	}
+
+	buf: ^MTL.Buffer
+	tex: ^MTL.Texture
+	allocated_fresh := false
+	if prep.mode == .Hit {
+		buf = n.staging_res[prep.index].buffer
+		tex = n.staging_res[prep.index].texture
+	} else {
+		if plan.kind == .Linear {
+			td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(w), NS.UInteger(h), false)
+			if td != nil {
+				td->setUsage({.ShaderRead})
+				td->setStorageMode(.Shared)
+				td->setCpuCacheMode(.WriteCombined)
+				if !should_fail(&faults.texture) {
+					buf = n.device->newBufferWithLength(NS.UInteger(plan.backing_bytes), {.CPUCacheModeWriteCombined})
+				}
+				if buf != nil && !should_fail(&faults.staging_view) {
+					tex = buf->newTextureWithDescriptor(td, 0, NS.UInteger(plan.dst_pitch))
+				}
+			}
+		} else {
+			td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(w), NS.UInteger(h), false)
+			if td != nil {
+				td->setUsage({.ShaderRead})
+				mode := MTL.StorageMode.Shared if n.unified else MTL.StorageMode.Managed
+				td->setStorageMode(mode)
+				if !should_fail(&faults.texture) {
+					tex = n.device->newTextureWithDescriptor(td)
+				}
+			}
+		}
+		if tex == nil {
+			if buf != nil {
+				buf->release()
+				buf = nil
+			}
+			_ = dec.staging_abort(&n.staging, prep, false, false, plan)
+			return {}, .Allocation, false
+		}
+		allocated_fresh = true
+	}
+	opt_bench_record(&opt_bench.alloc_ns, alloc_t0)
+
+	bump(&totals.upload_made)
+	if f := check_copy_texture(n, tex, buf, plan); f != .None {
+		bump(&totals.upload_released)
+		if allocated_fresh {
+			ab_fx := dec.staging_abort(&n.staging, prep, true, false, plan)
+			tmp := Staging_Res{buffer = buf, texture = tex}
+			release_staging_res(&tmp)
+			apply_staging_counters(n, ab_fx)
+		} else {
+			ab_fx := dec.staging_abort(&n.staging, prep, false, true, plan)
+			release_staging_mask(n, ab_fx.release_mask)
+			apply_staging_counters(n, ab_fx)
+		}
+		return {}, f, true
+	}
+
+	abort_access :: proc(n: ^Native, prep: dec.Staging_Prep, plan: dec.Staging_Plan, allocated_fresh: bool, buf: ^MTL.Buffer, tex: ^MTL.Texture) {
+		bump(&totals.upload_released)
+		ab_fx := dec.staging_abort(&n.staging, prep, allocated_fresh, false, plan)
+		if allocated_fresh {
+			tmp := Staging_Res{buffer = buf, texture = tex}
+			release_staging_res(&tmp)
+			apply_staging_counters(n, ab_fx)
+		}
+	}
+
+	rc := CVPixelBufferLockBaseAddress(input, CV_LOCK_READ_ONLY)
+	if should_fail(&faults.lock) {
+		if rc == 0 {CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)}
+		rc = -1
+	}
+	if rc != 0 {
+		abort_access(n, prep, plan, allocated_fresh, buf, tex)
+		return {}, .Access, true
+	}
+	bump(&totals.locks)
+	base := CVPixelBufferGetBaseAddress(input)
+	if should_fail(&faults.base) {base = nil}
+	if base == nil {
+		CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
+		bump(&totals.unlocks)
+		abort_access(n, prep, plan, allocated_fresh, buf, tex)
+		return {}, .Access, true
+	}
+	bump(&totals.base_reads)
+
+	upload_t0 := opt_bench_mark()
+	if plan.kind == .Linear {
+		copy_rows(buf->contents(), base, w, h, pitch, plan.dst_pitch, plan.contiguous)
+	} else {
+		region := MTL.Region {
+			origin = {0, 0, 0},
+			size   = {NS.UInteger(w), NS.UInteger(h), 1},
+		}
+		tex->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, base, NS.UInteger(pitch))
+	}
+	opt_bench_record(&opt_bench.upload_ns, upload_t0)
+	bump(&totals.upload_calls)
+	bump(&totals.upload_bytes, 4 * w * h)
+	if plan.kind == .Linear {
+		bump(&totals.staging_linear_uploads)
+	} else {
+		bump(&totals.staging_tiled_uploads)
+	}
+
+	unlock_rc := CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
+	bump(&totals.unlocks)
+	if should_fail(&faults.unlock) {unlock_rc = -1}
+	if unlock_rc != 0 {
+		abort_access(n, prep, plan, allocated_fresh, buf, tex)
+		return {}, .Access, true
+	}
+
+	cm_fx := dec.staging_commit(&n.staging, prep, plan, slot, gen)
+	if allocated_fresh {
+		n.staging_res[prep.index] = Staging_Res{buffer = buf, texture = tex}
+	}
+	apply_staging_counters(n, cm_fx)
+	return Lease {
+		input               = input,
+		texture             = tex,
+		staging_entry_plus1 = prep.index + 1,
+		staging_buf         = buf,
+	}, .None, true
 }
 
 // Lease the borrowed buffer into the lowest vacant slot. The producer may release its own
@@ -400,7 +647,7 @@ acquire :: proc(p: ^Pool, source: Buffer, policy: Policy = .Direct_Only) -> (Ima
 	case .Direct:
 		lease, fail, partial = import_direct(n, rawptr(source), obs.width, obs.height)
 	case .Copy:
-		lease, fail, partial = import_copy(n, rawptr(source), obs.width, obs.height, obs.pitch)
+		lease, fail, partial = import_copy(n, rawptr(source), obs.width, obs.height, obs.pitch, u32(pre.index), pre.ticket.generation)
 	case .None:
 		fail = .Layout
 	}
@@ -458,6 +705,11 @@ retire_slot :: proc(n: ^Native, i: int, fx: dec.Effects) {
 			lease.texture = nil
 			CFRelease(lease.wrapper)
 			bump(&totals.wrapper_released)
+		} else if lease.staging_entry_plus1 > 0 {
+			ret_fx := dec.staging_retire(&n.staging, lease.staging_entry_plus1 - 1, u32(i), n.ledger.slots[i].gen)
+			release_staging_mask(n, ret_fx.release_mask)
+			apply_staging_counters(n, ret_fx)
+			bump(&totals.upload_released)
 		} else if lease.texture != nil {
 			gpu.release_texture(&lease.texture)
 			bump(&totals.upload_released)
@@ -536,7 +788,8 @@ observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comm
 	if size != nil {size^ = {w, h}}
 	tex := lease.texture
 	if target == tex || target->parentTexture() != nil || target->buffer() != nil ||
-	   target->rootResource() == (^MTL.Resource)(tex) {
+	   target->rootResource() == (^MTL.Resource)(tex) ||
+	   (lease.staging_buf != nil && target->rootResource() == (^MTL.Resource)(lease.staging_buf)) {
 		return .Target
 	}
 	src_surf := texture_surface(tex)
