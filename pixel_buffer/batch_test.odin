@@ -481,7 +481,20 @@ test_batch_source_faults_aliases_and_non_consumption :: proc(t: ^testing.T) {
 		testing.expectf(t, got == tc.want && out == Batch_Result{}, "%s: got %v want %v", tc.name, got, tc.want)
 		testing.expectf(t, faults.layer_source_device == 1, "%s: later layer consumed fault (%d)", tc.name, faults.layer_source_device)
 		faults.layer_source_device = 0
+
+		// Normal fast path (faults.layer_source_device == 0, check_geo_early == false):
+		// layer 0 geometry failure (9i-9k) must still beat layer 1's source alias (.Target),
+		// duplicate slot (.Duplicate), and foreign owner (.Owner).
+		got_alias, out_alias := draw_layers(&pool, r, cmd, (^gpu.Target)(alias_tex1), []Layer{tc.l, vis1})
+		testing.expectf(t, got_alias == tc.want && out_alias == Batch_Result{}, "%s vs alias: got %v want %v", tc.name, got_alias, tc.want)
+		got_dup, out_dup := draw_layers(&pool, r, cmd, target, []Layer{tc.l, vis0})
+		testing.expectf(t, got_dup == tc.want && out_dup == Batch_Result{}, "%s vs dup: got %v want %v", tc.name, got_dup, tc.want)
+		got_own, out_own := draw_layers(&pool, r, cmd, target, []Layer{tc.l, bad_owner})
+		testing.expectf(t, got_own == tc.want && out_own == Batch_Result{}, "%s vs owner: got %v want %v", tc.name, got_own, tc.want)
 	}
+	// Non-IOSurface shared target exercises the ta.surf == nil fast path in lease_aliases_target.
+	testing.expect(t, !source_aliases_target(&n.leases[img0.ticket.slot], target))
+	testing.expect_value(t, observe_layer_source(n, &n.leases[img0.ticket.slot], r, target), dec.Draw_Fail.None)
 
 	// Submitted command non-consumption (before gt.close releases cmd).
 	testing.expect_value(t, gt.commit(&rig.k), gt.Status.Ok)

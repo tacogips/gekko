@@ -341,6 +341,55 @@ class TestBenchmarkVerdicts(unittest.TestCase):
         self.assertEqual(hw["device"], "Apple M4 Pro")
         self.assertEqual(hw["pitch"], "5120")
 
+    def test_regression_on_gpu_median_and_multilayer_encode_p95(self):
+        # gpu_ns median > +5% with >= 300 valid samples triggers REGRESSION
+        mem, samp = make_synthetic_benchmark()
+        for r in range(cb.ROUNDS):
+            samp[("Direct", 4, r, "batch")]["gpu_ns"] = [108_000] * cb.PAIRS_PER_ROUND
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION", rep)
+        self.assertTrue(any("Direct_4 gpu_ns median regressed" in x for x in rep["regressions"]))
+
+        # Multi-layer encode_ns pooled p95 uses the stricter 1.10x limit (even when median improves > 15%)
+        mem2, samp2 = make_synthetic_benchmark()
+        for r in range(cb.ROUNDS):
+            # seq_p95 is 70_400 -> 1.10x is 77_440; bat_med stays 32_000 so p95/med = 79_000/32_000 = 2.47 <= 3.0
+            samp2[("Direct", 4, r, "batch")]["encode_ns"][-5:] = [79_000] * 5
+        verdict2, rep2 = cb.evaluate_adoption(mem2, samp2)
+        self.assertEqual(verdict2, "REGRESSION", rep2)
+        self.assertTrue(any("Direct_4 encode_ns pooled p95" in x for x in rep2["regressions"]))
+
+    def test_parsers_reject_validation_leak_and_bad_accounting(self):
+        with self.assertRaises(ValueError):
+            cb.parse_speed_output("Finished 1 test. The test was successful\nMetal API Validation Enabled\n")
+        with self.assertRaises(ValueError):
+            cb.parse_counts_output("Finished 1 test. The test was successful\nVALIDATION device_class=MTLDevice command_class=MTLCmd\n")
+
+    def test_validate_evidence_rejects_relative_and_symlink_paths(self):
+        with self.assertRaises(ValueError):
+            batch_check.validate_evidence("")
+        with self.assertRaises(ValueError):
+            batch_check.validate_evidence(".raven/relative-dir")
+        raven_dir = ct.ROOT / ".raven"
+        raven_dir.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=raven_dir, prefix="test-ev.") as real_d:
+            real_p = Path(real_d)
+            # Empty absolute directory under .raven passes
+            self.assertEqual(batch_check.validate_evidence(str(real_p)), real_p.resolve())
+            # Symlink under .raven rejected
+            link_p = raven_dir / f"{real_p.name}.link"
+            try:
+                os.symlink(real_p, link_p)
+                with self.assertRaises(ValueError):
+                    batch_check.validate_evidence(str(link_p))
+            finally:
+                if link_p.is_symlink():
+                    link_p.unlink()
+            # Non-empty directory under .raven rejected
+            (real_p / "stale.txt").write_text("x")
+            with self.assertRaises(ValueError):
+                batch_check.validate_evidence(str(real_p))
+
 
 if __name__ == "__main__":
     unittest.main()

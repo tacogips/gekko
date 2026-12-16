@@ -93,3 +93,20 @@ median 3.085, limit 3.0). Noise does not suppress the individual failures.
 Per-round statistics remain diagnostic. The verifier tests now include
 equal tail distributions with spikes on different frames and a pooled
 regression concentrated in one round. Either must prevent adoption.
+
+## Target metadata reuse experiment
+
+The second integrated run on 2026-12-16 also returned INCONCLUSIVE.
+The candidate reads the target resource and surface identity once per
+batch. The benchmark releases parity readbacks before warmup and uses
+one test worker. Both arms still wait for completion. Values below are
+pooled over six rounds, in microseconds, sequential then batched.
+
+| Eight layers | Encode median | Completion median | Completion p95 | Paired completion delta p95 |
+|---|---:|---:|---:|---:|
+| Direct | 128.875 → 45.624 | 1829.521 → 1637.730 | 3512.656 → 3783.730 | +1265.283 |
+| Copy | 133.834 → 51.146 | 4948.250 → 4654.062 | 15285.280 → 13660.239 | +3254.756 |
+
+The lower encoding cost did not establish a reliable end-to-end benefit.
+The paired tail exceeded the allowed latency change, and sequential Copy
+completion p95 was 3.09 times its median. Keep the batch path experimental.

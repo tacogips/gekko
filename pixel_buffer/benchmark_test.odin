@@ -715,25 +715,29 @@ test_benchmark_batch :: proc(t: ^testing.T) {
 				batch_emit_memory(path_label, n_layers, "init", mem_init)
 
 				// Byte-exact parity outside timing: 1 seq frame vs 1 batch frame.
-				_, seq_bytes, seq_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], false, expected_path, true)
-				defer delete(seq_bytes)
-				_, bat_bytes, bat_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], true, expected_path, true)
-				defer delete(bat_bytes)
-				if !testing.expect(t, seq_ok && bat_ok) {
+				// Free parity buffers before warmup and memory-after-drain sampling.
+				parity_ok := true
+				{
+					_, seq_bytes, seq_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], false, expected_path, true)
+					defer delete(seq_bytes)
+					_, bat_bytes, bat_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], true, expected_path, true)
+					defer delete(bat_bytes)
+					expected_len := target_size.x * target_size.y * 4
+					if !testing.expect(t, seq_ok && bat_ok && len(seq_bytes) == expected_len && len(bat_bytes) == expected_len) {
+						parity_ok = false
+					} else {
+						mismatches := 0
+						for b, idx in seq_bytes {
+							if bat_bytes[idx] != b {mismatches += 1}
+						}
+						testing.expectf(t, mismatches == 0, "batch parity mismatch path=%s layers=%d mismatches=%d", path_label, n_layers, mismatches)
+						fmt.printfln("BATCH_PARITY path=%s layers=%d bytes=%d mismatches=%d", path_label, n_layers, expected_len, mismatches)
+					}
+				}
+				if !parity_ok {
 					_ = destroy(&pool)
 					return
 				}
-				expected_len := target_size.x * target_size.y * 4
-				if !testing.expect(t, len(seq_bytes) == expected_len && len(bat_bytes) == expected_len) {
-					_ = destroy(&pool)
-					return
-				}
-				mismatches := 0
-				for b, idx in seq_bytes {
-					if bat_bytes[idx] != b {mismatches += 1}
-				}
-				testing.expectf(t, mismatches == 0, "batch parity mismatch path=%s layers=%d mismatches=%d", path_label, n_layers, mismatches)
-				fmt.printfln("BATCH_PARITY path=%s layers=%d bytes=%d mismatches=%d", path_label, n_layers, expected_len, mismatches)
 
 				// Warmup (12 pairs excluded from timing and accounting).
 				for w in 0 ..< BATCH_BENCH_WARMUP {

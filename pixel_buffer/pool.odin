@@ -768,21 +768,46 @@ poll :: proc(p: ^Pool, t: Ticket) -> Status {
 
 // ---- draw -----------------------------------------------------------------------------------
 
-@(private)
-source_aliases_target :: proc(lease: ^Lease, target: ^gpu.Target) -> bool {
+@(private = "file")
+Target_Alias :: struct {
+	target:  ^gpu.Target,
+	root:    ^MTL.Resource,
+	surf:    rawptr,
+	surf_id: u32,
+}
+
+@(private = "file")
+make_target_alias :: proc(target: ^gpu.Target) -> Target_Alias {
+	surf := texture_surface(target)
+	return Target_Alias {
+		target  = target,
+		root    = target->rootResource(),
+		surf    = surf,
+		surf_id = IOSurfaceGetID(surf) if surf != nil else 0,
+	}
+}
+
+@(private = "file")
+lease_aliases_target :: proc(lease: ^Lease, ta: Target_Alias) -> bool {
 	tex := lease.texture
-	if target == tex || target->rootResource() == (^MTL.Resource)(tex) ||
-	   (lease.staging_buf != nil && target->rootResource() == (^MTL.Resource)(lease.staging_buf)) {
+	if ta.target == tex || ta.root == (^MTL.Resource)(tex) ||
+	   (lease.staging_buf != nil && ta.root == (^MTL.Resource)(lease.staging_buf)) {
 		return true
 	}
-	src_surf := texture_surface(tex)
-	target_surf := texture_surface(target)
-	if src_surf != nil && target_surf != nil {
-		src_id := lease.src_id
-		if lease.wrapper == nil {src_id = IOSurfaceGetID(src_surf)}
-		if target_surf == src_surf || (src_id != 0 && IOSurfaceGetID(target_surf) == src_id) {return true}
+	if ta.surf != nil {
+		src_surf := texture_surface(tex)
+		if src_surf != nil {
+			src_id := lease.src_id
+			if lease.wrapper == nil {src_id = IOSurfaceGetID(src_surf)}
+			if ta.surf == src_surf || (src_id != 0 && ta.surf_id == src_id) {return true}
+		}
 	}
 	return false
+}
+
+@(private)
+source_aliases_target :: proc(lease: ^Lease, target: ^gpu.Target) -> bool {
+	return lease_aliases_target(lease, make_target_alias(target))
 }
 
 @(private)
@@ -826,14 +851,20 @@ observe_frame :: proc(n: ^Native, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^
 	return .None
 }
 
-@(private)
-observe_layer_source :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, target: ^gpu.Target) -> dec.Draw_Fail {
-	if lease.texture == nil || lease.texture->device() != n.device ||
-	   !gpu.owns_texture(r, lease.texture) || should_fail(&faults.layer_source_device) {
+@(private = "file")
+observe_layer_source_checked :: proc(lease: ^Lease, r: ^gpu.Renderer, ta: Target_Alias) -> dec.Draw_Fail {
+	if lease.texture == nil || !gpu.owns_texture(r, lease.texture) ||
+	   should_fail(&faults.layer_source_device) {
 		return .Device
 	}
-	if source_aliases_target(lease, target) {return .Target}
+	if lease_aliases_target(lease, ta) {return .Target}
 	return .None
+}
+
+@(private)
+observe_layer_source :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, target: ^gpu.Target) -> dec.Draw_Fail {
+	if gpu.borrow_device(r) != n.device {return .Device}
+	return observe_layer_source_checked(lease, r, make_target_alias(target))
 }
 
 // Sample the whole source over the whole target, preserving existing target content. The
@@ -872,9 +903,11 @@ draw_layers :: proc(
 	size: [2]u64
 	frame_fail := observe_frame(n, r, cmd, target, &size)
 
-	inputs: [dec.MAX_SLOTS]dec.Batch_Layer_Input
+	inputs: [dec.MAX_SLOTS]dec.Batch_Layer_Input = ---
 	if frame_fail == .None {
+		ta := make_target_alias(target)
 		seen_mask: u32
+		check_geo_early := faults.layer_source_device > 0
 		for layer, i in layers {
 			inputs[i] = dec.Batch_Layer_Input {
 				ticket      = to_dec_ticket(layer.ticket),
@@ -890,10 +923,12 @@ draw_layers :: proc(
 			bit := u32(1) << u32(idx)
 			if (seen_mask & bit) != 0 {break}
 			if inputs[i].alpha > u8(Alpha.Premultiplied) {break}
-			inputs[i].source_fail = observe_layer_source(n, &n.leases[idx], r, target)
+			inputs[i].source_fail = observe_layer_source_checked(&n.leases[idx], r, ta)
 			if inputs[i].source_fail != .None {break}
-			if dec.plan_region(size[0], size[1], inputs[i].destination, inputs[i].clip, inputs[i].orientation).status != .Ok {
-				break
+			if check_geo_early && i + 1 < len(layers) {
+				if dec.plan_region(size[0], size[1], inputs[i].destination, inputs[i].clip, inputs[i].orientation).status != .Ok {
+					break
+				}
 			}
 			seen_mask |= bit
 		}
@@ -911,13 +946,15 @@ draw_layers :: proc(
 	}
 	out: Batch_Result
 	out.encoded = int(res.encoded)
-	for i in u32(0) ..< req.count {
-		if res.visible[i] {
-			cmd->retain()
-			n.leases[req.slots[i]].command = cmd
-			bump(&totals.command_retained)
-			out.visible[i] = true
+	if res.encoded > 0 {
+		out.visible = res.visible
+		for i in u32(0) ..< req.count {
+			if res.visible[i] {
+				cmd->retain()
+				n.leases[req.slots[i]].command = cmd
+			}
 		}
+		bump(&totals.command_retained, u64(res.encoded))
 	}
 	return .Ok, out
 }

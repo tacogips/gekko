@@ -427,6 +427,8 @@ def check_benchmark(evidence):
             "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
             "-define:PIXEL_BUFFER_BATCH_BENCH=true",
             "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch",
+            "-define:ODIN_TEST_THREADS=1",
+            "-define:ODIN_TEST_FANCY=false",
             "-define:PIXEL_BUFFER_COUNTERS=false",
             "-define:ODIN_TEST_TRACK_MEMORY=false",
             f"-define:PIXEL_BUFFER_HOST_MODEL={host_model}",
@@ -446,6 +448,8 @@ def check_benchmark(evidence):
             "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
             "-define:PIXEL_BUFFER_BATCH_BENCH=true",
             "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_batch",
+            "-define:ODIN_TEST_THREADS=1",
+            "-define:ODIN_TEST_FANCY=false",
             "-define:PIXEL_BUFFER_COUNTERS=true",
             "-define:ODIN_TEST_TRACK_MEMORY=true",
             f"-define:PIXEL_BUFFER_HOST_MODEL={host_model}",
@@ -473,13 +477,24 @@ def check_benchmark(evidence):
             mem = cfg["memory"]
             print(
                 f"SUMMARY {cfg_key}: "
-                f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, round_p95_diff={enc['paired_round_p95_med']:+.0f}ns, frame_p95_diff={enc['paired_p95']:+.0f}ns, iqr/med={enc['bat_var']:.2f}, rounds={enc['rounds_improved']}/6) | "
-                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%, p95 {cw['seq_p95']:.0f}->{cw['bat_p95']:.0f}, round_p95_diff={cw['paired_round_p95_med']:+.0f}ns, frame_p95_diff={cw['paired_p95']:+.0f}ns) | "
-                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%, p95 {tot['seq_p95']:.0f}->{tot['bat_p95']:.0f}, round_p95_diff={tot['paired_round_p95_med']:+.0f}ns, frame_p95_diff={tot['paired_p95']:+.0f}ns) | "
+                f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, round_p95_diff={enc['paired_round_p95_med']:+.0f}ns, frame_p95_diff={enc['paired_p95']:+.0f}ns, iqr/med={enc['seq_var']:.2f}/{enc['bat_var']:.2f}, p95/med={enc['seq_tail_ratio']:.2f}/{enc['bat_tail_ratio']:.2f}, rounds={enc['rounds_improved']}/6) | "
+                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%, p95 {cw['seq_p95']:.0f}->{cw['bat_p95']:.0f}, round_p95_diff={cw['paired_round_p95_med']:+.0f}ns, frame_p95_diff={cw['paired_p95']:+.0f}ns, iqr/med={cw['seq_var']:.2f}/{cw['bat_var']:.2f}, p95/med={cw['seq_tail_ratio']:.2f}/{cw['bat_tail_ratio']:.2f}) | "
+                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%, p95 {tot['seq_p95']:.0f}->{tot['bat_p95']:.0f}, round_p95_diff={tot['paired_round_p95_med']:+.0f}ns, frame_p95_diff={tot['paired_p95']:+.0f}ns, iqr/med={tot['seq_var']:.2f}/{tot['bat_var']:.2f}, p95/med={tot['seq_tail_ratio']:.2f}/{tot['bat_tail_ratio']:.2f}) | "
                 f"gpu_diag seq={cfg['gpu_ns_diagnostic']['seq_med']:.0f}ns bat={cfg['gpu_ns_diagnostic']['bat_med']:.0f}ns | "
                 f"mem round_delta={mem['round_growth_bytes']}B destroy_delta={mem['destroy_delta_bytes']}B",
                 file=log,
             )
+            if verdict != "ADOPT":
+                for iv_name in ("encode_ns", "commit_wait_ns", "total_ns"):
+                    iv = cfg[iv_name]
+                    print(
+                        f"ROUNDS {cfg_key} {iv_name} "
+                        f"seq_med={[round(x) for x in iv['round_seq_meds']]} "
+                        f"bat_med={[round(x) for x in iv['round_bat_meds']]} "
+                        f"seq_p95={[round(x) for x in iv['round_seq_p95s']]} "
+                        f"bat_p95={[round(x) for x in iv['round_bat_p95s']]}",
+                        file=log,
+                    )
         print(f"VERDICT={verdict}", file=log, flush=True)
         if report["regressions"]:
             print("REGRESSIONS:", json.dumps(report["regressions"]), file=log)
