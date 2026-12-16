@@ -13,7 +13,7 @@ SPEC = Path(__file__).with_name('two_pool.qnt').resolve()
 
 def generate(work, log):
     run(log, [ROOT / '.raven/raven', 'quint', 'check', SPEC])
-    directed = {'crossPoolTest': 18, 'independentRetirementTest': 14}
+    directed = {'crossPoolTest': 18, 'independentRetirementTest': 14, 'peerInitRollbackTest': 15}
     files = []
     for name in directed:
         output = run(log, ['quint', 'test', SPEC, '--backend', 'rust', '--seed', '41',
@@ -34,7 +34,7 @@ def generate(work, log):
         paths = sorted(folder.glob('*.itf.json'))
         require(len(paths) == 100, f'incomplete two-pool seed {seed}')
         files.extend(paths)
-    summaries = [Counter() for _ in range(3)]
+    summaries = [Counter() for _ in range(len(directed) + 1)]
     seen = set()
     for index, path in enumerate(files):
         trace = json.loads(path.read_bytes())
@@ -44,7 +44,7 @@ def generate(work, log):
                 f'incomplete two-pool trace {path}')
         requests = [s['request'] for s in states]
         for state in states[1:]:
-            summaries[min(index, 2)][state["request"]["input"]["op"],
+            summaries[min(index, len(directed))][state["request"]["input"]["op"],
                                          int(state["result"]["st"]["#bigint"])] += 1
         digest = hashlib.sha256(json.dumps(requests, sort_keys=True).encode()).hexdigest()
         require(digest not in seen, f'duplicate requests {path}')
@@ -85,7 +85,7 @@ def audit(output, count, steps, expected):
 
 
 def check(work, log):
-    (named, retirement, *random), (directed_hist, retirement_hist, random_hist) = generate(work, log)
+    (named, retirement, rollback, *random), (directed_hist, retirement_hist, rollback_hist, random_hist) = generate(work, log)
     bad = work / 'peer.invalid.json'
     trace = json.loads(named.read_bytes())
     trace['states'][1]['pools'][1]['owner']['#bigint'] = '9'
@@ -100,6 +100,7 @@ def check(work, log):
         clean = run(log, [exe, named])
         audit(clean, 1, 18, directed_hist)
         audit(run(log, [exe, retirement]), 1, 14, retirement_hist)
+        audit(run(log, [exe, rollback]), 1, 15, rollback_hist)
         failure = run(log, [exe, bad], expected=1)
         require('step 1 action init kind STATE_MISMATCH' in failure and
                 re.findall(r'^  field (\w+):', failure, re.M) == ['pool1'],
@@ -116,4 +117,4 @@ if __name__ == '__main__':
     print(work, flush=True)
     with (work / 'check.log').open('x') as log:
         check(work, log)
-    print('two-pool production replay passed 202 traces and 10032 transitions in debug and speed')
+    print('two-pool production replay passed 203 traces and 10047 transitions in debug and speed')

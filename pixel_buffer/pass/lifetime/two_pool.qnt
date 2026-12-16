@@ -110,4 +110,24 @@ module two_pool {
     .then(apply(0,{ ...p::pol(3,1,0,2), ident: true, reent: true })).expect(safe and result.st == 1 and result.fx == p::noFx)
     .then(apply(0,p::pol(3,1,0,2))).expect(safe and result.st == 0)
     .then(apply(0,p::destroyA)).expect(safe and result.st == 0)
+  // Every initialization rollback runs while the peer holds a command.
+  // Invalid inputs do not reserve epochs; failed allocations do, without
+  // disturbing the peer's ticket or command obligation.
+  run peerInitRollbackTest = init.expect(safe)
+    .then(apply(1,p::initA(1))).expect(safe and epoch == 1)
+    .then(apply(1,p::acq(1))).expect(safe and result.tk == {o: 1,g: 1,s: 0})
+    .then(apply(1,p::drw(1,1,0))).expect(safe and result.fx.ca == 1)
+    .then(apply(0,p::initA(0))).expect(safe and result.st == 4 and epoch == 1)
+    .then(apply(0,{ ...p::initA(1), ready: false })).expect(safe and result.st == 4 and epoch == 1)
+    .then(apply(0,{ ...p::initA(1), failAt: 1 })).expect(safe and result.st == 12 and epoch == 2)
+    .then(apply(0,{ ...p::initA(1), failAt: 3 })).expect(safe and result.st == 13 and epoch == 3)
+    .then(apply(0,{ ...p::initA(1), failAt: 4 })).expect(safe and result.st == 20 and epoch == 4)
+    .then(apply(0,{ ...p::initA(1), failAt: 5 })).expect(safe and result.st == 20 and epoch == 5)
+    .then(apply(0,{ ...p::initA(1), failAt: 6 })).expect(safe and result.st == 12 and epoch == 6)
+    .then(apply(0,{ ...p::initA(1), failAt: 7 })).expect(safe and result.st == 12 and epoch == 7 and pools.nth(1).sl.nth(0).ph == 2)
+    .then(apply(0,p::initA(1))).expect(safe and result.s.owner == 8)
+    .then(apply(1,p::pol(1,1,0,2))).expect(safe and result.st == 0 and result.fx.cr == 1)
+    .then(apply(1,p::destroyA)).expect(safe and result.st == 0)
+    .then(apply(0,p::destroyA)).expect(safe and result.st == 0)
+
 }

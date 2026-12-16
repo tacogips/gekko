@@ -29,10 +29,10 @@ class StageTests(unittest.TestCase):
             self.assertFalse((evidence / 'manifest.json').exists())
 
     def test_two_pool_random_audits_results_and_command(self):
-        good = b'two-pool production replay passed 202 traces and 10032 transitions in debug and speed\n'
+        good = b'two-pool production replay passed 203 traces and 10047 transitions in debug and speed\n'
         for code, output, valid in ((0, good, True), (1, good, False),
-                                    (0, good.replace(b'202 traces', b'201 traces'), False),
-                                    (0, good.replace(b'10032', b'10018'), False),
+                                    (0, good.replace(b'203 traces', b'202 traces'), False),
+                                    (0, good.replace(b'10047', b'10032'), False),
                                     (0, b'', False)):
             with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
@@ -66,7 +66,7 @@ class StageTests(unittest.TestCase):
             with mock.patch.object(check, 'run_stage', return_value='quint.log') as run:
                 check.run_quint(Path(tmp))
             commands = run.call_args.args[2]
-            for name in ('crossPoolTest', 'independentRetirementTest'):
+            for name in ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest'):
                 self.assertTrue(any('pixel_buffer/pass/lifetime/two_pool.qnt' in command
                                     and f'^{name}$' in command and required
                                     for command, required in commands))

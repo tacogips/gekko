@@ -135,7 +135,7 @@ def run_quint(evidence):
         'scope': ('failureTest', 'borrowTest', 'rendererDamageTest', 'cellDamageTest'),
         'pool': ('parentTest', 'retryTest', 'discardTest', 'submitTest',
                  'rollbackTest', 'capacityEpochTest'),
-        'two_pool': ('crossPoolTest', 'independentRetirementTest'),
+        'two_pool': ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest'),
     }
     for model, tests in models.items():
         path = f'pixel_buffer/pass/lifetime/{model}.qnt'
@@ -164,7 +164,7 @@ def run_two_pool_random(evidence):
     return run_stage(evidence, 'two-pool-random', [
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_dual.py'],
-         [r'^two-pool production replay passed 202 traces and 10032 transitions in debug and speed$'])])
+         [r'^two-pool production replay passed 203 traces and 10047 transitions in debug and speed$'])])
 
 
 def run_replay(evidence):

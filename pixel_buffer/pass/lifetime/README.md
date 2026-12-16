@@ -35,9 +35,9 @@ that owner rejection precedes geometry and leaves a bound sibling intact. This
 is a synthetic foreign owner, not a model of two independently initialized pools.
 
 The fourth check drives two production ledgers over a shared epoch counter.
-It replays 18 cross-pool steps, 14 independent retirement steps and 200
+It replays 18 cross-pool steps, 14 independent retirement steps, 15 peer initialization rollback steps and 200
 random traces of 50 transitions each. The directed cases include a failed
-allocation and peer teardown during pending submission. The runner checks
+allocation, peer teardown during pending submission, and all initialization failure points while the peer holds a bound ticket. The runner checks
 the selected result, both ledgers, cumulative effects and global epoch after
 every request. It alters the untouched pool in the first step, requires a
 field-specific failure and replays the pristine trace again. This model
