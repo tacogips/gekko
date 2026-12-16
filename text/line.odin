@@ -193,18 +193,16 @@ line_init :: proc(
 	if line.font == nil {
 		return .Native
 	}
-	{
-		fam_ref := CT.FontCopyFamilyName(line.font)
-		if fam_ref == nil {
-			return .Native
-		}
-		name, nerr := cf_to_string(fam_ref, allocator)
-		release(rawptr(fam_ref))
-		if nerr != .None {
-			return nerr
-		}
-		line.family = name
+	fam_ref := CT.FontCopyFamilyName(line.font)
+	if fam_ref == nil {
+		return .Native
 	}
+	name, nerr := cf_to_string(fam_ref, allocator)
+	release(rawptr(fam_ref))
+	if nerr != .None {
+		return nerr
+	}
+	line.family = name
 
 	if total16 == 0 {
 		// Empty text: font metrics, zero advance, one stop at zero, no CTLine.
