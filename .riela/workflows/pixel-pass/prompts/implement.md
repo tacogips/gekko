@@ -1,0 +1,1 @@
+Read .riela/workflows/pixel-pass/README.md in full first. Implement the reviewed design, including proofs, model and replay adapter. Fix underlying failures and review findings on retries. Write pixel_buffer/pass/implementation.md.
