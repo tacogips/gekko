@@ -20,7 +20,7 @@ class DependencyRunnerTests(unittest.TestCase):
         from contextlib import redirect_stderr
         import io
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
-            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_replay',
+            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_two_pool_random', 'run_replay',
                      'run_debug', 'run_speed', 'run_deps', 'run_native',
                      'run_mutations', 'run_benchmark', 'run_parent')
             from contextlib import ExitStack
@@ -502,7 +502,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertFalse((evidence / 'manifest.json').exists())
             self.assertEqual(result.stdout, '')
             self.assertEqual(list(cwd.iterdir()), [])
-            self.assertEqual({p.name for p in evidence.iterdir()} - {'native-readback'}, {'lean.log', 'vectors.log', 'quint.log', 'two-pool-witness.log', 'two-pool-witness', 'replay.log', 'debug.log', 'speed.log', 'debug-build', 'speed-build', 'deps.log', 'native.log', 'mutations.log', 'benchmark.log', 'parent.log', 'parent-region', 'incomplete.log'})
+            self.assertEqual({p.name for p in evidence.iterdir()} - {'native-readback'}, {'lean.log', 'vectors.log', 'quint.log', 'two-pool-witness.log', 'two-pool-witness', 'two-pool-random.log', 'replay.log', 'debug.log', 'speed.log', 'debug-build', 'speed-build', 'deps.log', 'native.log', 'mutations.log', 'benchmark.log', 'parent.log', 'parent-region', 'incomplete.log'})
             self.assertEqual((evidence / 'incomplete.log').read_text(encoding='utf-8'),
                              result.stderr)
             # Retry the exact same incomplete directory, without another expensive

@@ -112,7 +112,14 @@ get_record :: proc(r: q.Record, name: string, fields: []string) -> (rec: q.Recor
 }
 
 decode_effects :: proc(row: q.Record, name: string) -> (fx: dec.Effects, err: q.Decode_Error) {
-	rec := get_record(row, name, {"epoch", "pa", "pr", "ia", "ir", "ma", "mr", "ca", "cr", "sub", "fl"}) or_return
+	raw, e := q.require_field(row, name)
+	if e != nil {return {}, e}
+	return effects_value(raw)
+}
+
+effects_value :: proc(raw: q.Value) -> (fx: dec.Effects, err: q.Decode_Error) {
+	rec := q.expect_record(raw) or_return
+	if e := q.require_exact_fields(rec, {"epoch", "pa", "pr", "ia", "ir", "ma", "mr", "ca", "cr", "sub", "fl"}); e != nil {return {}, e}
 	fx.epoch = get_int(rec, "epoch", u64) or_return
 	fx.pool_acq = get_int(rec, "pa", u64) or_return
 	fx.pool_rel = get_int(rec, "pr", u64) or_return
@@ -129,9 +136,13 @@ decode_effects :: proc(row: q.Record, name: string) -> (fx: dec.Effects, err: q.
 
 decode_action :: proc(row: q.Record, a: mem.Allocator) -> (act: Action, err: q.Decode_Error) {
 	if e := q.require_exact_fields(row, VAR_NAMES[:]); e != nil {return {}, e}
+	return decode_input(row, "act")
+}
+
+decode_input :: proc(row: q.Record, key: string) -> (act: Action, err: q.Decode_Error) {
 	rec := get_record(
 		row,
-		"act",
+		key,
 		{
 			"op", "ident", "reent", "capArg", "ready", "failAt", "srcNil", "layStatus", "layPath", "afail",
 			"part", "dfail", "cmd", "tOwner", "tGen", "tSlot",
@@ -191,7 +202,14 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (act: Action, err: q.D
 
 decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (e: Expected, err: q.Decode_Error) {
 	if e0 := q.require_exact_fields(row, VAR_NAMES[:]); e0 != nil {return {}, e0}
-	e.status = get_int(row, "status", i64) or_return
+	e = decode_result(row, "status") or_return
+	e.tot = decode_effects(row, "tot") or_return
+	e.state = decode_state(row) or_return
+	return e, nil
+}
+
+decode_result :: proc(row: q.Record, key: string) -> (e: Expected, err: q.Decode_Error) {
+	e.status = get_int(row, key, i64) or_return
 	e.idx = get_int(row, "idx", u64) or_return
 	tk := get_record(row, "tk", {"o", "g", "s"}) or_return
 	e.tk.owner = get_int(tk, "o", u64) or_return
@@ -199,12 +217,15 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (e: Expected, err: q
 	e.tk.slot = get_int(tk, "s", u32) or_return
 	e.path = get_int(row, "path", u64) or_return
 	e.fx = decode_effects(row, "fx") or_return
-	e.tot = decode_effects(row, "tot") or_return
-	e.state.last_epoch = get_int(row, "last", u64) or_return
-	e.state.active_owner = get_int(row, "owner", u64) or_return
+	return e, nil
+}
+
+decode_state :: proc(row: q.Record) -> (state: dec.State, err: q.Decode_Error) {
+	state.last_epoch = get_int(row, "last", u64) or_return
+	state.active_owner = get_int(row, "owner", u64) or_return
 	capv := get_int(row, "cap", i64) or_return
 	if capv < 0 || capv > 2 {return {}, q.in_field(fault("capacity out of range"), "cap")}
-	e.state.capacity = int(capv)
+	state.capacity = int(capv)
 	raw, e1 := q.require_field(row, "sl")
 	if e1 != nil {return {}, q.in_field(e1, "sl")}
 	list, e2 := q.expect_list(raw)
@@ -217,13 +238,13 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (e: Expected, err: q
 		ph := get_int(rec, "ph", i64) or_return
 		pa := get_int(rec, "path", i64) or_return
 		if ph < 0 || ph > 3 || pa < 0 || pa > 2 {return {}, q.in_index(q.in_field(fault("slot enum out of range"), "sl"), i)}
-		e.state.slots[i] = {
+		state.slots[i] = {
 			phase = dec.Phase(ph),
 			gen   = get_int(rec, "gen", u64) or_return,
 			path  = dec.Path(pa),
 		}
 	}
-	return e, nil
+	return state, nil
 }
 
 // ---- the implementation side -----------------------------------------------------------------
@@ -394,6 +415,9 @@ main :: proc() {
 	if len(os.args) < 2 {
 		fmt.eprintfln("usage: %s TRACE...", os.args[0])
 		os.exit(2)
+	}
+	when #config(GEKKO_TWO_POOL, false) {
+		os.exit(run_dual())
 	}
 	code := q.run_cli(driver())
 	if code == 0 {print_coverage()}

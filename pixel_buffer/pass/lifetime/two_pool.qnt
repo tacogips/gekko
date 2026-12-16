@@ -26,6 +26,38 @@ module two_pool {
       epoch' = epoch + r.fx.epoch
     }
   }
+  // Generate operations for either ledger, including tickets from its peer.
+  action step = {
+    nondet i = 0.to(1).oneOf()
+    nondet slot = 0.to(1).oneOf()
+    nondet choice = 0.to(99).oneOf()
+    nondet fault = 0.to(19).oneOf()
+    nondet path = 1.to(2).oneOf()
+    nondet cmd = 0.to(3).oneOf()
+    val current = pools.nth(i)
+    val source = if (fault == 15) pools.nth(1 - i) else current
+    val x = source.sl.nth(slot)
+    val opening = { ...p::initA(if (choice % 2 == 0) 1 else 2),
+      ready: fault != 11, failAt: if (fault == 10) 3 else 0 }
+    val acquiring = { ...p::acq(path), srcNil: fault == 9,
+      layStatus: if (fault == 4) 7 else 0,
+      afail: if (fault == 6) 2 else if (fault == 7) 3 else if (fault == 8) 5 else 0,
+      part: fault != 8 }
+    val drawing = { ...p::drw(source.owner,x.gen,slot), dfail: if (fault == 13) 1 else 0 }
+    val a0 = if (current.owner == 0)
+      (if (choice < 75) opening else if (choice < 90) acquiring else p::destroyA)
+      else if (choice < 5) p::destroyA
+      else if (choice < 10) opening
+      else if (choice < 35) acquiring
+      else if (choice < 55) drawing
+      else if (choice < 80) p::pol(source.owner,x.gen,slot,cmd)
+      else p::can(source.owner,x.gen,slot,cmd)
+    val a = if (fault == 16) { ...a0, reent: true }
+      else if (fault == 17) { ...a0, ident: true }
+      else if (fault == 18) { ...a0, tGen: a0.tGen + 1 }
+      else a0
+    apply(i,a)
+  }
   val safe = and {
     pools.nth(0).owner == 0 or pools.nth(1).owner == 0 or pools.nth(0).owner != pools.nth(1).owner,
     0.to(1).forall(i => {

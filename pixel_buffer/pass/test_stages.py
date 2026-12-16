@@ -17,7 +17,7 @@ class StageTests(unittest.TestCase):
     def test_main_runs_speed_and_still_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)
-            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_replay',
+            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_two_pool_random', 'run_replay',
                       'run_debug', 'run_speed', 'run_deps', 'run_native', 'run_mutations',
                       'run_benchmark', 'run_parent')
             with mock.patch.object(check, 'validate_evidence', return_value=evidence):
@@ -27,6 +27,23 @@ class StageTests(unittest.TestCase):
                         runner.assert_called_once_with(evidence)
             self.assertTrue((evidence / 'incomplete.log').is_file())
             self.assertFalse((evidence / 'manifest.json').exists())
+
+    def test_two_pool_random_audits_results_and_command(self):
+        good = b'two-pool production replay passed 201 traces and 10018 transitions in debug and speed\n'
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'201 traces', b'200 traces'), False),
+                                    (0, good.replace(b'10018', b'10017'), False),
+                                    (0, b'', False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
+                    if valid:
+                        self.assertEqual(check.run_two_pool_random(Path(tmp)), 'two-pool-random.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_two_pool_random(Path(tmp))
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[-1], 'pixel_buffer/pass/lifetime/verify_dual.py')
+                    self.assertIn('exit: ', (Path(tmp) / 'two-pool-random.log').read_text())
 
     def test_two_pool_witness_requires_build_exit_and_exact_summary(self):
         good = b'two-pool directed production witness: 18 transitions\n'

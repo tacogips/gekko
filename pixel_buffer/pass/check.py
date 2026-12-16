@@ -159,6 +159,14 @@ def run_two_pool_witness(evidence):
         ([binary], [r'^two-pool directed production witness: 18 transitions$'])])
 
 
+def run_two_pool_random(evidence):
+    """Replay the named witness and both random seeds on production decisions."""
+    return run_stage(evidence, 'two-pool-random', [
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify_dual.py'],
+         [r'^two-pool production replay passed 201 traces and 10018 transitions in debug and speed$'])])
+
+
 def run_replay(evidence):
     """Run scope and pool decision replays; native coverage remains open."""
     return run_stage(evidence, 'replay', [
@@ -321,7 +329,7 @@ def main():
     try:
         evidence = validate_evidence(os.environ.get('GEKKO_PASS_EVIDENCE'))
         failures = []
-        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
+        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_two_pool_random, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
             try:
                 stage(evidence)
             except (OSError, ValueError) as exc:
