@@ -1,1 +1,5 @@
 Read .riela/workflows/pixel-pass/README.md in full first. Implement and execute independent tests and check.py as specified, fix test defects without weakening checks. Write pixel_buffer/pass/tests.md.
+
+## Continuing independent verification
+
+The verification entry point still always returns failure. Implement executable stages in pixel_buffer/pass/check.py incrementally, starting with the existing Lean and vector checks and their negative tests. On later visits progress to Quint, replay, debug, speed, dependency, native, mutation, benchmark and parent regression stages. Connect each runner with real subprocess results, fresh logs and output audits. Keep incomplete runs failing and never issue an integrated manifest until every required stage is present and proven. Write the next missing runner on every visit even if a later stage is blocked. Test stages with focused tests. No repeated report-only visits or repeated runs of previously green tests without changes. Keep the normal checkout-specific build root.
