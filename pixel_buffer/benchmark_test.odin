@@ -412,3 +412,459 @@ test_benchmark_region :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+PIXEL_BUFFER_BATCH_BENCH :: #config(PIXEL_BUFFER_BATCH_BENCH, false)
+BATCH_BENCH_WARMUP :: 12
+BATCH_BENCH_ROUNDS :: 6
+BATCH_BENCH_PAIRS :: 60
+
+@(private = "file")
+Batch_Sample :: struct {
+	encode_ns:      i64,
+	commit_wait_ns: i64,
+	total_ns:       i64,
+	gpu_ns:         i64,
+	gpu_valid:      bool,
+}
+
+@(private = "file")
+Batch_Bench_Counts :: struct {
+	encoders:         u64,
+	pipeline_binds:   u64,
+	draw_requests:    u64,
+	draws:            u64,
+	commands:         u64,
+	submits_observed: u64,
+	gpu_commits:      u64,
+	upload_calls:     u64,
+	upload_bytes:     u64,
+}
+
+@(private = "file")
+batch_accum_counts :: proc(into: ^Batch_Bench_Counts, before, after: Counters) {
+	into.encoders += after.encoder_ends - before.encoder_ends
+	into.pipeline_binds += after.pipeline_binds - before.pipeline_binds
+	into.draw_requests += after.draw_requests - before.draw_requests
+	into.draws += after.draw_calls - before.draw_calls
+	into.commands += after.command_released - before.command_released
+	into.submits_observed += after.submits_observed - before.submits_observed
+	into.gpu_commits += 1
+	into.upload_calls += after.upload_calls - before.upload_calls
+	into.upload_bytes += after.upload_bytes - before.upload_bytes
+}
+
+@(private = "file")
+batch_emit_memory :: proc(path_label: string, n_layers: int, stage: string, m: gt.Memory_Sample) {
+	fmt.printfln(
+		"MEMORY path=%s layers=%d stage=%s device_valid=%v device_allocated=%d resident_valid=%v resident=%d resident_max_valid=%v resident_max=%d",
+		path_label, n_layers, stage, m.device_valid, m.device_allocated,
+		m.resident_valid, m.resident, m.resident_max_valid, m.resident_max,
+	)
+}
+
+@(private = "file")
+batch_emit_samples :: proc(path_label: string, n_layers: int, round: int, arm: string, samples: []Batch_Sample) {
+	fmt.printf("BATCH_SAMPLES path=%s layers=%d round=%d arm=%s encode_ns=", path_label, n_layers, round, arm)
+	for s, i in samples {
+		if i > 0 {fmt.print(",")}
+		fmt.printf("%d", s.encode_ns)
+	}
+	fmt.print(" commit_wait_ns=")
+	for s, i in samples {
+		if i > 0 {fmt.print(",")}
+		fmt.printf("%d", s.commit_wait_ns)
+	}
+	fmt.print(" total_ns=")
+	for s, i in samples {
+		if i > 0 {fmt.print(",")}
+		fmt.printf("%d", s.total_ns)
+	}
+	fmt.print(" gpu_ns=")
+	for s, i in samples {
+		if i > 0 {fmt.print(",")}
+		fmt.printf("%d", s.gpu_ns)
+	}
+	fmt.print(" gpu_valid=")
+	for s, i in samples {
+		if i > 0 {fmt.print(",")}
+		fmt.printf("%d", 1 if s.gpu_valid else 0)
+	}
+	fmt.println()
+}
+
+@(private = "file")
+batch_bench_frame :: proc(
+	pool: ^Pool,
+	rig: ^Rig_Bench,
+	sources: []rawptr,
+	regions: []Region,
+	use_batch: bool,
+	expected: Path,
+	readback: bool,
+	probes: ^[2]Bench_Probe = nil,
+) -> (s: Batch_Sample, bytes: []u8, ok: bool) {
+	n := len(sources)
+	r := gt.renderer(&rig.f)
+	imgs: [8]Image
+	when !(COUNTERS && PIXEL_BUFFER_BATCH_BENCH) {
+		_ = probes
+	}
+
+	t0 := time.tick_now()
+	{
+		when COUNTERS && PIXEL_BUFFER_BATCH_BENCH {
+			context.allocator, context.temp_allocator = bench_allocators(probes)
+		}
+		for i in 0 ..< n {
+			img, st := acquire(pool, Buffer(sources[i]), .Allow_Copy)
+			if st != .Ok || img.path != expected {return {}, nil, false}
+			imgs[i] = img
+		}
+	}
+
+	if gt.begin(&rig.f, &rig.k, &rig.c, rig.size) != .Ok {return {}, nil, false}
+	if _, ost := gt.open(&rig.k, .Clear, gpu.Clear_Color{0.05, 0.1, 0.15, 1}); ost != .Ok {return {}, nil, false}
+	if gt.end(&rig.k) != .Ok {return {}, nil, false}
+	cmd := gt.handle(&rig.k)
+	target := gt.target(&rig.c)
+
+	t_enc0 := time.tick_now()
+	{
+		when COUNTERS && PIXEL_BUFFER_BATCH_BENCH {
+			context.allocator, context.temp_allocator = bench_allocators(probes)
+		}
+		if use_batch {
+			layer_buf: [8]Layer
+			for i in 0 ..< n {
+				layer_buf[i] = Layer {
+					ticket = imgs[i].ticket,
+					alpha  = .Straight,
+					region = regions[i],
+				}
+			}
+			st, res := draw_layers(pool, r, cmd, target, layer_buf[:n])
+			if st != .Ok || res.encoded != n {return {}, nil, false}
+		} else {
+			for i in 0 ..< n {
+				st, encoded := draw_region(pool, imgs[i].ticket, r, cmd, target, .Straight, regions[i])
+				if st != .Ok || !encoded {return {}, nil, false}
+			}
+		}
+	}
+	t_enc1 := time.tick_now()
+
+	if readback {
+		if gt.stage_bgra(&rig.k, rig.size) != .Ok {return {}, nil, false}
+	}
+	t_sub0 := time.tick_now()
+	if gt.commit(&rig.k) != .Ok || gt.wait(&rig.k) != .Ok {return {}, nil, false}
+	t_sub1 := time.tick_now()
+
+	if readback {
+		b, tst := gt.take_bgra(&rig.k)
+		if tst != .Ok {return {}, nil, false}
+		bytes = b
+	}
+	g0, g1, gvalid := gt.gpu_interval(&rig.k)
+	if gt.close(&rig.k) != .Ok {return {}, bytes, false}
+
+	{
+		when COUNTERS && PIXEL_BUFFER_BATCH_BENCH {
+			context.allocator, context.temp_allocator = bench_allocators(probes)
+		}
+		for i in 0 ..< n {
+			if poll(pool, imgs[i].ticket) != .Ok {return {}, bytes, false}
+		}
+	}
+	t1 := time.tick_now()
+
+	s.encode_ns = i64(time.tick_diff(t_enc0, t_enc1))
+	s.commit_wait_ns = i64(time.tick_diff(t_sub0, t_sub1))
+	s.total_ns = i64(time.tick_diff(t0, t1))
+	if gvalid && g1 >= g0 {
+		s.gpu_ns = i64((g1 - g0) * 1e9)
+		s.gpu_valid = true
+	}
+	return s, bytes, true
+}
+
+@(private = "file")
+Batch_Round_Ctx :: struct {
+	t:          ^testing.T,
+	pool:       ^Pool,
+	rig:        ^Rig_Bench,
+	sources:    []rawptr,
+	regions:    []Region,
+	expected:   Path,
+	round:      int,
+	seq_out:    []Batch_Sample,
+	batch_out:  []Batch_Sample,
+	seq_cnt:    ^Batch_Bench_Counts,
+	batch_cnt:  ^Batch_Bench_Counts,
+	seq_probes: ^[2]Bench_Probe,
+	bat_probes: ^[2]Bench_Probe,
+	ok:         bool,
+}
+
+@(private = "file")
+run_batch_bench_round :: proc(raw: rawptr) {
+	ctx := (^Batch_Round_Ctx)(raw)
+	ctx.ok = true
+	for j in 0 ..< BATCH_BENCH_PAIRS {
+		first_batch := ((j + ctx.round) % 2) == 1
+		for step in 0 ..< 2 {
+			use_batch := first_batch if step == 0 else !first_batch
+			before := counters()
+			probes := ctx.bat_probes if use_batch else ctx.seq_probes
+			s, _, ok := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, use_batch, ctx.expected, false, probes)
+			after := counters()
+			if !ok {
+				ctx.ok = false
+				return
+			}
+			if use_batch {
+				ctx.batch_out[j] = s
+				batch_accum_counts(ctx.batch_cnt, before, after)
+			} else {
+				ctx.seq_out[j] = s
+				batch_accum_counts(ctx.seq_cnt, before, after)
+			}
+		}
+	}
+}
+
+@(private = "file")
+run_batch_destroy :: proc(raw: rawptr) {
+	p := (^Pool)(raw)
+	_ = destroy(p)
+}
+
+@(test)
+test_benchmark_batch :: proc(t: ^testing.T) {
+	when !PIXEL_BUFFER_BATCH_BENCH {
+		return
+	} else {
+		target_size := [2]int{1920, 1080}
+		src_size := [2]int{1280, 720}
+		rig := Rig_Bench{size = target_size}
+		if !testing.expect_value(t, gt.init(&rig.f), gt.Status.Ok) {return}
+		defer gt.destroy(&rig.f)
+		if !testing.expect_value(t, gt.make_color(&rig.f, &rig.c, target_size, .Shared), gt.Status.Ok) {return}
+		defer gt.release_color(&rig.c)
+		r := gt.renderer(&rig.f)
+
+		// Emit runtime Metal validation class evidence in accounting builds.
+		when COUNTERS {
+			if !testing.expect_value(t, gt.begin(&rig.f, &rig.k, &rig.c, target_size), gt.Status.Ok) {return}
+			dev_cls := batch_objc_class_name(rawptr(gpu.borrow_device(r)))
+			cmd_cls := batch_objc_class_name(rawptr(gt.handle(&rig.k)))
+			fmt.printfln("VALIDATION device_class=%s command_class=%s", dev_cls, cmd_cls)
+			testing.expect_value(t, gt.discard(&rig.k), gt.Status.Ok)
+		}
+
+		// Preallocate 8 immutable 1280x720 IOSurface sources and 8 overlapping clipped 960x540 regions.
+		alphas := [8]u8{255, 220, 190, 160, 130, 100, 180, 140}
+		sources: [8]rawptr
+		for i in 0 ..< 8 {
+			sources[i] = make_surface_buffer(src_size.x, src_size.y, alphas[i])
+			if !testing.expect(t, sources[i] != nil) {
+				for j in 0 ..< i {CFRelease(sources[j])}
+				return
+			}
+		}
+		defer {
+			for s in sources {
+				if s != nil {CFRelease(s)}
+			}
+		}
+		pitch := int(CVPixelBufferGetBytesPerRow(sources[0]))
+
+		regions: [8]Region
+		for i in 0 ..< 8 {
+			dx := i64(80 + i * 110)
+			dy := i64(60 + i * 65)
+			regions[i] = Region {
+				destination = {dx, dy, 960, 540},
+				clip        = {dx + 40, dy + 30, 880, 480},
+				orientation = Orientation(i),
+			}
+		}
+
+		dev_name, _ := gt.device_name(&rig.f, context.temp_allocator)
+		fmt.printfln(
+			"BATCH_HARDWARE device=%s unified=%v os=%v arch=%v odin=%s os_version=%s sdk=%s flags=%s validation=%s counters=%v pitch=%d warmup=%d rounds=%d pairs_per_round=%d",
+			dev_name, gpu.unified_memory(r), ODIN_OS, ODIN_ARCH, ODIN_VERSION,
+			BENCH_OS_VERSION, BENCH_SDK, BENCH_FLAGS, BENCH_VALIDATION,
+			COUNTERS, pitch, BATCH_BENCH_WARMUP, BATCH_BENCH_ROUNDS, BATCH_BENCH_PAIRS,
+		)
+
+		defer faults.no_surface = false
+		layer_counts := [4]int{1, 2, 4, 8}
+		paths := [2]Path{.Direct, .Copy}
+
+		for expected_path in paths {
+			path_label := "Direct" if expected_path == .Direct else "Copy"
+			faults.no_surface = expected_path == .Copy
+
+			for n_layers in layer_counts {
+				reset_counters()
+				pool: Pool
+				if !testing.expect_value(t, init(&pool, r, 8), Status.Ok) {return}
+
+				mem_init := gt.memory(&rig.f)
+				batch_emit_memory(path_label, n_layers, "init", mem_init)
+
+				// Byte-exact parity outside timing: 1 seq frame vs 1 batch frame.
+				_, seq_bytes, seq_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], false, expected_path, true)
+				defer delete(seq_bytes)
+				_, bat_bytes, bat_ok := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], true, expected_path, true)
+				defer delete(bat_bytes)
+				if !testing.expect(t, seq_ok && bat_ok) {
+					_ = destroy(&pool)
+					return
+				}
+				expected_len := target_size.x * target_size.y * 4
+				if !testing.expect(t, len(seq_bytes) == expected_len && len(bat_bytes) == expected_len) {
+					_ = destroy(&pool)
+					return
+				}
+				mismatches := 0
+				for b, idx in seq_bytes {
+					if bat_bytes[idx] != b {mismatches += 1}
+				}
+				testing.expectf(t, mismatches == 0, "batch parity mismatch path=%s layers=%d mismatches=%d", path_label, n_layers, mismatches)
+				fmt.printfln("BATCH_PARITY path=%s layers=%d bytes=%d mismatches=%d", path_label, n_layers, expected_len, mismatches)
+
+				// Warmup (12 pairs excluded from timing and accounting).
+				for w in 0 ..< BATCH_BENCH_WARMUP {
+					first_batch := (w % 2) == 1
+					_, _, ok1 := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], first_batch, expected_path, false)
+					_, _, ok2 := batch_bench_frame(&pool, &rig, sources[:n_layers], regions[:n_layers], !first_batch, expected_path, false)
+					if !testing.expect(t, ok1 && ok2) {
+						_ = destroy(&pool)
+						return
+					}
+				}
+
+				track: mem.Tracking_Allocator
+				saved := context.allocator
+				track_begin(&track)
+				when COUNTERS {
+					context.allocator = mem.tracking_allocator(&track)
+				}
+
+				seq_samples: [BATCH_BENCH_PAIRS]Batch_Sample
+				bat_samples: [BATCH_BENCH_PAIRS]Batch_Sample
+				round_stages := [BATCH_BENCH_ROUNDS]string{"round_0", "round_1", "round_2", "round_3", "round_4", "round_5"}
+
+				for round in 0 ..< BATCH_BENCH_ROUNDS {
+					seq_cnt, bat_cnt: Batch_Bench_Counts
+					seq_probes, bat_probes: [2]Bench_Probe
+					rctx := Batch_Round_Ctx {
+						t          = t,
+						pool       = &pool,
+						rig        = &rig,
+						sources    = sources[:n_layers],
+						regions    = regions[:n_layers],
+						expected   = expected_path,
+						round      = round,
+						seq_out    = seq_samples[:],
+						batch_out  = bat_samples[:],
+						seq_cnt    = &seq_cnt,
+						batch_cnt  = &bat_cnt,
+						seq_probes = &seq_probes,
+						bat_probes = &bat_probes,
+					}
+					batch_with_autorelease(run_batch_bench_round, &rctx)
+					if !testing.expect(t, rctx.ok) {
+						context.allocator = saved
+						track_end(&track, saved)
+						_ = destroy(&pool)
+						return
+					}
+					batch_emit_samples(path_label, n_layers, round, "seq", seq_samples[:])
+					batch_emit_samples(path_label, n_layers, round, "batch", bat_samples[:])
+
+					when COUNTERS {
+						f := u64(BATCH_BENCH_PAIRS)
+						nl := u64(n_layers)
+						fn := f * nl
+						copies := fn if expected_path == .Copy else u64(0)
+						copy_bytes := copies * u64(src_size.x * src_size.y * 4)
+
+						testing.expect_value(t, seq_cnt.encoders, fn)
+						testing.expect_value(t, seq_cnt.pipeline_binds, fn)
+						testing.expect_value(t, seq_cnt.draw_requests, fn)
+						testing.expect_value(t, seq_cnt.draws, fn)
+						testing.expect_value(t, seq_cnt.commands, fn)
+						testing.expect_value(t, seq_cnt.submits_observed, fn)
+						testing.expect_value(t, seq_cnt.gpu_commits, f)
+						testing.expect_value(t, seq_cnt.upload_calls, copies)
+						testing.expect_value(t, seq_cnt.upload_bytes, copy_bytes)
+						testing.expect(t, seq_probes[0].allocations == 0 && seq_probes[1].allocations == 0 && seq_probes[0].resizes + seq_probes[1].resizes == 0)
+
+						testing.expect_value(t, bat_cnt.encoders, f)
+						testing.expect_value(t, bat_cnt.pipeline_binds, f)
+						testing.expect_value(t, bat_cnt.draw_requests, fn)
+						testing.expect_value(t, bat_cnt.draws, fn)
+						testing.expect_value(t, bat_cnt.commands, fn)
+						testing.expect_value(t, bat_cnt.submits_observed, fn)
+						testing.expect_value(t, bat_cnt.gpu_commits, f)
+						testing.expect_value(t, bat_cnt.upload_calls, copies)
+						testing.expect_value(t, bat_cnt.upload_bytes, copy_bytes)
+						testing.expect(t, bat_probes[0].allocations == 0 && bat_probes[1].allocations == 0 && bat_probes[0].resizes + bat_probes[1].resizes == 0)
+
+						fmt.printfln(
+							"BATCH_AUDIT path=%s layers=%d round=%d arm=seq frames=%d encoders=%d pipeline_binds=%d draw_requests=%d draws=%d commands=%d submits_observed=%d gpu_commits=%d upload_calls=%d upload_bytes=%d heap=%d temp=%d resizes=%d",
+							path_label, n_layers, round, f, seq_cnt.encoders, seq_cnt.pipeline_binds, seq_cnt.draw_requests,
+							seq_cnt.draws, seq_cnt.commands, seq_cnt.submits_observed, seq_cnt.gpu_commits,
+							seq_cnt.upload_calls, seq_cnt.upload_bytes, seq_probes[0].allocations, seq_probes[1].allocations,
+							seq_probes[0].resizes + seq_probes[1].resizes,
+						)
+						fmt.printfln(
+							"BATCH_AUDIT path=%s layers=%d round=%d arm=batch frames=%d encoders=%d pipeline_binds=%d draw_requests=%d draws=%d commands=%d submits_observed=%d gpu_commits=%d upload_calls=%d upload_bytes=%d heap=%d temp=%d resizes=%d",
+							path_label, n_layers, round, f, bat_cnt.encoders, bat_cnt.pipeline_binds, bat_cnt.draw_requests,
+							bat_cnt.draws, bat_cnt.commands, bat_cnt.submits_observed, bat_cnt.gpu_commits,
+							bat_cnt.upload_calls, bat_cnt.upload_bytes, bat_probes[0].allocations, bat_probes[1].allocations,
+							bat_probes[0].resizes + bat_probes[1].resizes,
+						)
+					}
+
+					mem_r := gt.memory(&rig.f)
+					batch_emit_memory(path_label, n_layers, round_stages[round], mem_r)
+				}
+
+				context.allocator = saved
+				when COUNTERS {
+					outstanding := len(track.allocation_map)
+					bad_frees := len(track.bad_free_array)
+					testing.expect(t, outstanding == 0 && bad_frees == 0)
+				}
+				track_end(&track, saved)
+
+				// Destroy pool inside autorelease drain and sample post-destroy memory.
+				batch_with_autorelease(run_batch_destroy, &pool)
+				mem_post := gt.memory(&rig.f)
+				batch_emit_memory(path_label, n_layers, "post_destroy", mem_post)
+
+				when COUNTERS {
+					c := counters()
+					bal := c.input_retained == c.input_released &&
+					       c.wrapper_made == c.wrapper_released &&
+					       c.upload_made == c.upload_released &&
+					       c.command_retained == c.command_released &&
+					       c.cache_made == c.cache_released &&
+					       c.device_retained == c.device_released &&
+					       c.pipelines_made == c.pipelines_released &&
+					       c.state_made == c.state_released &&
+					       c.locks == c.unlocks &&
+					       c.encoder_begins == c.encoder_ends &&
+					       c.staging_alloc == c.staging_release &&
+					       c.staging_bytes_allocated == c.staging_bytes_released
+					testing.expect(t, bal)
+					fmt.printfln("BATCH_BALANCE path=%s layers=%d balanced=%v outstanding=0 bad_frees=0", path_label, n_layers, bal)
+				}
+			}
+		}
+	}
+}
