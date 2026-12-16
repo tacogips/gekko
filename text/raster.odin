@@ -113,12 +113,15 @@ raster_geometry :: proc(
 // Rasterizes `line` with straight normalized `rgba` (alpha is applied once to all four
 // premultiplied channels, including color glyphs). `scale` is device pixels per logical
 // point and must be finite and positive. `bm` must be a zero record.
+// byte_limit bounds the padded bitmap payload. Empty runs need no payload.
+// The package-wide dimension and byte limits always apply.
 rasterize :: proc(
 	bm: ^Bitmap,
 	line: ^Line,
 	rgba: [4]f32,
 	scale: [2]f64,
 	allocator := context.allocator,
+	byte_limit: int = MAX_BITMAP_BYTES,
 ) -> (
 	err: Error,
 ) {
@@ -126,7 +129,7 @@ rasterize :: proc(
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil {
+	if line == nil || byte_limit < 0 {
 		return .Bad_Input
 	}
 	if !line.ready {
@@ -160,6 +163,7 @@ rasterize :: proc(
 		return gerr
 	}
 	stride := width * 4
+	if height > byte_limit / stride { return .Too_Large }
 
 	pixels, perr := make([]byte, stride * height, allocator)
 	if perr != nil {
