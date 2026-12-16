@@ -81,3 +81,35 @@ Apply with `git apply --unidiff-zero`.
 -						faults.no_surface = paths[arm] == .Copy
 +						faults.no_staging_reuse = arm == 0 || arm == 3
 ```
+
+## Integrated measurement at 28bc532
+
+The optimization verifier passed its ten stages, including the Rust Quint
+replay, Raven Lean audit, native checks, mutations and timing gate. This
+result covers import and retirement. Layer batching has a separate gate.
+
+The timing arm used Apple M4 unified memory, macOS 26.5.2, SDK 26.5 and
+Odin dev-2026-12 at speed with counters, memory tracking and Metal validation
+off. A separate build checked resource accounting. Each arm measured five
+rounds of 120 frames after 12 warmup frames per round. These are pooled
+statistics for 1920×1080 BGRA, 7,680 bytes per row and one frame in flight.
+Times are milliseconds, rounded to three decimal places.
+
+| Arm | Import median | Import p95 | GPU median | Completion median | Completion p95 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct baseline | 0.022 | 0.028 | 0.341 | 0.938 | 1.313 |
+| Direct candidate | 0.023 | 0.030 | 0.368 | 0.945 | 1.309 |
+| Forced copy baseline | 2.093 | 2.379 | 0.436 | 3.389 | 11.782 |
+| Tiled reuse | 1.320 | 1.703 | 0.350 | 2.493 | 4.468 |
+| Forced copy candidate | 0.578 | 0.724 | 0.388 | 1.623 | 2.126 |
+
+The copy candidate reduced median import by 72% and median completion by
+52%. Direct remained the fastest path. The machine was under concurrent
+load (one-minute load average 71.60 after timing). Treat the tail values
+as observations from this run. They cannot predict interactive deadlines
+or establish an improvement in GPU execution alone.
+
+The input rows are the OPT_SUMMARY records in benchmark/false.txt emitted
+by pixel_buffer/optimization/check.py. The timing verdict is recorded in
+benchmark/benchmark.log. See pixel_buffer/optimization/check_benchmark.py
+for the per-round comparisons and the separate direct-path limits.
