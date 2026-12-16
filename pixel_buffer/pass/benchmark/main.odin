@@ -9,6 +9,31 @@ import pb "../.."
 
 SIZE :: [2]int{1920,1080}
 OPTIONS :: pb.Pass_Options{pixels=SIZE, parent={1,1,1919,1079}, load=.Clear, clear={0,0,0,1}}
+// Record requests even when an allocator satisfies a resize in place.
+// Both observers live through pool destruction, including captured allocators.
+Requests :: struct {
+	backing: mem.Allocator,
+	allocs, resizes: u64,
+}
+
+observe :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int,
+                loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	q := (^Requests)(data)
+	if mode == .Alloc || mode == .Alloc_Non_Zeroed {q.allocs += 1}
+	if mode == .Resize || mode == .Resize_Non_Zeroed {q.resizes += 1}
+	return q.backing.procedure(q.backing.data,mode,size,alignment,old,old_size,loc)
+}
+
+when pb.COUNTERS {
+	Audit :: struct {
+		host_stats: gpu.Encode_Stats,
+		frames, allocations, resizes, temp_allocations, temp_resizes: u64,
+		heap, temp: Requests,
+	}
+} else {
+	Audit :: struct {}
+}
+
 Scene :: struct {
 	f: gt.Fixture,
 	r: ^gpu.Renderer,
@@ -18,6 +43,7 @@ Scene :: struct {
 	tickets: [16]pb.Ticket,
 	regions: [16]pb.Region,
 	n, index, hosts: int,
+	using audit: Audit,
 }
 Sample :: struct {
 	ns: [7]i64,
@@ -33,7 +59,11 @@ paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent: gpu.P
 	s := (^Scene)(user)
 	y := f64(4+s.index*61)
 	q := [1]gpu.Quad{{{2,y,1916,3},{0,0,1920,1080},{0,1,0,1}}}
-	gpu.emit_quads(r,enc,{1920,1080},pixels,q[:],nil)
+	when pb.COUNTERS {
+		gpu.emit_quads(r,enc,{1920,1080},pixels,q[:],&s.host_stats)
+	} else {
+		gpu.emit_quads(r,enc,{1920,1080},pixels,q[:],nil)
+	}
 	s.hosts += 1
 	return .Ok
 }
@@ -75,7 +105,11 @@ stamp :: proc() -> i64 {return i64(time.duration_nanoseconds(time.tick_since(epo
 frame :: proc(s: ^Scene, shared, read: bool) -> (t: Sample, pixels: []u8) {
 	k: gt.Command
 	s.hosts = 0
-	when pb.COUNTERS {before := pb.counters()}
+	when pb.COUNTERS {
+		before := pb.counters()
+		s.host_stats = {}
+		heap, temp := s.heap, s.temp
+	}
 	t.ns[0] = stamp()
 	{
 		fixture_autoreleasepool()
@@ -121,11 +155,26 @@ frame :: proc(s: ^Scene, shared, read: bool) -> (t: Sample, pixels: []u8) {
 		require(after.encoder_ends-before.encoder_ends == encoders)
 		uploads := count if s.src[0].path == .Copy else u64(0)
 		require(after.upload_calls-before.upload_calls == uploads)
-		hosts := u64(s.hosts) if !shared else u64(0)
+		require(after.upload_bytes-before.upload_bytes == (u64(4*1920*1080) if uploads > 0 else 0))
+		require(after.locks-before.locks == uploads && after.unlocks-before.unlocks == uploads)
+		require(after.base_reads-before.base_reads == uploads)
+		require(s.host_stats.draws == count+1 && s.host_stats.visible == count+1)
+		require(s.host_stats.bytes == 32*(count+1))
+		if !read {
+			s.frames += 1
+			s.allocations += s.heap.allocs-heap.allocs
+			s.resizes += s.heap.resizes-heap.resizes
+			s.temp_allocations += s.temp.allocs-temp.allocs
+			s.temp_resizes += s.temp.resizes-temp.resizes
+			require(s.heap.allocs == heap.allocs && s.heap.resizes == heap.resizes)
+			require(s.temp.allocs == temp.allocs && s.temp.resizes == temp.resizes)
+		}
+		hosts := s.host_stats.draws if !shared else u64(0)
 		if read {
-			fmt.printfln("work %v %d %v %d %d %d %d",s.src[0].path,s.n,shared,
+			fmt.printfln("work %v %d %v %d %d %d %d %d %d %d %d",s.src[0].path,s.n,shared,
 				after.encoder_ends-before.encoder_ends+hosts,after.draw_calls-before.draw_calls,
-				after.upload_calls-before.upload_calls,s.hosts)
+				after.upload_calls-before.upload_calls,s.host_stats.draws,s.host_stats.bytes,
+				after.upload_bytes-before.upload_bytes,after.locks-before.locks,after.base_reads-before.base_reads)
 		}
 	}
 	return
@@ -146,6 +195,9 @@ scene :: proc(s: ^Scene, side: int, path: pb.Path) {
 	delete(ap)
 	delete(bp)
 	fmt.printfln("match %v %d %d %d %d",path,s.n,w,h,1920*1080)
+	when pb.COUNTERS {
+		s.frames, s.allocations, s.resizes, s.temp_allocations, s.temp_resizes = 0, 0, 0, 0, 0
+	}
 	for pair in -10..<100 {
 		for slot in 0..<2 {
 			shared := (pair+slot)%2 != 0
@@ -156,19 +208,25 @@ scene :: proc(s: ^Scene, side: int, path: pb.Path) {
 			}
 		}
 	}
+	when pb.COUNTERS {
+		fmt.printfln("audit %v %d %d %d %d %d %d",path,s.n,s.frames,s.allocations,s.resizes,s.temp_allocations,s.temp_resizes)
+	}
 	require(pb.destroy(&s.pool) == .Ok)
 	for i in 0..<s.n {require(release(&s.src[i]))}
 }
 
 main :: proc() {
 	epoch = time.tick_now()
+	s: Scene
 	when pb.COUNTERS {
 		saved := context.allocator
 		track: mem.Tracking_Allocator
 		mem.tracking_allocator_init(&track,context.allocator)
-		context.allocator = mem.tracking_allocator(&track)
+		s.heap.backing = mem.tracking_allocator(&track)
+		s.temp.backing = context.temp_allocator
+		context.allocator = {procedure=observe,data=&s.heap}
+		context.temp_allocator = {procedure=observe,data=&s.temp}
 	}
-	s: Scene
 	require(gt.init(&s.f) == .Ok)
 	s.r = gt.renderer(&s.f)
 	require(gt.make_color(&s.f,&s.c,SIZE,.Shared) == .Ok)
@@ -190,6 +248,7 @@ main :: proc() {
 		require(c.locks == c.unlocks && c.staging_alloc == c.staging_release)
 		require(c.staging_bytes_allocated == c.staging_bytes_released)
 		require(len(track.allocation_map) == 0)
+		context.temp_allocator = s.temp.backing
 		context.allocator = saved
 		mem.tracking_allocator_destroy(&track)
 	}

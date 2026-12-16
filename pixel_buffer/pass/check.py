@@ -264,7 +264,7 @@ def run_benchmark(evidence):
     """
     return run_stage(evidence, 'benchmark', [
         (['mise', 'exec', '--', 'sh', 'pixel_buffer/pass/benchmark/run.sh'],
-         [r'^baseline, 7 rejected mutations and restored baseline passed$',
+         [r'^baseline, 16 rejected mutations and restored baseline passed$',
           r'^benchmark streams audited and mutation controls passed$'])])
 
 

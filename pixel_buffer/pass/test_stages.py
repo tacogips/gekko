@@ -88,7 +88,7 @@ class StageTests(unittest.TestCase):
                 self.assertIn('exit: ', (evidence / 'parent.log').read_text())
 
     def test_benchmark_requires_success_and_both_audits(self):
-        good = (b'baseline, 7 rejected mutations and restored baseline passed\n'
+        good = (b'baseline, 16 rejected mutations and restored baseline passed\n'
                 b'benchmark streams audited and mutation controls passed\n')
         for code, output in ((1, good), (0, good.splitlines(keepends=True)[0]),
                              (0, good.splitlines(keepends=True)[1])):

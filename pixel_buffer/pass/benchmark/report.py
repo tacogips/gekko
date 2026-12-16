@@ -24,7 +24,9 @@ def parse(path, accounting):
                 for arm, count in [("false", 2*n+1), ("true", 1)]:
                     uploads = n if source == "Copy" else 0
                     work = next(lines)
-                    check(work == f"work {source} {n} {arm} {count} {n} {uploads} {n+1}", work)
+                    size = 4*1920*1080 if uploads else 0
+                    check(work == f"work {source} {n} {arm} {count} {n} {uploads} {n+1} "
+                          f"{32*(n+1)} {size} {uploads} {uploads}", work)
             match = next(lines)
             check(match == f"match {source} {n} {1920//side} {1080//side} 2073600", match)
             pairs = []
@@ -42,13 +44,16 @@ def parse(path, accounting):
                     a, b = map(float, row[14:])
                     check(math.isfinite(a) and math.isfinite(b), row)
                     metrics = {k: (ts[y]-ts[x])/1e6 for k, x, y in (
-                        ("frame", 0, 6), ("acquire", 1, 2), ("encode", 2, 3),
+                        ("frame", 0, 6), ("begin", 0, 1), ("cleanup", 5, 6), ("acquire", 1, 2), ("encode", 2, 3),
                         ("commit_wait", 3, 5), ("commit", 3, 4), ("wait", 4, 5))}
                     if row[13] == "true":
                         check(0 < a < b, row)
                         metrics["gpu"] = (b-a)*1000
                     pair[scoped] = metrics
                 pairs.append(pair)
+            if accounting:
+                audit = next(lines)
+                check(audit == f"audit {source} {n} 220 0 0 0 0", audit)
             scenes[f"{source}-{n}"] = pairs
     check(next(lines) == "done" and next(lines, None) is None, "invalid trailer")
     return header[4], scenes
@@ -70,7 +75,7 @@ def report(accounting, timing):
     result = {}
     for scene, pairs in scenes.items():
         out = result[scene] = {}
-        for key in ("frame", "acquire", "encode", "commit_wait", "commit", "wait", "gpu"):
+        for key in ("frame", "begin", "cleanup", "acquire", "encode", "commit_wait", "commit", "wait", "gpu"):
             arm = [stats([p[k][key] for p in pairs if key in p[k]]) for k in (False, True)]
             groups = [[p[True][key]-p[False][key] for p in pairs[i::2]
                        if key in p[True] and key in p[False]] for i in (0, 1)]
@@ -80,6 +85,15 @@ def report(accounting, timing):
         # Conservative two-sided median sign interval for 100 independent pairs.
         # Timing autocorrelation and concurrent system load still require replication.
         f = out["frame"]
+        # Select whole frames by the same nearest rank as stats. GPU time
+        # can overlap CPU stages and is not an additive residual.
+        for arm, label in ((False, "separate"), (True, "scoped")):
+            ranked = sorted(enumerate(pairs), key=lambda item: item[1][arm]["frame"])
+            for percentile in (95, 99):
+                index, pair = ranked[math.ceil(percentile * len(ranked)/100) - 1]
+                f[label][f"p{percentile}_sample"] = {
+                    "pair": index, "order": "BA" if index % 2 else "AB",
+                    "metrics": pair[arm], "counterpart": pair[not arm]}
         diffs = sorted(p[True]["frame"]-p[False]["frame"] for p in pairs)
         f["median_interval"] = [diffs[39], diffs[60]]
         f["candidate_for_replication"] = (diffs[60] < 0 and f["AB"]["p50"] < 0
