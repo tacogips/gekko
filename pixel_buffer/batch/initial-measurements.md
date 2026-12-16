@@ -69,3 +69,25 @@ by the reference p95 was 16.6%, 56.9% and 29.6% in these control runs.
 Differences this large can occur when the two timed paths are identical.
 These measurements neither isolate the cause nor establish that the batch
 path is safe to adopt. The control cannot authorize a release.
+
+## Rechecking the integrated run on 2026-12-16
+
+A verifier revision changed paired-frame tail limits into round-level
+comparisons. Its ADOPT verdict is invalid. Replaying the same saved speed
+samples with the design's original limits yields REGRESSION on eight
+clauses. All were on the Copy path.
+
+| Layers | Metric | Observed (µs) | Limit (µs) |
+| ---: | --- | ---: | ---: |
+| 1 | Paired encode p95 | 13.848 | 10.000 |
+| 1 | Paired commit and wait p95 | 244.712 | 148.202 |
+| 1 | Paired completion p95 | 364.777 | 235.853 |
+| 4 | Pooled commit and wait p95 | 1958.160 | 1938.601 |
+| 4 | Paired commit and wait p95 | 323.926 | 252.861 |
+| 4 | Paired completion p95 | 766.340 | 613.067 |
+| 8 | Paired commit and wait p95 | 1125.245 | 718.297 |
+| 8 | Paired completion p95 | 2347.174 | 1736.087 |
+
+Per-round statistics remain diagnostic. The verifier tests now include
+equal tail distributions with spikes on different frames and a pooled
+regression concentrated in one round. Either must prevent adoption.

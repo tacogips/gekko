@@ -251,6 +251,14 @@ def summarize_interval(seq_rounds, bat_rounds):
     round_seq_meds = [percentile(r, 0.50) for r in seq_rounds]
     round_bat_meds = [percentile(r, 0.50) for r in bat_rounds]
     rounds_improved = sum(1 for sm, bm in zip(round_seq_meds, round_bat_meds) if bm < sm)
+    round_seq_p95s = [percentile(r, 0.95) for r in seq_rounds]
+    round_bat_p95s = [percentile(r, 0.95) for r in bat_rounds]
+    round_p95_deltas = [bp - sp for sp, bp in zip(round_seq_p95s, round_bat_p95s)]
+    paired_round_p95_med = percentile(round_p95_deltas, 0.50)
+    round_seq_p95_med = percentile(round_seq_p95s, 0.50)
+    round_bat_p95_med = percentile(round_bat_p95s, 0.50)
+    rounds_p95_regressed = sum(1 for sp, bp in zip(round_seq_p95s, round_bat_p95s) if bp > sp * 1.15)
+    rounds_p95_worse = sum(1 for sp, bp in zip(round_seq_p95s, round_bat_p95s) if bp > sp)
 
     return {
         "seq_med": seq_med,
@@ -265,10 +273,17 @@ def summarize_interval(seq_rounds, bat_rounds):
         "bat_tail_ratio": bat_p95 / bat_med,
         "paired_med": paired_med,
         "paired_p95": paired_p95,
+        "paired_round_p95_med": paired_round_p95_med,
+        "round_seq_p95_med": round_seq_p95_med,
+        "round_bat_p95_med": round_bat_p95_med,
+        "rounds_p95_regressed": rounds_p95_regressed,
+        "rounds_p95_worse": rounds_p95_worse,
         "rel_change": rel_change,
         "paired_rel": paired_rel,
         "round_seq_meds": round_seq_meds,
         "round_bat_meds": round_bat_meds,
+        "round_seq_p95s": round_seq_p95s,
+        "round_bat_p95s": round_bat_p95s,
         "rounds_improved": rounds_improved,
     }
 
@@ -348,12 +363,17 @@ def evaluate_adoption(memory, samples):
             # Supplementary Metal GPU interval (never conflated with CPU commit_wait_ns)
             gpu_seq = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "seq")]["gpu_ns"], samples[(path, n, r, "seq")]["gpu_valid"]) if v == 1]
             gpu_bat = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "batch")]["gpu_ns"], samples[(path, n, r, "batch")]["gpu_valid"]) if v == 1]
+            gpu_seq_med = percentile(gpu_seq, 0.50) if gpu_seq else 0.0
+            gpu_bat_med = percentile(gpu_bat, 0.50) if gpu_bat else 0.0
             cfg_report["gpu_ns_diagnostic"] = {
                 "seq_samples": len(gpu_seq),
-                "seq_med": percentile(gpu_seq, 0.50) if gpu_seq else 0.0,
+                "seq_med": gpu_seq_med,
                 "bat_samples": len(gpu_bat),
-                "bat_med": percentile(gpu_bat, 0.50) if gpu_bat else 0.0,
+                "bat_med": gpu_bat_med,
             }
+            if len(gpu_seq) >= 300 and len(gpu_bat) >= 300 and gpu_seq_med > 0:
+                if gpu_bat_med > gpu_seq_med * 1.05:
+                    regressions.append(f"{cfg_key} gpu_ns median regressed ({gpu_bat_med:.0f} > {gpu_seq_med*1.05:.0f})")
 
             # Signed memory-after-drain deltas (design-review note #2)
             m = memory[(path, n)]
@@ -452,9 +472,10 @@ def check_benchmark(evidence):
             mem = cfg["memory"]
             print(
                 f"SUMMARY {cfg_key}: "
-                f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, iqr/med={enc['bat_var']:.2f}, rounds={enc['rounds_improved']}/6) | "
-                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%) | "
-                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%) | "
+                f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, round_p95_diff={enc['paired_round_p95_med']:+.0f}ns, frame_p95_diff={enc['paired_p95']:+.0f}ns, iqr/med={enc['bat_var']:.2f}, rounds={enc['rounds_improved']}/6) | "
+                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%, p95 {cw['seq_p95']:.0f}->{cw['bat_p95']:.0f}, round_p95_diff={cw['paired_round_p95_med']:+.0f}ns, frame_p95_diff={cw['paired_p95']:+.0f}ns) | "
+                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%, p95 {tot['seq_p95']:.0f}->{tot['bat_p95']:.0f}, round_p95_diff={tot['paired_round_p95_med']:+.0f}ns, frame_p95_diff={tot['paired_p95']:+.0f}ns) | "
+                f"gpu_diag seq={cfg['gpu_ns_diagnostic']['seq_med']:.0f}ns bat={cfg['gpu_ns_diagnostic']['bat_med']:.0f}ns | "
                 f"mem round_delta={mem['round_growth_bytes']}B destroy_delta={mem['destroy_delta_bytes']}B",
                 file=log,
             )

@@ -170,10 +170,6 @@ render_dual_parity :: proc(
 	got_reqs := after.draw_requests - before.draw_requests
 	got_cmd_r := after.command_retained - before.command_retained
 
-	if got_binds != u64(binds_expected) {
-		fmt.eprintfln("MISMATCH case=%s pipeline_binds actual=%d expected=%d", name, got_binds, binds_expected)
-		os.exit(1)
-	}
 	req_ok(got_enc_b == want_enc && got_enc_e == want_enc, "batch_encoder_delta")
 	req_ok(got_draws == u64(vis_expected) && got_reqs == u64(vis_expected), "batch_draw_delta")
 	req_ok(got_cmd_r == u64(vis_expected), "batch_cmd_retain_delta")
@@ -187,12 +183,18 @@ render_dual_parity :: proc(
 		fmt.printfln("READBACK %s completed x=%d y=%d channel=%d actual=%d", name, rb_x, rb_y, rb_ch, actual)
 	}
 
-	// Verify BOTH byte-exact sequential parity AND independent CPU pixel oracle!
+	// Verify BOTH byte-exact sequential parity AND independent CPU pixel oracle before counter bind check,
+	// so rendering/blending regressions always report the real GPU pixel divergence first.
 	if !compare_sequential_exact(name, size, seq_bytes, bat_bytes) {
 		delete(bat_bytes)
 		os.exit(1)
 	}
 	if !compare_cpu_oracle(name, size, bg_bgra, specs, sources[:n], bat_bytes) {
+		delete(bat_bytes)
+		os.exit(1)
+	}
+	if got_binds != u64(binds_expected) {
+		fmt.eprintfln("MISMATCH case=%s pipeline_binds actual=%d expected=%d", name, got_binds, binds_expected)
 		delete(bat_bytes)
 		os.exit(1)
 	}

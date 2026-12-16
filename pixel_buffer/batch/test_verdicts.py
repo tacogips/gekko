@@ -1,0 +1,333 @@
+"""Unit self-tests for all batch verification parsers, mutation verdicts, and adoption gates."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import check as batch_check
+import check_benchmark as cb
+import check_mutations as cm
+import check_native as cn
+import check_traces as ct
+import check_vectors as cv
+
+
+def make_synthetic_benchmark(
+    n1_bat_enc=20_000,
+    n2_bat_enc=24_000,
+    n4_bat_enc=32_000,
+    n8_bat_enc=45_000,
+    noisy_n4=False,
+    bad_tail_n4=False,
+    bad_rounds_n2=False,
+    commit_reg=False,
+    total_reg=False,
+    mem_round_growth=0,
+    mem_destroy_delta=0,
+):
+    """Build synthetic raw benchmark data matching the exact parse_speed_output schema."""
+    memory = {}
+    samples = {}
+    seq_enc_map = {1: 20_000, 2: 38_000, 4: 70_000, 8: 130_000}
+    bat_enc_map = {1: n1_bat_enc, 2: n2_bat_enc, 4: n4_bat_enc, 8: n8_bat_enc}
+    for path in cb.PATHS:
+        for n in cb.LAYER_COUNTS:
+            base_mem = 64 * cb.MIB
+            memory[(path, n)] = {
+                "init": {"device_allocated": base_mem, "resident": base_mem, "resident_max": base_mem},
+                "round_0": {"device_allocated": base_mem + 10 * cb.MIB, "resident": base_mem, "resident_max": base_mem},
+                "round_1": {"device_allocated": base_mem + 10 * cb.MIB, "resident": base_mem, "resident_max": base_mem},
+                "round_2": {"device_allocated": base_mem + 10 * cb.MIB, "resident": base_mem, "resident_max": base_mem},
+                "round_3": {"device_allocated": base_mem + 10 * cb.MIB, "resident": base_mem, "resident_max": base_mem},
+                "round_4": {"device_allocated": base_mem + 10 * cb.MIB, "resident": base_mem, "resident_max": base_mem},
+                "round_5": {"device_allocated": base_mem + 10 * cb.MIB + mem_round_growth, "resident": base_mem, "resident_max": base_mem},
+                "post_destroy": {"device_allocated": base_mem + mem_destroy_delta, "resident": base_mem, "resident_max": base_mem},
+            }
+            for r in range(cb.ROUNDS):
+                se = [seq_enc_map[n] + (j % 5) * 100 for j in range(cb.PAIRS_PER_ROUND)]
+                be = [bat_enc_map[n] + (j % 5) * 100 for j in range(cb.PAIRS_PER_ROUND)]
+                if noisy_n4 and path == "Direct" and n == 4:
+                    # High IQR/median > 0.50
+                    be = [10_000 if j % 2 == 0 else 50_000 for j in range(cb.PAIRS_PER_ROUND)]
+                if bad_tail_n4 and path == "Direct" and n == 4:
+                    # High p95/median > 3.0 while keeping median low
+                    for j in range(55, 60):
+                        be[j] = 200_000
+                if bad_rounds_n2 and path == "Direct" and n == 2 and r in (0, 1):
+                    # 2 of 6 rounds fail bat < seq -> only 4/6 rounds improved
+                    be = [seq_enc_map[n] + 500 for _ in range(cb.PAIRS_PER_ROUND)]
+                    if r == 0:
+                        pass
+                scw = [500_000 + (j % 7) * 500 for j in range(cb.PAIRS_PER_ROUND)]
+                bcw = [500_000 + (j % 7) * 500 for j in range(cb.PAIRS_PER_ROUND)]
+                if commit_reg and path == "Copy" and n == 4:
+                    bcw = [560_000 + (j % 7) * 500 for j in range(cb.PAIRS_PER_ROUND)]
+                stot = [s + c + 100_000 for s, c in zip(se, scw)]
+                btot = [b + c + 100_000 for b, c in zip(be, bcw)]
+                if total_reg and path == "Copy" and n == 8:
+                    btot = [int(v * 1.12) for v in stot]
+                samples[(path, n, r, "seq")] = {
+                    "encode_ns": se, "commit_wait_ns": scw, "total_ns": stot,
+                    "gpu_ns": [100_000] * cb.PAIRS_PER_ROUND, "gpu_valid": [1] * cb.PAIRS_PER_ROUND,
+                }
+                samples[(path, n, r, "batch")] = {
+                    "encode_ns": be, "commit_wait_ns": bcw, "total_ns": btot,
+                    "gpu_ns": [95_000] * cb.PAIRS_PER_ROUND, "gpu_valid": [1] * cb.PAIRS_PER_ROUND,
+                }
+    return memory, samples
+
+
+class TestVectors(unittest.TestCase):
+    def test_python_oracle_precedence_and_hidden_duplicate(self):
+        s4 = cv.make_slots(4)
+        # Priority 8 > Priority 9: bad tw=0 beats foreign owner & bad alpha on layer 0
+        k_p8 = cv.fmt_key(1, 4, 0, 0, 8, 0, s4, [cv.v_layer(99, 0, alpha=2, ori=8)])
+        out = cv.parse_output(cv.py_eval_line(k_p8) + "\n", {k_p8})[k_p8]
+        self.assertEqual(out[0], "19")  # Target
+        self.assertEqual(out[4], "19")
+
+        # Hidden duplicate rejected with 17 (Duplicate)
+        k_dup = cv.fmt_key(1, 4, 0, 8, 8, 0, s4, [cv.h_layer(1, 0), cv.v_layer(1, 0)])
+        out = cv.parse_output(cv.py_eval_line(k_dup) + "\n", {k_dup})[k_dup]
+        self.assertEqual(out[0], "17")
+
+        # S(vis), P(hid), S(vis) -> visible_count=2, pipeline_binds=1, encoded=2, cmd_acq=2
+        k_elide = cv.fmt_key(1, 4, 0, 8, 8, 0, s4, [cv.v_layer(1, 0, alpha=0), cv.h_layer(1, 1, alpha=1), cv.v_layer(1, 2, alpha=0)])
+        out = cv.parse_output(cv.py_eval_line(k_elide) + "\n", {k_elide})[k_elide]
+        self.assertEqual(out[:7], ["0", "3", "2", "1", "0", "2", "2"])
+
+        # All-hidden with enc_fail=4 (Encoding) -> Ok, 0 encoded, 0 binds, state unchanged
+        k_hid = cv.fmt_key(1, 4, 0, 8, 8, 4, s4, [cv.h_layer(1, 0), cv.h_layer(1, 1)])
+        out = cv.parse_output(cv.py_eval_line(k_hid) + "\n", {k_hid})[k_hid]
+        self.assertEqual(out[:7], ["0", "2", "0", "0", "0", "0", "0"])
+
+    def test_vector_parser_rejects_malformed(self):
+        s4 = cv.make_slots(4)
+        k = cv.fmt_key(1, 4, 0, 8, 8, 0, s4, [cv.v_layer(1, 0)])
+        good = cv.py_eval_line(k) + "\n"
+        with self.assertRaises(ValueError):
+            cv.parse_output(good[:-1], {k})  # truncated newline
+        with self.assertRaises(ValueError):
+            cv.parse_output(good.replace("\t|\t0\t", "\t|\t00\t", 1), {k})  # noncanonical integer
+        with self.assertRaises(ValueError):
+            cv.parse_output(good + good, {k})  # duplicate key
+
+        parsed = cv.parse_output(good, {k})
+        tampered = {k: list(parsed[k])}
+        tampered[k][3] = "9"
+        with self.assertRaises(ValueError):
+            cv.compare_outputs(parsed, tampered)
+
+
+class TestTracesAndMutations(unittest.TestCase):
+    def test_quint_output_auditor(self):
+        ct.audit_quint_output("  ok batchHappyAndReverseRetireTest passed 1 test(s)\n  1 passing (25ms)\n",
+                              "batchHappyAndReverseRetireTest")
+        with self.assertRaises(ValueError):
+            ct.audit_quint_output("  fail batchHappyAndReverseRetireTest\n  0 passing (25ms)\n",
+                                  "batchHappyAndReverseRetireTest")
+        ct.audit_quint_output("Checked invariants: safe\n[ok] No violation found (120ms at 833 traces/second).\n")
+        with self.assertRaises(ValueError):
+            ct.audit_quint_output("Checked invariants: safe\n[error] Violation found\n")
+
+    def test_replay_auditor(self):
+        ct.audit_replay_output(
+            "Replayed 205 traces (pixel-buffer-batch) leaks=0 bad_frees=0\nCOVERAGE traces=205 steps=10083\n",
+            205, 10083, "debug",
+        )
+        with self.assertRaises(ValueError):
+            ct.audit_replay_output(
+                "Replayed 205 traces (pixel-buffer-batch) leaks=1 bad_frees=0\nCOVERAGE traces=205 steps=10083\n",
+                205, 10083, "debug",
+            )
+        with self.assertRaises(ValueError):
+            ct.audit_replay_output(
+                "Replayed 204 traces (pixel-buffer-batch) leaks=0 bad_frees=0\nCOVERAGE traces=204 steps=10083\n",
+                205, 10083, "debug",
+            )
+
+    def test_mutation_verdict_rejects_survivor_and_wrong_diag(self):
+        s4 = cv.make_slots(4)
+        k = cv.fmt_key(1, 4, 0, 8, 8, 0, s4, [cv.h_layer(1, 0), cv.v_layer(1, 0)])
+        good = cv.py_eval_line(k) + "\n"
+        parsed = cv.parse_output(good, {k})
+        # Survivor (identical output during failing phase) must raise!
+        with self.assertRaises(ValueError):
+            cm.verify_vector_mutation_verdict("batch-dup-hidden", "failing", good, parsed, "field=0 expected=17 actual=0")
+        # Wrong diagnostic field must raise!
+        wrong = good.replace("\t|\t17\t", "\t|\t4\t", 1)
+        with self.assertRaises(ValueError):
+            cm.verify_vector_mutation_verdict("batch-dup-hidden", "failing", wrong, parsed, "field=0 expected=17 actual=0")
+
+        # GPU mutation survivor rejected
+        spec = cm.GPU_MUTATIONS["batch-reverse-order"]
+        pristine_out = (
+            "DEVICE Apple M4\n"
+            f"{cn.VALIDATION_LINE}\n"
+            "READBACK overlap_order completed x=2 y=2 channel=2 actual=125\n"
+        )
+        cm.verify_gpu_mutation_verdict("batch-reverse-order", "pristine", 0, pristine_out, spec)
+        with self.assertRaises(ValueError):
+            cm.verify_gpu_mutation_verdict("batch-reverse-order", "failing", 0, pristine_out, spec)
+        with self.assertRaises(ValueError):
+            cm.verify_gpu_mutation_verdict("batch-reverse-order", "failing", 1, pristine_out, spec)
+
+
+class TestNativeAndManifest(unittest.TestCase):
+    def test_consumer_verdict_and_region_manifest(self):
+        good = ["DEVICE Apple M4", cn.VALIDATION_LINE]
+        for c in cn.EXPECTED_CONSUMER_CASES:
+            good.append(f"CASE {c} PASS size=[8, 8] layers=1 visible=1 encoders=1 binds=1 draws=1")
+        good.append(f"BATCH_CONSUMER cases={len(cn.EXPECTED_CONSUMER_CASES)} draws=100 encoders=50 binds=60 leaks=0 bad_frees=0")
+        text = "\n".join(good) + "\n"
+        cn.consumer_verdict(text, "debug")
+
+        # Missing validation fails
+        with self.assertRaises(ValueError):
+            cn.consumer_verdict(text.replace(cn.VALIDATION_LINE, "VALIDATION device_class=MTLDevice command_class=MTLCmd"), "debug")
+        # Metal diagnostic fails
+        with self.assertRaises(ValueError):
+            cn.consumer_verdict(text + "MTLDebugRenderCommandEncoder validation error\n", "debug")
+        # Dropped case fails
+        with self.assertRaises(ValueError):
+            cn.consumer_verdict(text.replace("CASE hetero_4 PASS", "CASE wrong_name PASS"), "debug")
+
+    def test_manifest_validation_rejects_bad_evidence_and_duplicate_inode(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            # Non-empty / outside .raven rejected
+            with self.assertRaises(ValueError):
+                batch_check.validate_evidence(str(p))
+
+            # Publish manifest requires unique nonempty regular files
+            stages = {}
+            for s in batch_check.STAGES:
+                f = p / f"{s}.log"
+                f.write_text(f"log for {s}\n")
+                stages[s] = f"{s}.log"
+            batch_check.publish_manifest(p, stages)
+            data = json.loads((p / "manifest.json").read_text())
+            self.assertTrue(data["complete"])
+            self.assertEqual(data["failures"], [])
+            self.assertEqual(data["skipped"], [])
+            self.assertEqual(set(data["stages"].keys()), set(batch_check.STAGES))
+            # Validate nested region manifest helper accepts valid manifest
+            cn.validate_nested_region_manifest(p)
+
+            # Empty stage log rejected
+            (p / "lean.log").write_text("")
+            with self.assertRaises(ValueError):
+                cn.validate_nested_region_manifest(p)
+            (p / "lean.log").write_text("ok\n")
+
+            # Hardlinked duplicate inode rejected
+            (p / "vectors.log").unlink()
+            os.link(p / "lean.log", p / "vectors.log")
+            with self.assertRaises(ValueError):
+                cn.validate_nested_region_manifest(p)
+
+
+class TestBenchmarkVerdicts(unittest.TestCase):
+    def test_adopt_clean_and_signed_memory_decrease(self):
+        mem, samp = make_synthetic_benchmark(mem_round_growth=-2 * cb.MIB, mem_destroy_delta=-1 * cb.MIB)
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "ADOPT", rep)
+
+    def test_inconclusive_on_high_iqr(self):
+        mem, samp = make_synthetic_benchmark(noisy_n4=True)
+        verdict, _ = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "INCONCLUSIVE")
+
+    def test_inconclusive_on_high_tail_ratio(self):
+        mem, samp = make_synthetic_benchmark(bad_tail_n4=True)
+        verdict, _ = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "INCONCLUSIVE")
+
+    def test_inconclusive_on_round_consistency(self):
+        mem, samp = make_synthetic_benchmark(n2_bat_enc=30_000, bad_rounds_n2=True)
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "INCONCLUSIVE", rep)
+
+    def test_regression_on_single_layer_encode(self):
+        # N=1 seq=20_000 -> +5% is +1_000, floor is +2_000 -> +2_500 must fail!
+        mem, samp = make_synthetic_benchmark(n1_bat_enc=22_500)
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION", rep)
+        self.assertTrue(any("N=1" in r for r in rep["regressions"]))
+
+    def test_regression_on_insufficient_multilayer_gain(self):
+        # N=8 requires >= 25%; seq=130_000, bat=110_000 is only 15.4%
+        mem, samp = make_synthetic_benchmark(n8_bat_enc=110_000)
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION", rep)
+
+    def test_regression_on_commit_wait_or_total(self):
+        mem, samp = make_synthetic_benchmark(commit_reg=True)
+        verdict, _ = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION")
+
+        mem2, samp2 = make_synthetic_benchmark(total_reg=True)
+        verdict2, _ = cb.evaluate_adoption(mem2, samp2)
+        self.assertEqual(verdict2, "REGRESSION")
+
+    def test_regression_on_memory_growth(self):
+        mem, samp = make_synthetic_benchmark(mem_round_growth=5 * cb.MIB)
+        verdict, _ = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION")
+
+        mem2, samp2 = make_synthetic_benchmark(mem_destroy_delta=9 * cb.MIB)
+        verdict2, _ = cb.evaluate_adoption(mem2, samp2)
+        self.assertEqual(verdict2, "REGRESSION")
+
+    def test_per_frame_tail_cannot_be_replaced_by_round_statistics(self):
+        # Same distribution in each arm, but spikes occur on different frames.
+        # Per-round percentiles are identical while 10% of pairs regress.
+        for metric in ("commit_wait_ns", "total_ns", "encode_ns"):
+            for layers in (1, 2):
+                with self.subTest(metric=metric, layers=layers):
+                    mem, samp = make_synthetic_benchmark()
+                    for r in range(cb.ROUNDS):
+                        seq = samp[("Direct", layers, r, "seq")][metric]
+                        bat = samp[("Direct", layers, r, "batch")][metric]
+                        spike = 45_000 if metric == "encode_ns" else 900_000
+                        seq[:6] = [spike] * 6
+                        bat[-6:] = [spike] * 6
+                    verdict, rep = cb.evaluate_adoption(mem, samp)
+                    self.assertEqual(verdict, "REGRESSION")
+                    self.assertTrue(any(metric in issue and "paired p95" in issue
+                                        for issue in rep["regressions"]))
+
+    def test_pooled_tail_failure_needs_no_majority_of_rounds(self):
+        mem, samp = make_synthetic_benchmark()
+        samp[("Copy", 2, 0, "batch")]["total_ns"][:25] = [1_000_000] * 25
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION")
+        self.assertTrue(any("Copy_2 total_ns pooled p95" in issue for issue in rep["regressions"]))
+
+    def test_regression_on_paired_round_p95_tail(self):
+        mem, samp = make_synthetic_benchmark()
+        # Keep medians unchanged, inflate top 5 samples in every round for Direct_4 commit_wait_ns
+        for r in range(cb.ROUNDS):
+            bcw = samp[("Direct", 4, r, "batch")]["commit_wait_ns"]
+            for j in range(55, 60):
+                bcw[j] = 700_000  # > 1.15 * 503_000 while p95/med = 1.4 <= 3.0
+        verdict, rep = cb.evaluate_adoption(mem, samp)
+        self.assertEqual(verdict, "REGRESSION", rep)
+        self.assertTrue(any("p95 regressed" in r for r in rep["regressions"]))
+
+    def test_hardware_parser_handles_spaced_device_name(self):
+        hw = cb._parse_hardware(
+            "BATCH_HARDWARE device=Apple M4 Pro unified=true os=Darwin arch=arm64 "
+            "odin=dev-2026-12 os_version=macOS_15.0 sdk=SDK_15.0 flags=speed_counters_false "
+            "validation=metal_validation_off counters=false pitch=5120 warmup=12 rounds=6 pairs_per_round=60"
+        )
+        self.assertEqual(hw["device"], "Apple M4 Pro")
+        self.assertEqual(hw["pitch"], "5120")
+
+
+if __name__ == "__main__":
+    unittest.main()
