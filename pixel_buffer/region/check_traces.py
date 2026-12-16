@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 REGION = ROOT / "pixel_buffer/region"
 SPEC = REGION / "region.qnt"
 RAVEN = ROOT / ".raven/raven"
-DIRECTED = {"retryTest": 14, "discardTest": 12, "submitTest": 15, "rollbackTest": 12}
+DIRECTED = {"retryTest": 14, "discardTest": 12, "submitTest": 15, "rollbackTest": 14}
 SEEDS = (41, 73)
 
 

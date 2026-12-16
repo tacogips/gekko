@@ -104,7 +104,7 @@ decode_action :: proc(row: q.Record, a: mem.Allocator) -> (v: Action, err: q.Dec
 	v.dest = rect(r, "dest") or_return
 	v.clip = rect(r, "clip") or_return
 	if v.reg > 2 || v.src < 1 || v.src > 2 || v.fault > 7 || v.obs > 3 ||
-	   v.w > 4 || v.h > 4 || v.code > 8 || (v.op == "acquire" && v.fault > 5) {
+	   (v.w > 4 && v.w != 16385) || (v.h > 4 && v.h != 16385) || v.code > 8 || (v.op == "acquire" && v.fault > 5) {
 		return {}, fault("act out of range")
 	}
 	switch v.op {

@@ -42,7 +42,7 @@ module region {
   // fault 1 input, 2 foreign, 3 alias, 4 pass, 5 encoder, 6 encoder owner,
   // 7 unready. Geometry precedes opening the pass, even for failed encoders.
   pure def planError(a: Input): int =
-    if (a.w < 1 or a.h < 1) 19
+    if (a.w < 1 or a.w > 16384 or a.h < 1 or a.h > 16384) 19
     else if (a.code > 7) 4
     else if (a.dest.w <= 0 or a.dest.h <= 0 or a.clip.w < 0 or a.clip.h < 0) 6
     else if (a.dest.x+a.dest.w > 9223372036854775807 or a.dest.y+a.dest.h > 9223372036854775807 or
@@ -189,6 +189,8 @@ module region {
     .then(advance(begin)).expect(safe and result.st == 0)
     .then(advance({ ...copy, fault: 2 })).expect(safe and result.st == 13)
     .then(advance(take)).expect(safe and result.st == 0)
+    .then(advance({ ...draw, w: 16385 })).expect(safe and result.st == 19 and opened == 0)
+    .then(advance({ ...draw, h: 16385, code: 8 })).expect(safe and result.st == 19 and opened == 0)
     .then(advance({ ...draw, code: 8, dest: blank })).expect(safe and result.st == 4)
     .then(advance({ ...draw, dest: blank })).expect(safe and result.st == 6)
     .then(advance({ ...draw, dest: { ...full, x: 9223372036854775807 } })).expect(safe and result.st == 8)
