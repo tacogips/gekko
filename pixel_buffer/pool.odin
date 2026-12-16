@@ -906,12 +906,12 @@ encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comma
 		bump(&totals.encoder_ends)
 	}
 	if !gpu.owns_encoder(r, enc) || should_fail(&faults.encoder_foreign) {return .Device}
-	emit_region(n, lease, enc, alpha, plan)
+	_ = emit_region(n, lease, enc, alpha, plan)
 	return .None
 }
 
 @(private)
-emit_region :: #force_inline proc(n: ^Native, lease: ^Lease, enc: ^gpu.Encoder, alpha: Alpha, plan: dec.Region_Plan) {
+emit_region :: #force_inline proc(n: ^Native, lease: ^Lease, enc: ^gpu.Encoder, alpha: Alpha, plan: dec.Region_Plan, fail_before_issue := false) -> bool {
 	pipeline := n.straight if alpha == .Straight else n.premultiplied
 	enc->setScissorRect({NS.UInteger(plan.x), NS.UInteger(plan.y), NS.UInteger(plan.width), NS.UInteger(plan.height)})
 	params := Region_Uniforms {
@@ -923,6 +923,8 @@ emit_region :: #force_inline proc(n: ^Native, lease: ^Lease, enc: ^gpu.Encoder, 
 	enc->setRenderPipelineState(pipeline)
 	enc->setFragmentTexture(lease.texture, 0)
 	enc->setFragmentBytes(([^]byte)(&params)[:size_of(params)], 0)
+	if fail_before_issue {return false}
 	enc->drawPrimitives(.Triangle, 0, 3)
 	bump(&totals.draw_calls)
+	return true
 }

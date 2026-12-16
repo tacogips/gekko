@@ -46,6 +46,12 @@ pass_state: dec.Pass_State
 pass_cell: Pass_Cell
 @(private)
 scope: Scope
+@(private)
+PASS_DRAW_SEAMS :: #config(PIXEL_BUFFER_PASS_SEAMS, false)
+when PASS_DRAW_SEAMS {
+	@(private)
+	pass_fail_before_issue: bool
+}
 
 @(private)
 pass_options_status :: proc(o: Pass_Options) -> Status {
@@ -201,7 +207,13 @@ pass_draw :: proc(r: ^gpu.Renderer, p: ^Pool, t: Ticket, alpha: Alpha, region: R
 	if req.plan.visible {
 		bump(&totals.draw_requests)
 		gpu.restore_full(scope.enc, scope.options.pixels)
-		emit_region(n, lease, scope.enc, alpha, req.plan)
+		when PASS_DRAW_SEAMS {
+			if !emit_region(n, lease, scope.enc, alpha, req.plan, pass_fail_before_issue) {
+				fail = .Encoding
+			}
+		} else {
+			_ = emit_region(n, lease, scope.enc, alpha, req.plan)
+		}
 		pass_restore()
 	}
 	res, issued := dec.finish_region(&n.ledger, req, fail)
