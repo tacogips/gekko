@@ -1,5 +1,6 @@
 """Benchmark runner, statistical analysis, and fail-closed adoption gate (design.md §7)."""
 import json
+import os
 import re
 import sys
 
@@ -210,6 +211,8 @@ def parse_speed_output(text):
                     f"bench-speed: wrong sample count for {key}")
             require(min(enc) > 0 and min(cw) > 0 and min(tot) > 0,
                     f"bench-speed: non-positive timing in {key}")
+            require(all(v in (0, 1) for v in gv) and all(g >= 0 for g, v in zip(gpu, gv) if v == 1),
+                    f"bench-speed: invalid gpu timing fields in {key}")
             samples[key] = {
                 "encode_ns": enc,
                 "commit_wait_ns": cw,
@@ -422,6 +425,7 @@ def check_benchmark(evidence):
         host_model = run(log, ["sysctl", "-n", "hw.model"]).strip()
 
         # 1. Separate uninstrumented speed run (authoritative timing & memory)
+        print(f"HOST_LOAD phase=before_speed loadavg={os.getloadavg()}", file=log, flush=True)
         speed_cmd = [
             "env", "MTL_DEBUG_LAYER=0", "mise", "exec", "--", "odin", "test", "pixel_buffer",
             "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors", "-o:speed",
@@ -440,6 +444,7 @@ def check_benchmark(evidence):
             f"-out:{work}/batch-bench-speed",
         ]
         speed_text = run(log, speed_cmd)
+        print(f"HOST_LOAD phase=after_speed loadavg={os.getloadavg()}", file=log, flush=True)
         (work / "speed.txt").write_text(speed_text)
 
         # 2. Separate validated accounting run (MTL_DEBUG_LAYER=1, counters + memory tracking)

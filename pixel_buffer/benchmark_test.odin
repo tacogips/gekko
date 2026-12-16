@@ -534,7 +534,7 @@ batch_bench_frame :: proc(
 			context.allocator, context.temp_allocator = bench_allocators(probes)
 		}
 		if use_batch {
-			layer_buf: [8]Layer
+			layer_buf: [8]Layer = ---
 			for i in 0 ..< n {
 				layer_buf[i] = Layer {
 					ticket = imgs[i].ticket,
@@ -614,20 +614,32 @@ run_batch_bench_round :: proc(raw: rawptr) {
 		first_batch := ((j + ctx.round) % 2) == 1
 		for step in 0 ..< 2 {
 			use_batch := first_batch if step == 0 else !first_batch
-			before := counters()
+			before: Counters
+			when COUNTERS && PIXEL_BUFFER_BATCH_BENCH {
+				before = counters()
+			}
 			probes := ctx.bat_probes if use_batch else ctx.seq_probes
 			s, _, ok := batch_bench_frame(ctx.pool, ctx.rig, ctx.sources, ctx.regions, use_batch, ctx.expected, false, probes)
-			after := counters()
 			if !ok {
 				ctx.ok = false
 				return
 			}
-			if use_batch {
-				ctx.batch_out[j] = s
-				batch_accum_counts(ctx.batch_cnt, before, after)
+			when COUNTERS && PIXEL_BUFFER_BATCH_BENCH {
+				after := counters()
+				if use_batch {
+					ctx.batch_out[j] = s
+					batch_accum_counts(ctx.batch_cnt, before, after)
+				} else {
+					ctx.seq_out[j] = s
+					batch_accum_counts(ctx.seq_cnt, before, after)
+				}
 			} else {
-				ctx.seq_out[j] = s
-				batch_accum_counts(ctx.seq_cnt, before, after)
+				_ = before
+				if use_batch {
+					ctx.batch_out[j] = s
+				} else {
+					ctx.seq_out[j] = s
+				}
 			}
 		}
 	}

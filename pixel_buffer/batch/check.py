@@ -58,7 +58,8 @@ def validate_evidence(value):
     if not path.is_absolute() or path.is_symlink() or not path.is_dir() or any(path.iterdir()):
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute non-symlink directory")
     resolved = path.resolve()
-    require(resolved.is_relative_to((ROOT / ".raven").resolve()),
+    raven_root = (ROOT / ".raven").resolve()
+    require(resolved.is_relative_to(raven_root) and resolved != raven_root,
             "RIELA_VIDEO_EVIDENCE must live under .raven")
     return resolved
 

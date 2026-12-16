@@ -39,7 +39,7 @@ Batch_Result :: struct {
 	fx:      Effects,
 }
 
-draw_fail_status :: proc "contextless" (f: Draw_Fail) -> Status {
+draw_fail_status :: #force_inline proc "contextless" (f: Draw_Fail) -> Status {
 	switch f {
 	case .None:
 		return .Ok
@@ -59,7 +59,7 @@ draw_fail_status :: proc "contextless" (f: Draw_Fail) -> Status {
 
 // Read-only all-or-nothing preflight across every layer including clipped-empty layers.
 // Never mutates `s`; returns zeroed Batch_Request{status = err} on any rejection.
-prepare_batch :: proc "contextless" (
+prepare_batch :: #force_inline proc "contextless" (
 	s: ^State,
 	frame_fail: Draw_Fail,
 	tw, th: u64,
@@ -110,7 +110,7 @@ prepare_batch :: proc "contextless" (
 
 // Total atomic commit for a prepared batch. Never partially mutates `s` on rejection,
 // all-hidden no-op, encoder failure, or malformed request.
-finish_batch :: proc "contextless" (
+finish_batch :: #force_inline proc "contextless" (
 	s: ^State,
 	req: Batch_Request,
 	enc_fail: Draw_Fail,

@@ -838,17 +838,21 @@ observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comm
 observe_frame :: proc(n: ^Native, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, size: ^[2]u64) -> dec.Draw_Fail {
 	if size != nil {size^ = {0, 0}}
 	if r == nil || cmd == nil || target == nil {return .Input}
-	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
-	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) {
-		return .Device
-	}
-	if cmd->status() != .NotEnqueued {return .Phase}
+	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device {return .Device}
 	w, h := u64(target->width()), u64(target->height())
-	if w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) {return .Target}
-	if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) != .None {return .Target}
-	if target->arrayLength() != 1 || target->parentTexture() != nil || target->buffer() != nil {return .Target}
-	if size != nil {size^ = {w, h}}
-	return .None
+	if w >= 1 && w <= u64(dec.MAX_AXIS) && h >= 1 && h <= u64(dec.MAX_AXIS) {
+		if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) == .None {
+			if target->arrayLength() != 1 || target->parentTexture() != nil || target->buffer() != nil {
+				return .Target
+			}
+			if size != nil {size^ = {w, h}}
+			return .None
+		}
+	}
+	// Error path: preserve exact Priority 6 > Priority 7 > Priority 8 precedence.
+	if !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) {return .Device}
+	if cmd->status() != .NotEnqueued {return .Phase}
+	return .Target
 }
 
 @(private = "file")

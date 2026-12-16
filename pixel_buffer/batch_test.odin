@@ -272,13 +272,37 @@ test_batch_frame_guards_and_alias_precedence :: proc(t: ^testing.T) {
 	testing.expect(t, st == .Device && res == Batch_Result{})
 	faults.device_mixup = false
 
-	// Priority 8: target texture view (parentTexture != nil) and buffer-backed target -> .Target.
+	// Priority 8: target texture view (parentTexture != nil), wrong pixel format, and buffer-backed target -> .Target.
 	n := native_of(&pool)
+	testing.expect_value(t, observe_frame(n, r, cmd, target, nil), dec.Draw_Fail.None)
 	view := target->newTextureViewWithPixelFormat(.BGRA8Unorm)
+	defer if view != nil {view->release()}
 	if testing.expect(t, view != nil) {
 		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(view), one[:])
 		testing.expect(t, st == .Target && res == Batch_Result{})
-		view->release()
+	}
+	rgba_td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, 8, 8, false)
+	rgba_td->setUsage({.RenderTarget, .ShaderRead})
+	rgba_td->setStorageMode(.Shared)
+	rgba_tex := n.device->newTextureWithDescriptor(rgba_td)
+	defer if rgba_tex != nil {rgba_tex->release()}
+	if testing.expect(t, rgba_tex != nil) {
+		// Exercises observe_frame fast-path fallback when gpu.check_overlay != .None.
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(rgba_tex), one[:])
+		testing.expect(t, st == .Target && res == Batch_Result{})
+		testing.expect_value(t, observe_frame(n, r, cmd, (^gpu.Target)(rgba_tex), nil), dec.Draw_Fail.Target)
+	}
+	arr_td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, 8, 8, false)
+	arr_td->setTextureType(._2DArray)
+	arr_td->setArrayLength(2)
+	arr_td->setUsage({.RenderTarget, .ShaderRead})
+	arr_td->setStorageMode(.Shared)
+	arr_tex := n.device->newTextureWithDescriptor(arr_td)
+	defer if arr_tex != nil {arr_tex->release()}
+	if testing.expect(t, arr_tex != nil) {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(arr_tex), one[:])
+		testing.expect(t, st == .Target && res == Batch_Result{})
+		testing.expect_value(t, observe_frame(n, r, cmd, (^gpu.Target)(arr_tex), nil), dec.Draw_Fail.Target)
 	}
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, 64, 4, false)
 	td->setUsage({.RenderTarget, .ShaderRead})
@@ -294,13 +318,38 @@ test_batch_frame_guards_and_alias_precedence :: proc(t: ^testing.T) {
 		backing->release()
 	}
 
-	// Priority 7: submitted/completed command -> .Phase (before gt.close releases cmd).
+	// Priority 7: submitted/completed command -> .Phase (before gt.close releases cmd),
+	// strictly beating Priority 8 invalid target view / wrong pixel format, while Priority 6 beats Priority 7.
 	testing.expect_value(t, gt.commit(&rig.k), gt.Status.Ok)
 	st, res = draw_layers(&pool, r, cmd, target, one[:])
 	testing.expect(t, st == .Phase && res == Batch_Result{})
+	if view != nil {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(view), one[:])
+		testing.expect(t, st == .Phase && res == Batch_Result{})
+	}
+	if rgba_tex != nil {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(rgba_tex), one[:])
+		testing.expect(t, st == .Phase && res == Batch_Result{})
+	}
+	if arr_tex != nil {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(arr_tex), one[:])
+		testing.expect(t, st == .Phase && res == Batch_Result{})
+	}
+	faults.device_mixup = true
+	st, res = draw_layers(&pool, r, cmd, target, one[:])
+	testing.expect(t, st == .Device && res == Batch_Result{})
+	faults.device_mixup = false
 	testing.expect_value(t, gt.wait(&rig.k), gt.Status.Ok)
 	st, res = draw_layers(&pool, r, cmd, target, one[:])
 	testing.expect(t, st == .Phase && res == Batch_Result{})
+	if rgba_tex != nil {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(rgba_tex), one[:])
+		testing.expect(t, st == .Phase && res == Batch_Result{})
+	}
+	if arr_tex != nil {
+		st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(arr_tex), one[:])
+		testing.expect(t, st == .Phase && res == Batch_Result{})
+	}
 	testing.expect_value(t, gt.close(&rig.k), gt.Status.Ok)
 	rig.live = false
 
@@ -492,9 +541,24 @@ test_batch_source_faults_aliases_and_non_consumption :: proc(t: ^testing.T) {
 		got_own, out_own := draw_layers(&pool, r, cmd, target, []Layer{tc.l, bad_owner})
 		testing.expectf(t, got_own == tc.want && out_own == Batch_Result{}, "%s vs owner: got %v want %v", tc.name, got_own, tc.want)
 	}
-	// Non-IOSurface shared target exercises the ta.surf == nil fast path in lease_aliases_target.
+	// Non-IOSurface shared target exercises the ta.surf == nil fast path in lease_aliases_target;
+	// distinct IOSurface target exercises ta.surf != nil && ta.surf_id != src_id.
 	testing.expect(t, !source_aliases_target(&n.leases[img0.ticket.slot], target))
 	testing.expect_value(t, observe_layer_source(n, &n.leases[img0.ticket.slot], r, target), dec.Draw_Fail.None)
+	testing.expect(t, !source_aliases_target(&n.leases[img0.ticket.slot], (^gpu.Target)(alias_tex1)))
+	testing.expect_value(t, observe_layer_source(n, &n.leases[img0.ticket.slot], r, (^gpu.Target)(alias_tex1)), dec.Draw_Fail.None)
+	unready_r: gpu.Renderer
+	testing.expect_value(t, observe_layer_source(n, &n.leases[img0.ticket.slot], &unready_r, target), dec.Draw_Fail.Device)
+
+	// Priority 9g (layer_source_device) strictly beats Priority 9h (source alias) and Priority 9i-9k (geometry).
+	faults.layer_source_device = 1
+	st, res = draw_layers(&pool, r, cmd, (^gpu.Target)(alias_tex1), []Layer{vis1})
+	testing.expect(t, st == .Device && res == Batch_Result{})
+	testing.expect_value(t, faults.layer_source_device, 0)
+	faults.layer_source_device = 1
+	st, res = draw_layers(&pool, r, cmd, target, []Layer{bad_ori})
+	testing.expect(t, st == .Device && res == Batch_Result{})
+	testing.expect_value(t, faults.layer_source_device, 0)
 
 	// Submitted command non-consumption (before gt.close releases cmd).
 	testing.expect_value(t, gt.commit(&rig.k), gt.Status.Ok)

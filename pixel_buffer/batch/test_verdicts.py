@@ -174,6 +174,23 @@ class TestTracesAndMutations(unittest.TestCase):
         with self.assertRaises(ValueError):
             cm.verify_gpu_mutation_verdict("batch-reverse-order", "failing", 1, pristine_out, spec)
 
+    def test_audit_control_mismatch(self):
+        good = "\n".join([
+            "trace.json step 6 action draw_batch kind STATE_MISMATCH",
+            "  trace: source=trace.json state_index=6",
+            '  action: Action{op = "draw_batch", cmd_slot = 0}',
+            "  detail: implementation state differs from the model",
+            "  field batch_binds: expected 9 actual 2",
+            "  replay: trace.json",
+        ]) + "\n"
+        ct.audit_control_mismatch(good, 6, "draw_batch", ["field batch_binds: expected 9 actual 2"])
+        with self.assertRaises(ValueError):
+            ct.audit_control_mismatch(good, 7, "draw_batch", ["field batch_binds: expected 9 actual 2"])
+        with self.assertRaises(ValueError):
+            ct.audit_control_mismatch(good, 6, "draw_batch", ["field batch_binds: expected 8 actual 2"])
+        with self.assertRaises(ValueError):
+            ct.audit_control_mismatch("\n".join(good.splitlines()[:-1]), 6, "draw_batch", ["field batch_binds: expected 9 actual 2"])
+
 
 class TestNativeAndManifest(unittest.TestCase):
     def test_consumer_verdict_and_region_manifest(self):
@@ -227,6 +244,36 @@ class TestNativeAndManifest(unittest.TestCase):
             os.link(p / "lean.log", p / "vectors.log")
             with self.assertRaises(ValueError):
                 cn.validate_nested_region_manifest(p)
+            (p / "vectors.log").unlink()
+            (p / "vectors.log").write_text("vectors ok\n")
+
+            # publish_manifest rejects missing stage, absolute path, and symlink log
+            with self.assertRaises(ValueError):
+                batch_check.publish_manifest(p, {k: v for k, v in stages.items() if k != "benchmark"})
+            with self.assertRaises(ValueError):
+                batch_check.publish_manifest(p, {**stages, "benchmark": str(p / "benchmark.log")})
+            (p / "benchmark.log").unlink()
+            os.symlink(p / "lean.log", p / "benchmark.log")
+            with self.assertRaises(ValueError):
+                batch_check.publish_manifest(p, stages)
+            (p / "benchmark.log").unlink()
+            (p / "benchmark.log").write_text("bench ok\n")
+
+            # validate_nested_region_manifest rejects complete=false, failures, skipped, and symlink manifest
+            for bad_patch in (
+                {"complete": False},
+                {"failures": ["benchmark"]},
+                {"skipped": ["mutations"]},
+            ):
+                bad_manifest = dict(data, **bad_patch)
+                (p / "manifest.json").write_text(json.dumps(bad_manifest))
+                with self.assertRaises(ValueError):
+                    cn.validate_nested_region_manifest(p)
+            (p / "manifest.real.json").write_text(json.dumps(data))
+            (p / "manifest.json").unlink()
+            os.symlink(p / "manifest.real.json", p / "manifest.json")
+            with self.assertRaises(ValueError):
+                cn.validate_nested_region_manifest(p)
 
 
 class TestBenchmarkVerdicts(unittest.TestCase):
@@ -251,17 +298,44 @@ class TestBenchmarkVerdicts(unittest.TestCase):
         self.assertEqual(verdict, "INCONCLUSIVE", rep)
 
     def test_regression_on_single_layer_encode(self):
-        # N=1 seq=20_000 -> +5% is +1_000, floor is +2_000 -> +2_500 must fail!
+        # N=1 seq=20_000 -> +5% is +1_000, floor is +2_000 -> +1_500 passes while +2_500 fails!
+        mem_ok, samp_ok = make_synthetic_benchmark(n1_bat_enc=21_500)
+        verdict_ok, rep_ok = cb.evaluate_adoption(mem_ok, samp_ok)
+        self.assertEqual(verdict_ok, "ADOPT", rep_ok)
+
         mem, samp = make_synthetic_benchmark(n1_bat_enc=22_500)
         verdict, rep = cb.evaluate_adoption(mem, samp)
         self.assertEqual(verdict, "REGRESSION", rep)
         self.assertTrue(any("N=1" in r for r in rep["regressions"]))
 
+    def test_single_layer_encode_p95_floor_boundary(self):
+        # N=1 seq_p95=20_400 -> 15% is 3_060 < 10_000 ns floor, so +9_000 ns passes while +11_000 ns fails.
+        mem_ok, samp_ok = make_synthetic_benchmark()
+        for r in range(cb.ROUNDS):
+            samp_ok[("Direct", 1, r, "batch")]["encode_ns"][-5:] = [29_000] * 5
+        verdict_ok, rep_ok = cb.evaluate_adoption(mem_ok, samp_ok)
+        self.assertEqual(verdict_ok, "ADOPT", rep_ok)
+
+        mem_bad, samp_bad = make_synthetic_benchmark()
+        for r in range(cb.ROUNDS):
+            samp_bad[("Direct", 1, r, "batch")]["encode_ns"][-5:] = [31_500] * 5
+        verdict_bad, rep_bad = cb.evaluate_adoption(mem_bad, samp_bad)
+        self.assertEqual(verdict_bad, "REGRESSION", rep_bad)
+        self.assertTrue(any("Direct_1 encode_ns N=1 pooled p95" in x for x in rep_bad["regressions"]))
+        self.assertTrue(any("Direct_1 encode_ns N=1 paired p95" in x for x in rep_bad["regressions"]))
+
     def test_regression_on_insufficient_multilayer_gain(self):
-        # N=8 requires >= 25%; seq=130_000, bat=110_000 is only 15.4%
-        mem, samp = make_synthetic_benchmark(n8_bat_enc=110_000)
-        verdict, rep = cb.evaluate_adoption(mem, samp)
-        self.assertEqual(verdict, "REGRESSION", rep)
+        # N=2 requires >= 5% (seq=38_000, bat=36_500 -> 3.9%); N=4 >= 15% (70_000 -> 61_000 -> 12.9%); N=8 >= 25% (130_000 -> 110_000 -> 15.4%)
+        for kwargs, needle in (
+            ({"n2_bat_enc": 36_500}, "Direct_2 encode_ns pooled improvement"),
+            ({"n4_bat_enc": 61_000}, "Direct_4 encode_ns pooled improvement"),
+            ({"n8_bat_enc": 110_000}, "Direct_8 encode_ns pooled improvement"),
+        ):
+            with self.subTest(kwargs=kwargs):
+                mem, samp = make_synthetic_benchmark(**kwargs)
+                verdict, rep = cb.evaluate_adoption(mem, samp)
+                self.assertEqual(verdict, "REGRESSION", rep)
+                self.assertTrue(any(needle in r for r in rep["regressions"]))
 
     def test_regression_on_commit_wait_or_total(self):
         mem, samp = make_synthetic_benchmark(commit_reg=True)
@@ -365,6 +439,78 @@ class TestBenchmarkVerdicts(unittest.TestCase):
         with self.assertRaises(ValueError):
             cb.parse_counts_output("Finished 1 test. The test was successful\nVALIDATION device_class=MTLDevice command_class=MTLCmd\n")
 
+        # Build a valid synthetic bench-counts transcript and verify exact delta/alloc/balance/parity gates.
+        lines = [
+            "Finished 1 test in 1.0s. The test was successful",
+            cn.VALIDATION_LINE,
+            "BATCH_HARDWARE device=Apple M4 unified=true os=Darwin arch=arm64 odin=dev-2026-12 "
+            "os_version=macOS_26.5 sdk=SDK_26.5 flags=speed_counters_true validation=metal_validation_on "
+            "counters=true pitch=5120 warmup=12 rounds=6 pairs_per_round=60",
+        ]
+        for path in cb.PATHS:
+            for n in cb.LAYER_COUNTS:
+                lines.append(f"BATCH_PARITY path={path} layers={n} bytes={1920 * 1080 * 4} mismatches=0")
+                f = cb.PAIRS_PER_ROUND
+                fn = f * n
+                copies = fn if path == "Copy" else 0
+                cbytes = copies * 1280 * 720 * 4
+                for r in range(cb.ROUNDS):
+                    lines.append(
+                        f"BATCH_AUDIT path={path} layers={n} round={r} arm=seq frames={f} encoders={fn} "
+                        f"pipeline_binds={fn} draw_requests={fn} draws={fn} commands={fn} submits_observed={fn} "
+                        f"gpu_commits={f} upload_calls={copies} upload_bytes={cbytes} heap=0 temp=0 resizes=0"
+                    )
+                    lines.append(
+                        f"BATCH_AUDIT path={path} layers={n} round={r} arm=batch frames={f} encoders={f} "
+                        f"pipeline_binds={f} draw_requests={fn} draws={fn} commands={fn} submits_observed={fn} "
+                        f"gpu_commits={f} upload_calls={copies} upload_bytes={cbytes} heap=0 temp=0 resizes=0"
+                    )
+                lines.append("ALLOC allocations=0 frees=0 bytes_allocated=0 bytes_freed=0 peak=0 outstanding=0")
+                lines.append(f"BATCH_BALANCE path={path} layers={n} balanced=true outstanding=0 bad_frees=0")
+        good_counts = "\n".join(lines) + "\n"
+        self.assertEqual(cb.parse_counts_output(good_counts)["device"], "Apple M4")
+        for old, new in (
+            ("path=Direct layers=2 round=0 arm=batch frames=60 encoders=60",
+             "path=Direct layers=2 round=0 arm=batch frames=60 encoders=120"),
+            ("ALLOC allocations=0 frees=0", "ALLOC allocations=1 frees=1"),
+            ("BATCH_BALANCE path=Copy layers=8 balanced=true", "BATCH_BALANCE path=Copy layers=8 balanced=false"),
+            ("BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=0",
+             "BATCH_PARITY path=Direct layers=1 bytes=8294400 mismatches=1"),
+        ):
+            with self.subTest(bad=new):
+                with self.assertRaises(ValueError):
+                    cb.parse_counts_output(good_counts.replace(old, new, 1))
+
+        # Verify parse_speed_output rejects invalid gpu_valid and non-positive timings.
+        speed_lines = [
+            "Finished 1 test in 1.0s. The test was successful",
+            "BATCH_HARDWARE device=Apple M4 unified=true os=Darwin arch=arm64 odin=dev-2026-12 "
+            "os_version=macOS_26.5 sdk=SDK_26.5 flags=speed_counters_false validation=metal_validation_off "
+            "counters=false pitch=5120 warmup=12 rounds=6 pairs_per_round=60",
+        ]
+        ones = ",".join(["1"] * cb.PAIRS_PER_ROUND)
+        vals = ",".join(["1000"] * cb.PAIRS_PER_ROUND)
+        for path in cb.PATHS:
+            for n in cb.LAYER_COUNTS:
+                speed_lines.append(f"BATCH_PARITY path={path} layers={n} bytes={1920 * 1080 * 4} mismatches=0")
+                for stage in cb.MEMORY_STAGES:
+                    speed_lines.append(
+                        f"MEMORY path={path} layers={n} stage={stage} device_valid=true device_allocated=1000 "
+                        "resident_valid=true resident=2000 resident_max_valid=true resident_max=3000"
+                    )
+                for r in range(cb.ROUNDS):
+                    for arm in ("seq", "batch"):
+                        speed_lines.append(
+                            f"BATCH_SAMPLES path={path} layers={n} round={r} arm={arm} "
+                            f"encode_ns={vals} commit_wait_ns={vals} total_ns={vals} gpu_ns={vals} gpu_valid={ones}"
+                        )
+        good_speed = "\n".join(speed_lines) + "\n"
+        self.assertEqual(cb.parse_speed_output(good_speed)[0]["device"], "Apple M4")
+        with self.assertRaises(ValueError):
+            cb.parse_speed_output(good_speed.replace(f"encode_ns={vals}", "encode_ns=0," + ",".join(["1000"] * 59), 1))
+        with self.assertRaises(ValueError):
+            cb.parse_speed_output(good_speed.replace(f"gpu_valid={ones}", "gpu_valid=2," + ",".join(["1"] * 59), 1))
+
     def test_validate_evidence_rejects_relative_and_symlink_paths(self):
         with self.assertRaises(ValueError):
             batch_check.validate_evidence("")
@@ -372,6 +518,8 @@ class TestBenchmarkVerdicts(unittest.TestCase):
             batch_check.validate_evidence(".raven/relative-dir")
         raven_dir = ct.ROOT / ".raven"
         raven_dir.mkdir(exist_ok=True)
+        with self.assertRaises(ValueError):
+            batch_check.validate_evidence(str(raven_dir.resolve()))
         with tempfile.TemporaryDirectory(dir=raven_dir, prefix="test-ev.") as real_d:
             real_p = Path(real_d)
             # Empty absolute directory under .raven passes
