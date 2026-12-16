@@ -19,7 +19,9 @@ def main():
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
-        with contextlib.chdir(root):
+        previous = Path.cwd()
+        os.chdir(root)
+        try:
             for case in ("valid", "exit", "stale", "empty", "duplicate", "missing", "skip", "outside"):
                 calls = []
 
@@ -53,6 +55,8 @@ def main():
                 if gate["passed"] is not (case == "valid") or len(calls) != (2 if case == "exit" else 3):
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
+        finally:
+            os.chdir(previous)
 
 
 if __name__ == "__main__":
