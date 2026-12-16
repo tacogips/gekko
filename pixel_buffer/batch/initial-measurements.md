@@ -189,3 +189,28 @@ Copy layers, the median fell by 203 µs while the p95 rose by 312 µs.
 Keep sequential rendering as the default. Device memory stayed flat
 across rounds. After teardown, Direct with one layer showed a 720 KiB
 increase and all other cases returned to baseline.
+
+## Sixth run on December 16, 2026
+
+[The pointer-based implementation](https://github.com/tacogips/gekko/commit/6e6a747)
+writes the batch plan into caller-owned storage. Both paths ran in
+alternating order in the same process. Units are microseconds, with
+sequential rendering first. Compare the two arms within this run because
+host load and baseline times changed between runs.
+
+| Path | Layers | Encode median | Completion median | Completion p95 | Paired completion delta p95 |
+|---|---:|---:|---:|---:|---:|
+| Direct | 1 | 12.854 → 12.708 | 375.562 → 373.312 | 588.431 → 590.490 | +80.866 |
+| Direct | 2 | 22.667 → 13.208 | 531.438 → 483.604 | 615.546 → 575.844 | +6.196 |
+| Direct | 4 | 50.916 → 23.188 | 811.938 → 742.812 | 1026.763 → 987.058 | +74.523 |
+| Direct | 8 | 105.770 → 36.229 | 1671.834 → 1481.146 | 2511.330 → 2041.596 | +195.158 |
+| Copy | 1 | 15.375 → 15.854 | 719.938 → 708.688 | 1041.693 → 1108.133 | +200.914 |
+| Copy | 2 | 30.562 → 20.458 | 1058.792 → 1028.146 | 1355.161 → 1312.798 | +134.362 |
+| Copy | 4 | 59.417 → 30.188 | 1975.208 → 1864.104 | 2671.077 → 2546.765 | +239.844 |
+| Copy | 8 | 106.521 → 40.312 | 4383.542 → 4132.375 | 5413.250 → 4933.654 | +760.077 |
+
+Both eight-layer configurations improved at the median and p95. Single-layer
+Copy exceeded two paired p95 limits. Commit and wait increased by 130 µs
+against a 98 µs limit and the full frame increased by 201 µs against a
+156 µs limit. Four-layer Direct and two-layer Copy exceeded the encode
+noise limit. The overall verdict remains inconclusive.
