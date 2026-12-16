@@ -27,6 +27,35 @@ class EvidenceGateTest(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
+    def test_empty_absolute_destination_is_accepted(self):
+        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as tmp:
+            self.assertEqual(check.validate_evidence(tmp), Path(tmp).resolve())
+
+    def test_complete_evidence_publishes_manifest(self):
+        import json
+
+        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as tmp:
+            root = Path(tmp)
+            stages = {key: key + ".log" for key in check.STAGES}
+            for name in stages.values():
+                (root / name).write_text("command output\nexit 0\n")
+            check.publish(root, stages)
+            manifest = json.loads((root / "manifest.json").read_text())
+            self.assertEqual(manifest, {"complete": True, "failures": [],
+                                        "skipped": [], "stages": stages})
+            self.assertFalse((root / "manifest.partial").exists())
+
+    def test_failed_stage_does_not_publish(self):
+        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as tmp:
+            root = Path(tmp)
+            def fail(_):
+                raise ValueError("stage failed")
+            with mock.patch.object(check, "check_vectors", fail), \
+                 mock.patch.object(check, "run"):
+                with self.assertRaisesRegex(ValueError, "stage failed"):
+                    check.verify(root)
+            self.assertFalse((root / "manifest.json").exists())
+
     def test_partial_empty_and_duplicate_logs_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
