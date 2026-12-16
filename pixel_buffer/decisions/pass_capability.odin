@@ -123,6 +123,17 @@ Pass_Paint_Decision :: struct {
 	invoke: bool,
 }
 
+// The adapter must collect these observations lazily, in this order: device
+// checks may call native methods, and phase and target checks must not run when
+// a preceding check has already failed. This scalar function records their
+// required precedence for replay; it does not make pointer access safe.
+pass_open_observation :: proc "contextless" (device_ok, command_ready, target_ok: bool) -> Status {
+	if !device_ok {return .Device}
+	if !command_ready {return .Phase}
+	if !target_ok {return .Target}
+	return .Ok
+}
+
 pass_prepare_paint :: proc "contextless" (s: ^Pass_State, has_paint, command_ready, parent_nonempty: bool) -> Pass_Paint_Decision {
 	if s.phase != .Painting {return {.Busy, false}}
 	if !has_paint {

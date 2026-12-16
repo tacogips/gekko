@@ -136,4 +136,32 @@ theorem admission_sticky (s : State) (p : Probe) (bad : s.first ≠ 0) :
   unfold admit
   (repeat' split) <;> simp [latch, bad]
 
+/-- Scalar paint preflight: the result carries status, invocation, and latch. -/
+def preparePaint (s : State) (painter command parent : Bool) : Nat × Bool × Nat :=
+  if s.phase ≠ .painting then (3, false, s.first)
+  else if !painter then (4, false, latch s.first 4)
+  else if !command then (18, false, latch s.first 18)
+  else (0, parent, s.first)
+
+theorem paint_empty_precedence (s : State) (painter command : Bool)
+    (h : s.phase = .painting) :
+    (preparePaint s painter command false).1 =
+      (if !painter then 4 else if !command then 18 else 0) ∧
+    (preparePaint s painter command false).2.1 = false := by
+  cases painter <;> cases command <;> simp [preparePaint, h]
+
+theorem paint_failure_sticky (s : State) (painter command parent : Bool)
+    (bad : s.first ≠ 0) :
+    (preparePaint s painter command parent).2.2 = s.first := by
+  unfold preparePaint
+  (repeat' split) <;> simp [latch, bad]
+
+/-- Native observations are collected in the same precedence order. -/
+def openingObservation (device command target : Bool) : Nat :=
+  if !device then 14 else if !command then 18 else if !target then 19 else 0
+
+theorem opening_observation_precedence (device command target : Bool) :
+    openingObservation device command target = 0 ↔ device ∧ command ∧ target := by
+  cases device <;> cases command <;> cases target <;> simp [openingObservation]
+
 end Gekko.PixelBuffer.PassLifetime

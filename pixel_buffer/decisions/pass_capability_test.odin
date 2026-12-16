@@ -89,3 +89,15 @@ test_pass_paint_preflight_before_empty_skip :: proc(t: ^testing.T) {
 	decision := pass_prepare_paint(&s, true, true, true)
 	testing.expect(t, decision.status == .Busy && !decision.invoke && s.first_error == .Ok)
 }
+
+@(test)
+test_pass_open_observation_precedence :: proc(t: ^testing.T) {
+	for mask in 0 ..< 8 {
+		device_ok := mask & 1 != 0
+		command_ready := mask & 2 != 0
+		target_ok := mask & 4 != 0
+		expected := Status.Ok
+		if !device_ok {expected = .Device} else if !command_ready {expected = .Phase} else if !target_ok {expected = .Target}
+		testing.expect(t, pass_open_observation(device_ok, command_ready, target_ok) == expected)
+	}
+}
