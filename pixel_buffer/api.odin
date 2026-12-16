@@ -89,6 +89,26 @@ Image :: struct {
 	path:   Path,
 }
 
+// Maximum layers in one ordered batch, matching the pool's maximum slot capacity (16).
+MAX_LAYERS :: dec.MAX_SLOTS
+
+// One ordered region draw entry in a batch.
+Layer :: struct {
+	ticket: Ticket,
+	alpha:  Alpha,
+	region: Region,
+}
+
+// Per-layer visibility returned by draw_layers without heap allocation.
+// On any error or when all layers are clipped empty, encoded == 0 and all visible[i] == false.
+// On success, encoded equals the number of true entries in visible[:len(layers)],
+// visible[i] is true iff layer i was encoded and transitioned Ready -> Bound,
+// and visible[i] is always false for i >= len(layers).
+Batch_Result :: struct {
+	encoded: int,
+	visible: [MAX_LAYERS]bool,
+}
+
 // A zero-initialized stable owner with opaque storage. Never copy or move a bound Pool.
 Pool :: struct {
 	self:   ^Pool,
@@ -139,6 +159,7 @@ Counters :: struct {
 	staging_bytes_released:     u64,
 	staging_high_water_entries: u64,
 	staging_high_water_bytes:   u64,
+	pipeline_binds:             u64,
 }
 
 COUNTERS :: #config(PIXEL_BUFFER_COUNTERS, true)
@@ -217,9 +238,10 @@ Fault_Plan :: struct {
 	// Benchmark only: pretend the source has no IOSurface during selection.
 	no_surface:       bool,
 	// Optimization test seams: linear view failure, forced tiled fallback, benchmark baseline mode.
-	staging_view:     int,
-	force_tiled:      bool,
-	no_staging_reuse: bool,
+	staging_view:        int,
+	force_tiled:         bool,
+	no_staging_reuse:    bool,
+	layer_source_device: int, // per-layer foreign source-texture device failure in observe_layer_source
 }
 
 @(private)
