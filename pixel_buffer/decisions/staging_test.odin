@@ -1,3 +1,4 @@
+#+test
 package gekko_pixel_buffer_decisions
 
 import "core:testing"
