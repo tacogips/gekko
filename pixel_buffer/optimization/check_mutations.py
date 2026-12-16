@@ -163,7 +163,7 @@ def _run_lean_mutation(work, log):
         out = run(
             log,
             [RAVEN, "lean", "prove", src],
-            cwd=tree,
+            cwd=ROOT,
             expected=expected,
             env={"RAVEN_TOOL_LEAN": lean_bin},
         )
@@ -171,7 +171,10 @@ def _run_lean_mutation(work, log):
             in_span = audit_lean_mutant(out, span)
             print(f"MUTATION lean_align_pitch detected_in_span={in_span}", file=log, flush=True)
         else:
-            require("axiom audit ok:" in out, f"lean {phase} control missing axiom audit ok")
+            require(
+                f"axiom audit ok: {src} (" in out,
+                f"lean {phase} control missing axiom audit ok for {src}",
+            )
 
 
 def _run_vector_mutation(work, log):

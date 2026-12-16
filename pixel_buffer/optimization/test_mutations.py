@@ -1,12 +1,16 @@
 """Negative unit tests for all 6 mutation verdict auditors (rejecting wrong line/step/field/pixel)."""
 from pathlib import Path
+import io
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 OPT_DIR = Path(__file__).resolve().parent
 if str(OPT_DIR) not in sys.path:
     sys.path.insert(0, str(OPT_DIR))
 
+import check_mutations
 from check_mutations import (
     audit_lean_mutant,
     audit_padded_stride_mutant,
@@ -106,6 +110,43 @@ class MutationVerdictTest(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 audit_teardown_leak_mutant(bad)
+
+    def test_run_lean_mutation_uses_repo_root_and_audits_isolated_copy(self):
+        calls = []
+
+        def fake_run(log, argv, cwd=check_mutations.ROOT, expected=0, timeout=1800, env=None):
+            calls.append((argv, cwd, expected, env))
+            if argv[:2] == ["mise", "where"]:
+                return "/fake/lean4\n"
+            src = Path(argv[3])
+            if expected == 1:
+                return f"{src}:226:113: error: omega could not prove the goal\n"
+            return f"axiom audit ok: {src} (1016 declarations, 660 theorems, only propext/Classical.choice/Quot.sound)\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            buf = io.StringIO()
+            with mock.patch.object(check_mutations, "run", side_effect=fake_run):
+                check_mutations._run_lean_mutation(work, buf)
+            prove_calls = [c for c in calls if len(c[0]) >= 3 and c[0][1:3] == ["lean", "prove"]]
+            self.assertEqual(len(prove_calls), 3)
+            self.assertEqual([c[2] for c in prove_calls], [0, 1, 0])
+            expected_src = work / "m1-lean-align" / "Staging.lean"
+            for argv, cwd, _, env in prove_calls:
+                self.assertEqual(cwd, check_mutations.ROOT)
+                self.assertEqual(Path(argv[3]), expected_src)
+                self.assertEqual(env, {"RAVEN_TOOL_LEAN": "/fake/lean4/bin/lean"})
+
+        # Reject an axiom audit output naming the wrong file path.
+        def wrong_file_run(log, argv, cwd=check_mutations.ROOT, expected=0, timeout=1800, env=None):
+            if argv[:2] == ["mise", "where"]:
+                return "/fake/lean4\n"
+            return "axiom audit ok: pixel_buffer/optimization/Staging.lean (1016 declarations, 660 theorems)\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check_mutations, "run", side_effect=wrong_file_run):
+                with self.assertRaises(ValueError):
+                    check_mutations._run_lean_mutation(Path(tmp), io.StringIO())
 
 
 if __name__ == "__main__":
