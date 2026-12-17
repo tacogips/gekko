@@ -134,11 +134,19 @@ def run_quint(evidence):
     models = {
         'scope': ('failureTest', 'borrowTest', 'rendererDamageTest', 'cellDamageTest'),
         'pool': ('parentTest', 'retryTest', 'discardTest', 'submitTest',
-                 'rollbackTest', 'capacityEpochTest'),
+                 'rollbackTest', 'capacityEpochTest', 'acquireGateTest',
+                 'importFailuresTest', 'epochExhaustionTest', 'generationExhaustionTest',
+                 'identityReentryTest', 'foreignTicketTest', 'foreignRetirementTest',
+                 'siblingFailureTest'),
         'two_pool': ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest'),
+        'scoped_pool': ('composedTest', 'poolEdgesTest', 'emptyInvalidTest',
+                        'encodingFailureTest', 'sharedCommandTest'),
     }
     for model, tests in models.items():
         path = f'pixel_buffer/pass/lifetime/{model}.qnt'
+        declared = re.findall(r'^  run (\w+)\s*=', (ROOT / path).read_text(), re.MULTILINE)
+        if declared != list(tests):
+            raise ValueError(f'{model} directed test inventory changed: {declared}')
         commands.append((['mise', 'exec', '--', '.raven/raven', 'quint', 'check', path], []))
         for test in tests:
             commands.append((['mise', 'exec', '--', 'quint', 'test', path,
@@ -159,6 +167,68 @@ def run_two_pool_witness(evidence):
         ([binary], [r'^two-pool directed production witness: 18 transitions$'])])
 
 
+def run_scoped_pool_witness(evidence):
+    """Check the fixed scope/pool witness in both builds, not trace replay."""
+    commands = []
+    for mode, flag in (('debug', '-debug'), ('speed', '-o:speed')):
+        binary = str(evidence / ('scoped-pool-' + mode))
+        commands.extend([
+            (['mise', 'exec', '--', 'odin', 'build',
+              'pixel_buffer/pass/lifetime/scoped_pool_consumer', flag,
+              '-vet', '-strict-style', '-warnings-as-errors', '-out:' + binary], []),
+            ([binary], [r'^scoped pool production witness: 77 checks$']),
+        ])
+    return run_stage(evidence, 'scoped-pool-witness', commands)
+
+
+def run_scoped_empty(evidence):
+    """Run the empty-parent invalid-ticket directed model case independently."""
+    path = 'pixel_buffer/pass/lifetime/scoped_pool.qnt'
+    return run_stage(evidence, 'scoped-empty', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^emptyInvalidTest$', '--max-samples', '1'],
+         [r'^\s*ok emptyInvalidTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_edges(evidence):
+    """Run the directed scope/pool failure and retirement model scenario."""
+    path = 'pixel_buffer/pass/lifetime/scoped_pool.qnt'
+    return run_stage(evidence, 'scoped-edges', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^poolEdgesTest$', '--max-samples', '1'],
+         [r'^\s*ok poolEdgesTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_shared(evidence):
+    """Check the shared-command sibling retirement scenario on Rust Quint."""
+    path = 'pixel_buffer/pass/lifetime/scoped_pool.qnt'
+    return run_stage(evidence, 'scoped-shared', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^sharedCommandTest$', '--max-samples', '1'],
+         [r'^\s*ok sharedCommandTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_random(evidence):
+    """Check scoped/pool invariants over reproducible randomized interleavings.
+
+    This checks the model only; it does not establish production replay.
+    """
+    path = 'pixel_buffer/pass/lifetime/scoped_pool.qnt'
+    commands = []
+    for seed in ('41', '42'):
+        commands.append((['mise', 'exec', '--', 'quint', 'run', path,
+                          '--backend', 'rust', '--init', 'init', '--step', 'step',
+                          '--invariant', 'safe', '--seed', seed,
+                          '--max-samples', '100', '--max-steps', '50'],
+                         [r'^\[ok\] No violation found \(',
+                          r'^Checked invariants: safe$',
+                          r'^Trace length statistics: max=51, min=51, average=51\.00$']))
+    return run_stage(evidence, 'scoped-random', commands)
+
+
 def run_two_pool_random(evidence):
     """Replay the named witness and both random seeds on production decisions."""
     return run_stage(evidence, 'two-pool-random', [
@@ -175,7 +245,10 @@ def run_replay(evidence):
          [r'^scope replay passed in debug and speed$']),
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_pool.py'],
-         [r'^pool replay passed in debug and speed$'])])
+         [r'^pool replay passed in debug and speed$']),
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify_scoped.py'],
+         [r'^scoped pool replay passed in debug and speed$'])])
 
 
 def private_output(output):
@@ -322,7 +395,7 @@ def main():
     try:
         evidence = validate_evidence(os.environ.get('GEKKO_PASS_EVIDENCE'))
         failures = []
-        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_two_pool_random, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
+        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_scoped_pool_witness, run_scoped_empty, run_scoped_edges, run_scoped_shared, run_scoped_random, run_two_pool_random, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
             try:
                 stage(evidence)
             except (OSError, ValueError) as exc:

@@ -1,0 +1,92 @@
+"""Generate and replay independent scoped-pool traces in both Odin modes."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+from verify_pool import ROOT, audit_quint_output, require, run
+
+SPEC = Path(__file__).with_name('scoped_pool.qnt').resolve()
+NAMES = ('composedTest', 'poolEdgesTest', 'emptyInvalidTest', 'encodingFailureTest', 'sharedCommandTest')
+
+
+def audit_trace(path, length, seen):
+    trace = json.loads(path.read_bytes())
+    states = trace['states']
+    require(trace['#meta']['status'] == 'ok' and len(states) == length + 1,
+            f'incomplete scoped trace {path}')
+    digest = hashlib.sha256(json.dumps([s['request'] for s in states], sort_keys=True).encode()).hexdigest()
+    require(digest not in seen, f'duplicate scoped requests {path}')
+    seen.add(digest)
+    return digest
+
+
+def audit_replay(output, count, steps):
+    require(output.splitlines() == [f'Replayed {count} traces (scoped-pool) leaks=0 bad_frees=0',
+                                    f'COVERAGE traces={count} steps={steps}'],
+            'incomplete scoped replay')
+
+
+def check(work, log):
+    source = SPEC.read_text()
+    matches = list(re.finditer(r'^  run (\w+) =', source, re.M))
+    require(tuple(m.group(1) for m in matches) == NAMES, 'directed inventory changed')
+    lengths = {m.group(1): source[m.end():matches[i + 1].start() if i + 1 < len(matches) else len(source)].count('.then(')
+               for i, m in enumerate(matches)}
+    run(log, [ROOT / '.raven/raven', 'quint', 'check', SPEC])
+    files = {}
+    for name in NAMES:
+        output = run(log, ['quint', 'test', SPEC, '--backend', 'rust', '--seed', '41',
+                           '--match', f'^{name}$', '--max-samples', '1',
+                           '--out-itf', name + '.{}.itf.json'], cwd=work)
+        audit_quint_output(output, name)
+        paths = list(work.glob(name + '*.itf.json'))
+        require(len(paths) == 1, f'missing directed trace {name}')
+        files[paths[0]] = lengths[name]
+    for seed in (41, 73):
+        folder = work / str(seed)
+        folder.mkdir()
+        output = run(log, ['quint', 'run', SPEC, '--backend', 'rust', '--init', 'init',
+                           '--step', 'step', '--invariant', 'safe', '--seed', seed,
+                           '--max-samples', '100', '--n-traces', '100', '--max-steps', '50',
+                           '--out-itf', 'random.{}.itf.json'], cwd=folder)
+        audit_quint_output(output)
+        paths = sorted(folder.glob('*.itf.json'))
+        require(len(paths) == 100, f'incomplete scoped seed {seed}')
+        files.update(dict.fromkeys(paths, 50))
+    seen = set()
+    for path, length in files.items():
+        print(path, length, audit_trace(path, length, seen), file=log, flush=True)
+    named = next(p for p in files if p.name.startswith('composedTest'))
+    trace = json.loads(named.read_bytes())
+    original = int(trace['states'][1]['status']['#bigint'])
+    trace['states'][1]['status']['#bigint'] = str(1 if original != 1 else 2)
+    bad = work / 'status.invalid.json'
+    bad.write_text(json.dumps(trace))
+    for mode in ('debug', 'speed'):
+        exe = work / ('replay-' + mode)
+        run(log, ['odin', 'build', 'pixel_buffer/replay', '-vet', '-strict-style',
+                  '-warnings-as-errors', '-define:GEKKO_SCOPED_POOL=true',
+                  '-debug' if mode == 'debug' else '-o:speed', f'-out:{exe}'])
+        clean = run(log, [exe, *files])
+        audit_replay(clean, len(files), sum(files.values()))
+        failure = run(log, [exe, bad], expected=1)
+        require('step 1' in failure and 'kind STATE_MISMATCH' in failure and
+                re.findall(r'^  field (\w+):', failure, re.M) == ['status'],
+                'wrong scoped mutation failure')
+        require(run(log, [exe, *files]) == clean, 'scoped restoration failed')
+
+
+if __name__ == '__main__':
+    base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
+    with tempfile.TemporaryDirectory(prefix='run.', dir=base) as scratch:
+        os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch, MISE_JOBS='1')
+        work = Path(tempfile.mkdtemp(prefix='pass-scoped.', dir=ROOT / '.raven'))
+        print(work, flush=True)
+        with (work / 'check.log').open('x') as log:
+            check(work, log)
+    print('scoped pool replay passed in debug and speed')

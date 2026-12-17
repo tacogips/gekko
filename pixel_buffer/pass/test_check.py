@@ -20,7 +20,7 @@ class DependencyRunnerTests(unittest.TestCase):
         from contextlib import redirect_stderr
         import io
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
-            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_two_pool_random', 'run_replay',
+            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_random', 'run_two_pool_random', 'run_replay',
                      'run_debug', 'run_speed', 'run_deps', 'run_native',
                      'run_mutations', 'run_benchmark', 'run_parent')
             from contextlib import ExitStack
@@ -86,6 +86,37 @@ class ReplayRunnerTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'exited 3'):
                     check.run_replay(Path(tmp))
             self.assertIn('exit: 3', (Path(tmp) / 'replay.log').read_text())
+
+
+class ScopedPoolWitnessTests(unittest.TestCase):
+    def test_both_builds_and_failure_controls(self):
+        from unittest.mock import patch
+        class Result:
+            returncode = 0
+            stdout = b''
+        with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+            calls = []
+            def fake(command, **kwargs):
+                calls.append(command)
+                result = Result()
+                if len(calls) % 2 == 0:
+                    result.stdout = b'scoped pool production witness: 77 checks\n'
+                return result
+            with patch.object(check.subprocess, 'run', side_effect=fake):
+                self.assertEqual(check.run_scoped_pool_witness(Path(tmp)), 'scoped-pool-witness.log')
+            self.assertEqual(len(calls), 4)
+            self.assertIn('-debug', calls[0])
+            self.assertIn('-o:speed', calls[2])
+            self.assertEqual((Path(tmp) / 'scoped-pool-witness.log').read_text().count('exit: 0'), 4)
+        for code, output, error in ((0, b'missing checks\n', 'missing audited output'),
+                                    (2, b'scoped pool production witness: 77 checks\n', 'exited 2')):
+            with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+                results = [Result(), Result()]
+                results[1].returncode, results[1].stdout = code, output
+                with patch.object(check.subprocess, 'run', side_effect=results):
+                    with self.assertRaisesRegex(ValueError, error):
+                        check.run_scoped_pool_witness(Path(tmp))
+                self.assertIn(f'exit: {code}', (Path(tmp) / 'scoped-pool-witness.log').read_text())
 
 
 class QuintRunnerTests(unittest.TestCase):
@@ -494,7 +525,19 @@ class EvidenceTests(unittest.TestCase):
             cwd = base / 'cwd'
             cwd.mkdir()
             env = dict(os.environ, GEKKO_PASS_EVIDENCE=str(evidence))
-            result = subprocess.run([sys.executable, '-B', str(HERE / 'check.py')],
+            # Stub expensive stages in the child; this test checks path handling,
+            # fail-closed output, and the working directory, not stage execution.
+            child = '''import importlib.util, sys
+s = importlib.util.spec_from_file_location("pass_check", sys.argv[1])
+m = importlib.util.module_from_spec(s)
+s.loader.exec_module(m)
+for name in ("run_lean", "run_vectors", "run_quint", "run_two_pool_witness",
+             "run_scoped_pool_witness", "run_scoped_empty", "run_scoped_edges", "run_scoped_random",
+             "run_two_pool_random", "run_replay", "run_debug", "run_speed",
+             "run_deps", "run_native", "run_mutations", "run_benchmark", "run_parent"):
+    setattr(m, name, lambda evidence: None)
+sys.exit(m.main())'''
+            result = subprocess.run([sys.executable, '-B', '-c', child, str(HERE / 'check.py')],
                                     cwd=cwd, env=env, capture_output=True, text=True,
                                     check=False)
             self.assertEqual(result.returncode, 1)
@@ -503,7 +546,7 @@ class EvidenceTests(unittest.TestCase):
             self.assertFalse((evidence / 'manifest.json').exists())
             self.assertEqual(result.stdout, '')
             self.assertEqual(list(cwd.iterdir()), [])
-            self.assertEqual({p.name for p in evidence.iterdir()}, {'native-artifacts', 'pixel-controls', 'lean.log', 'vectors.log', 'quint.log', 'two-pool-witness.log', 'two-pool-witness', 'two-pool-random.log', 'replay.log', 'debug.log', 'speed.log', 'debug-build', 'speed-build', 'deps.log', 'native.log', 'mutations.log', 'benchmark.log', 'parent.log', 'parent-region', 'incomplete.log'})
+            self.assertEqual({p.name for p in evidence.iterdir()}, {'incomplete.log'})
             self.assertEqual((evidence / 'incomplete.log').read_text(encoding='utf-8'),
                              result.stderr)
             # Retry the exact same incomplete directory, without another expensive

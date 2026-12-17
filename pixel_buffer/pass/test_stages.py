@@ -14,10 +14,44 @@ spec.loader.exec_module(check)
 
 
 class StageTests(unittest.TestCase):
+    def test_scoped_shared_requires_matching_success_and_zero_exit(self):
+        good = b'  ok sharedCommandTest passed 1 test(s)\n  1 passing (191ms)\n'
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'sharedCommandTest', b'poolEdgesTest'), False),
+                                    (0, good.replace(b'1 passing', b'0 passing'), False),
+                                    (0, b'', False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
+                    if valid:
+                        self.assertEqual(check.run_scoped_shared(Path(tmp)), 'scoped-shared.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_shared(Path(tmp))
+                    self.assertIn('^sharedCommandTest$', run.call_args.args[0])
+                    self.assertIn('rust', run.call_args.args[0])
+                    self.assertIn(f'exit: {code}', (Path(tmp) / 'scoped-shared.log').read_text())
+
+    def test_scoped_edges_requires_matching_success_and_zero_exit(self):
+        good = b'  ok poolEdgesTest passed 1 test(s)\n  1 passing (191ms)\n'
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'poolEdgesTest', b'composedTest'), False),
+                                    (0, good.replace(b'1 passing', b'0 passing'), False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
+                    if valid:
+                        self.assertEqual(check.run_scoped_edges(Path(tmp)), 'scoped-edges.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_edges(Path(tmp))
+                    command = run.call_args.args[0]
+                    self.assertIn('^poolEdgesTest$', command)
+                    self.assertIn('rust', command)
+                    self.assertIn(f'exit: {code}', (Path(tmp) / 'scoped-edges.log').read_text())
+
     def test_main_runs_speed_and_still_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)
-            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_two_pool_random', 'run_replay',
+            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_random', 'run_two_pool_random', 'run_replay',
                       'run_debug', 'run_speed', 'run_deps', 'run_native', 'run_mutations',
                       'run_benchmark', 'run_parent')
             with mock.patch.object(check, 'validate_evidence', return_value=evidence):
@@ -27,6 +61,54 @@ class StageTests(unittest.TestCase):
                         runner.assert_called_once_with(evidence)
             self.assertTrue((evidence / 'incomplete.log').is_file())
             self.assertFalse((evidence / 'manifest.json').exists())
+
+    def test_scoped_empty_requires_exact_directed_result(self):
+        good = b'  ok emptyInvalidTest passed 1 test(s)\n  1 passing (191ms)\n'
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'emptyInvalidTest', b'composedTest'), False),
+                                    (0, good.replace(b'1 passing', b'0 passing'), False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
+                    if valid:
+                        self.assertEqual(check.run_scoped_empty(Path(tmp)), 'scoped-empty.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_empty(Path(tmp))
+                    self.assertIn('^emptyInvalidTest$', run.call_args.args[0])
+                    self.assertIn('exit: ', (Path(tmp) / 'scoped-empty.log').read_text())
+
+    def test_scoped_random_requires_both_seed_results(self):
+        good = (b'[ok] No violation found (1s at 100 traces/second).\n'
+                b'Checked invariants: safe\n'
+                b'Trace length statistics: max=51, min=51, average=51.00\n')
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'invariants: safe', b'invariants: other'), False),
+                                    (0, good.replace(b'min=51', b'min=1'), False),
+                                    (0, b'', False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                results = [subprocess.CompletedProcess([], 0, good),
+                           subprocess.CompletedProcess([], code, output)]
+                with mock.patch.object(check.subprocess, 'run', side_effect=results) as run:
+                    if valid:
+                        self.assertEqual(check.run_scoped_random(Path(tmp)), 'scoped-random.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_random(Path(tmp))
+                    self.assertEqual([call.args[0][call.args[0].index('--seed') + 1]
+                                      for call in run.call_args_list], ['41', '42'])
+                    self.assertIn('exit: ', (Path(tmp) / 'scoped-random.log').read_text())
+
+    def test_scoped_witness_requires_both_updated_summaries(self):
+        good = b'scoped pool production witness: 77 checks\n'
+        for second in (good, b'scoped pool production witness: 28 checks\n', b''):
+            with self.subTest(second=second), tempfile.TemporaryDirectory() as tmp:
+                outputs = [b'', good, b'', second]
+                with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, x) for x in outputs]):
+                    if second == good:
+                        self.assertEqual(check.run_scoped_pool_witness(Path(tmp)), 'scoped-pool-witness.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_pool_witness(Path(tmp))
 
     def test_two_pool_random_audits_results_and_command(self):
         good = b'two-pool production replay passed 203 traces and 10047 transitions in debug and speed\n'
@@ -69,6 +151,26 @@ class StageTests(unittest.TestCase):
             for name in ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest'):
                 self.assertTrue(any('pixel_buffer/pass/lifetime/two_pool.qnt' in command
                                     and f'^{name}$' in command and required
+                                    for command, required in commands))
+
+    def test_quint_inventory_rejects_unlisted_directed_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / 'pixel_buffer/pass/lifetime'
+            folder.mkdir(parents=True)
+            (folder / 'scope.qnt').write_text('  run unexpectedTest = init\n')
+            with mock.patch.object(check, 'ROOT', root), mock.patch.object(check, 'run_stage') as run:
+                with self.assertRaisesRegex(ValueError, 'directed test inventory changed'):
+                    check.run_quint(root)
+                run.assert_not_called()
+
+    def test_quint_includes_new_failure_cases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check, 'run_stage', return_value='quint.log') as run:
+                check.run_quint(Path(tmp))
+            commands = run.call_args.args[2]
+            for name in ('importFailuresTest', 'siblingFailureTest', 'encodingFailureTest', 'sharedCommandTest'):
+                self.assertTrue(any(f'^{name}$' in command and required
                                     for command, required in commands))
 
     def test_parent_audits_manifest_logs_sources_and_status(self):
@@ -211,6 +313,15 @@ class StageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             results = [subprocess.CompletedProcess([], 0, b'scope replay passed in debug and speed\n'),
                        subprocess.CompletedProcess([], 0, b'incomplete\n')]
+            with mock.patch.object(check.subprocess, 'run', side_effect=results):
+                with self.assertRaisesRegex(ValueError, 'missing audited output'):
+                    check.run_replay(Path(tmp))
+
+    def test_replay_requires_scoped_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outputs = [b'scope replay passed in debug and speed\n',
+                       b'pool replay passed in debug and speed\n', b'incomplete\n']
+            results = [subprocess.CompletedProcess([], 0, output) for output in outputs]
             with mock.patch.object(check.subprocess, 'run', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'missing audited output'):
                     check.run_replay(Path(tmp))
