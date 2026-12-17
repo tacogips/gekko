@@ -3,6 +3,7 @@ package gputest
 
 // Renderer ownership, offscreen color targets and diagnostic passes.
 
+import "core:fmt"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import "../gpu"
@@ -33,9 +34,13 @@ init :: proc(f: ^Fixture) -> Status {
 	allocator := internal_allocator()
 	err := gpu.renderer_init(&f.renderer, allocator)
 	if err != "" {
+		// Keep the lifecycle result stable, but surface the failing Metal stage
+		// before releasing the renderer-owned error text.
+		fmt.eprintln("gputest.init:", err)
 		delete(err, allocator)
 		inp.outcome = .Unavailable
 	} else if !gpu.ready(&f.renderer) {
+		fmt.eprintln("gputest.init: renderer returned success without becoming ready")
 		gpu.renderer_destroy(&f.renderer)
 		inp.outcome = .Unavailable
 	}

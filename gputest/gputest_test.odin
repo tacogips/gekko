@@ -23,6 +23,19 @@ live_fixture :: proc(t: ^testing.T, f: ^Fixture) -> bool {
 }
 
 @(test)
+test_renderer_init_diagnostic_and_retry :: proc(t: ^testing.T) {
+	// Model a busy renderer without giving the fixture any native ownership.
+	f: Fixture
+	f.renderer.state = .Draining
+	testing.expect_value(t, init(&f), Status.Unavailable)
+	testing.expect(t, f.renderer.state == .Draining)
+	f.renderer.state = .Empty
+	if live_fixture(t, &f) {
+		testing.expect_value(t, destroy(&f), Status.Ok)
+	}
+}
+
+@(test)
 test_axis_and_plan :: proc(t: ^testing.T) {
 	testing.expect(t, axis_ok(1, 1))
 	testing.expect(t, axis_ok(16384, 16384))

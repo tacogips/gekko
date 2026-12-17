@@ -892,6 +892,8 @@ def odin_test(run, pkg, opt, env=None):
         m = re.search(r"Finished (\d+) tests?.*All tests were successful", text, flags=re.S)
         if not m or int(m.group(1)) != want or want == 0:
             fail(f"{pkg} {opt}: ran {m.group(1) if m else 'none'} of {want} tests ({log})")
+        if pkg == "gputest" and text.splitlines().count("gputest.init: renderer already initialized") != 1:
+            fail(f"{pkg} {opt}: expected the busy renderer diagnostic exactly once ({log})")
         if "skipped" in text.lower():
             fail(f"{pkg} {opt}: skipped tests ({log})")
 
