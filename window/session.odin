@@ -465,6 +465,10 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 			break
 		}
 		if w.metrics_valid && metrics_same(w.metrics, f.metrics) {
+			// A valid drawable confirms the published tuple even after a
+			// same-size notification. Clear before draw so later geometry
+			// changes survive without a duplicate resize or revision bump.
+			w.metrics_stale = false
 			settled = true
 			break
 		}

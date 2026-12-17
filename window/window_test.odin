@@ -33,6 +33,8 @@ Probe :: struct {
 	draw_fails:         bool,
 	consume_key:        bool,
 	invalidate_in_draw: bool,
+	geometry_in_draw:   bool,
+	stale_at_draw:      bool,
 	nested_result:      Result,
 	nested_cfg:         Config,
 	nested:             bool,
@@ -95,6 +97,10 @@ p_draw :: proc(w: ^Window, user: rawptr, f: Frame) -> bool {
 	p := (^Probe)(user)
 	p.draws += 1
 	p.last_frame = f
+	p.stale_at_draw = w.metrics_stale
+	if p.geometry_in_draw {
+		window_geometry_changed(w)
+	}
 	maybe_close(w, p, .Draw)
 	if p.invalidate_in_draw {
 		request_display(w)
@@ -951,6 +957,44 @@ rejected_and_unpresentable_frames_are_abandoned :: proc(t: ^testing.T) {
 		testing.expect_value(t, f.counts[.Frame_Commit], 0)
 		testing.expect(t, finish(&w))
 	}
+}
+
+@(test)
+equal_geometry_revalidates_only_the_sampled_frame :: proc(t: ^testing.T) {
+	f: Fake
+	fake_init(&f)
+	defer fake_destroy(&f)
+	p := Probe{}
+	w: Window
+	testing.expect(t, go_live(&w, &f, &p))
+	initial := p.last_metrics
+	window_geometry_changed(&w)
+
+	// Missing or invalid drawable data cannot confirm the old dimensions.
+	f.decision = .Skip
+	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Skipped)
+	testing.expect(t, w.dirty && w.metrics_stale)
+	f.decision = .Draw
+	f.metrics.pixel_w = 0
+	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Skipped)
+	testing.expect(t, w.dirty && w.metrics_stale && p.draws == 0)
+
+	// An equal sample resolves the original notification before host draw.
+	// A later notification inside that draw still requires another sample.
+	f.metrics = DEFAULT_METRICS
+	p.geometry_in_draw = true
+	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Submitted)
+	testing.expect(t, !p.stale_at_draw)
+	testing.expect(t, w.dirty && w.metrics_stale)
+	fake_complete(&w, true)
+	p.geometry_in_draw = false
+	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Submitted)
+	testing.expect(t, !p.stale_at_draw && !w.metrics_stale && !w.dirty)
+	testing.expect_value(t, p.resizes, 1)
+	testing.expect_value(t, p.draws, 2)
+	testing.expect_value(t, p.last_frame.metrics.revision, initial.revision)
+	fake_complete(&w, true)
+	testing.expect(t, finish(&w))
 }
 
 @(test)
