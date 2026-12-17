@@ -107,6 +107,20 @@ def lean_end_control(out, lean):
     print("Lean takeEnd: no_double_end and balanced rejected, restored proof passed", flush=True)
 
 
+def isolated_work(prefix):
+    """Private TMPDIR run dir via scripts/odin_paths.py; work under GEKKO_PASS_EVIDENCE when set."""
+    import subprocess as _sp
+    base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
+    evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
+    except OSError:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=parent)
+    os.environ.update(TMPDIR=scratch.name, TMP=scratch.name, TEMP=scratch.name)
+    return scratch, Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
 CLIP_CASES = {
     "parent-window": ("pass.odin", b"left := max(i64(plan.x), parent.left)",
                       b"left := i64(plan.x)", b"parent-window rect=1,2,6,4\n"),
@@ -181,21 +195,21 @@ def verify(out, mutations_only=False):
     (out / "lean.txt").write_bytes(data)
     expected = table(data)
 
-    def evaluate(source, mode, label):
+    def evaluate(source, flag, label):
         exe = out / label
         run("odin", "build", source, "-vet", "-strict-style", "-warnings-as-errors",
-            "-o:" + mode, "-out:" + str(exe))
+            flag, "-out:" + str(exe))
         body = run(exe)
         (out / (label + ".txt")).write_bytes(body)
         return table(body)
 
     if not mutations_only:
-        for mode in ("none", "speed"):
-            rows = evaluate(HERE, mode, mode)
+        for label, flag in (("debug", "-debug"), ("speed", "-o:speed")):
+            rows = evaluate(HERE, flag, label)
             if rows != expected:
                 key = next(k for k in expected if rows[k] != expected[k])
-                raise ValueError(f"{mode} {key} got {rows[key]} expected {expected[key]}")
-            print(mode, len(rows), "lifetime vectors matched")
+                raise ValueError(f"{label} {key} got {rows[key]} expected {expected[key]}")
+            print(label, len(rows), "lifetime vectors matched")
 
     if mutations_only:
         lean_end_control(out, lean)
@@ -218,7 +232,7 @@ def verify(out, mutations_only=False):
     for stage in ("clean", "mutant", "restored"):
         path.write_bytes(original.replace(anchor, b"s.end_owed = true\n\treturn true")
                          if stage == "mutant" else original)
-        rows = evaluate(probe, "none", stage)
+        rows = evaluate(probe, "-debug", stage)
         diffs = {k for k in expected if expected[k] != rows[k]}
         if stage == "mutant":
             if diffs != {("take", 5, p, 1) for p in range(23)}:
@@ -236,6 +250,9 @@ def verify(out, mutations_only=False):
 if __name__ == "__main__":
     if sys.argv[1:] not in ([], ["--mutations-only"]):
         raise SystemExit("usage: verify.py [--mutations-only]")
-    directory = Path(tempfile.mkdtemp(prefix="lifetime.", dir=ROOT / ".raven"))
+    scratch, directory = isolated_work("lifetime.")
     print(directory, flush=True)
-    verify(directory, mutations_only=bool(sys.argv[1:]))
+    try:
+        verify(directory, mutations_only=bool(sys.argv[1:]))
+    finally:
+        scratch.cleanup()

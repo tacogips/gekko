@@ -51,7 +51,20 @@ PASS_DRAW_SEAMS :: #config(PIXEL_BUFFER_PASS_SEAMS, false)
 when PASS_DRAW_SEAMS {
 	@(private)
 	pass_fail_before_issue: bool
+	// Opening faults: nil descriptor, attachment mismatch, nil encoder, and
+	// an encoder observation failing ownership after a real begin.
+	@(private)
+	pass_open_nil_descriptor, pass_open_attachment_mismatch: bool
+	@(private)
+	pass_open_nil_encoder, pass_open_foreign_encoder: bool
+	@(private)
+	pass_paint_command_not_ready, pass_force_observe_device: bool
 }
+
+// Counts entries into native observation (open preflight, paint command
+// status). Capability admission rejections must leave it unchanged.
+@(private)
+pass_native_observations: u64
 
 @(private)
 pass_options_status :: proc(o: Pass_Options) -> Status {
@@ -81,6 +94,7 @@ pass_restore :: proc() {
 
 @(private)
 pass_open :: proc() -> dec.Status {
+	pass_native_observations += 1
 	r, cmd, target, o := scope.renderer, scope.cmd, scope.target, scope.options
 	if !gpu.ready(r) || r.queue->device() != r.device || !gpu.owns_command(r, cmd) ||
 	   cmd->commandQueue() != r.queue || !gpu.owns_texture(r, target) {return .Device}
@@ -90,17 +104,31 @@ pass_open :: proc() -> dec.Status {
 	   gpu.check_overlay(r, cmd, target, o.pixels) != .None || target->arrayLength() != 1 ||
 	   target->parentTexture() != nil || target->buffer() != nil {return .Target}
 	desc := gpu.overlay_pass(target)
+	when PASS_DRAW_SEAMS {
+		if pass_open_nil_descriptor {desc = nil}
+	}
 	if desc == nil {return .Encoding}
-	if gpu.color_target(desc) != target {return .Target}
+	attachment_mismatch := gpu.color_target(desc) != target
+	when PASS_DRAW_SEAMS {
+		if pass_open_attachment_mismatch {attachment_mismatch = true}
+	}
+	if attachment_mismatch {return .Target}
 	if o.load == .Clear {
 		color := desc->colorAttachments()->object(0)
 		color->setLoadAction(.Clear)
 		color->setClearColor(o.clear)
 	}
+	when PASS_DRAW_SEAMS {
+		if pass_open_nil_encoder {return .Encoding}
+	}
 	scope.enc = gpu.begin_overlay(cmd, desc)
 	if scope.enc == nil {return .Encoding}
 	bump(&totals.encoder_begins)
-	if !gpu.owns_encoder(r, scope.enc) {return .Device}
+	encoder_foreign := !gpu.owns_encoder(r, scope.enc)
+	when PASS_DRAW_SEAMS {
+		if pass_open_foreign_encoder {encoder_foreign = true}
+	}
+	if encoder_foreign {return .Device}
 	pass_restore()
 	return .Ok
 }
@@ -168,7 +196,14 @@ pass_enter :: proc(cell: ^Pass_Cell, id: Pass_ID, r: ^gpu.Renderer, kind: dec.Pa
 paint_in_pass :: proc(cell: ^Pass_Cell, id: Pass_ID, r: ^gpu.Renderer, paint: Host_Paint, user: rawptr) -> Status {
 	if st := pass_enter(cell, id, r, .Painting); st != .Ok {return st}
 	b := scope.options.parent
-	ready := paint != nil && scope.cmd->status() == .NotEnqueued
+	ready := false
+	if paint != nil {
+		pass_native_observations += 1
+		ready = scope.cmd->status() == .NotEnqueued
+		when PASS_DRAW_SEAMS {
+			if pass_paint_command_not_ready {ready = false}
+		}
+	}
 	d := dec.pass_prepare_paint(&pass_state, paint != nil, ready, b.left < b.right && b.top < b.bottom)
 	raw := u8(d.status)
 	if d.invoke {
@@ -200,6 +235,11 @@ pass_draw :: proc(r: ^gpu.Renderer, p: ^Pool, t: Ticket, alpha: Alpha, region: R
 	lease := &n.leases[index]
 	size: [2]u64
 	fail := observe_draw(n, lease, r, scope.cmd, scope.target, alpha, &size, &scope)
+	when PASS_DRAW_SEAMS {
+		// Injects the foreign-encoder observation; .Device precedes the
+		// command-phase and extent rows of observe_draw and any skip.
+		if pass_force_observe_device {fail = .Device}
+	}
 	b := scope.options.parent
 	req := dec.prepare_scoped_region(&n.ledger, ticket, fail, size.x, size.y, region.destination,
 	                                 region.clip, u8(region.orientation),

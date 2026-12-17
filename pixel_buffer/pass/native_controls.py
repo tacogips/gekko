@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 ENTRY = 'pixel_buffer/pass/readback'
@@ -50,8 +51,8 @@ def audit(code, stdout, stderr, case=None):
             raise ValueError('unexpected mutant output')
     elif (len(lines) != 4 or not re.fullmatch(
             r'matrix scenes=256 pixels=119680 video=512 host=768 overlap=3840 max_error=[012]', lines[1])
-            or lines[2] != 'balanced fixture commands=262 setup=256 readback=260 importer=518 hot_allocations=0'
-            or lines[3] != 'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands'):
+            or lines[2] != 'balanced fixture commands=265 setup=256 readback=261 importer=521 hot_allocations=0'
+            or lines[3] != 'scoped pass: 9 scopes, 192 pixels, paint/video/paint, 4 discarded commands'):
         raise ValueError('incomplete or unexpected native output')
     return lines[0]
 
@@ -123,6 +124,9 @@ def controls(out):
 
 
 if __name__ == '__main__':
+    _base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
+    _scratch = Path(tempfile.mkdtemp(prefix='run.', dir=_base))
+    os.environ.update(TMPDIR=str(_scratch), TMP=str(_scratch), TEMP=str(_scratch))
     mode, directory = sys.argv[1:]
     out = Path(directory).resolve()
     if not out.is_relative_to(ROOT / '.raven'):

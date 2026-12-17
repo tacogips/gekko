@@ -4,11 +4,27 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import os
+import sys
 import tempfile
 
 from verify_pool import ROOT, audit_quint_output, require, run
 
 SPEC = Path(__file__).with_name('two_pool.qnt').resolve()
+
+def isolated_work(prefix):
+    """Private TMPDIR run dir via scripts/odin_paths.py; work under GEKKO_PASS_EVIDENCE when set."""
+    import subprocess as _sp
+    base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
+    evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
+    except OSError:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=parent)
+    os.environ.update(TMPDIR=scratch.name, TMP=scratch.name, TEMP=scratch.name)
+    return scratch, Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
 
 
 def generate(work, log):
@@ -115,8 +131,12 @@ def check(work, log):
 
 
 if __name__ == '__main__':
-    work = Path(tempfile.mkdtemp(prefix='pass-dual.', dir=ROOT / '.raven'))
+    scratch, work = isolated_work('pass-dual.')
     print(work, flush=True)
-    with (work / 'check.log').open('x') as log:
-        check(work, log)
+    _log = (work / 'check.log').open('x')
+    try:
+        with _log as log:
+            check(work, log)
+    finally:
+        scratch.cleanup()
     print('two-pool production replay passed 204 traces and 10063 transitions in debug and speed')

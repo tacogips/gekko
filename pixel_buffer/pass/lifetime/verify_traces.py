@@ -1,12 +1,27 @@
 """Differential scope replay. Pool, geometry and native checks are separate."""
 from collections import Counter
 import json
+import os
 import shutil
 from pathlib import Path
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+
+def isolated_work(prefix):
+    """Private TMPDIR run dir via scripts/odin_paths.py; work under GEKKO_PASS_EVIDENCE when set."""
+    import subprocess as _sp
+    base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
+    evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    try:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
+    except OSError:
+        scratch = tempfile.TemporaryDirectory(prefix='run.', dir=parent)
+    os.environ.update(TMPDIR=scratch.name, TMP=scratch.name, TEMP=scratch.name)
+    return scratch, Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
 sys.path.insert(0, str(ROOT / "pixel_buffer/region"))
 from check_traces import RAVEN, audit_quint_output, require, run
 
@@ -179,10 +194,13 @@ def replay(work, log, files):
 
 
 if __name__ == "__main__":
-    work = Path(tempfile.mkdtemp(prefix="scope.", dir=ROOT / ".raven"))
+    scratch, work = isolated_work("scope.")
     print(work, flush=True)
-    with (work / "check.log").open("w") as log:
-        files = generate(work, log)
-        replay(work, log, files)
-        stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest.")))
+    try:
+        with (work / "check.log").open("w") as log:
+            files = generate(work, log)
+            replay(work, log, files)
+            stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest.")))
+    finally:
+        scratch.cleanup()
     print("scope replay passed in debug and speed")

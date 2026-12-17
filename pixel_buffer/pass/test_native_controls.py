@@ -13,8 +13,8 @@ class NativeControls(unittest.TestCase):
     diagnostics = ''.join(f'2026-12-17 06:52:05.163 pass[35881:11659319] Metal {kind} Validation Enabled\n'
                           for kind in ('API', 'GPU'))
     baseline = (device + 'matrix scenes=256 pixels=119680 video=512 host=768 overlap=3840 max_error=1\n'
-                'balanced fixture commands=262 setup=256 readback=260 importer=518 hot_allocations=0\n'
-                'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands\n')
+                'balanced fixture commands=265 setup=256 readback=261 importer=521 hot_allocations=0\n'
+                'scoped pass: 9 scopes, 192 pixels, paint/video/paint, 4 discarded commands\n')
 
     def test_audit_saved_requires_complete_clean_streams(self):
         with tempfile.TemporaryDirectory(dir=controls.ROOT / '.raven') as tmp:
@@ -39,8 +39,8 @@ class NativeControls(unittest.TestCase):
     def test_requires_inventory_validation_and_balanced_resources(self):
         controls.audit(0, self.baseline, self.diagnostics)
         for token in ('MTLDebugDevice', 'MTLDebugCommandBuffer', 'Apple M4', 'scenes=256',
-                      '119680', 'video=512', 'host=768', 'overlap=3840', 'commands=262', 'hot_allocations=0',
-                      'readback=260', 'importer=518', '2 discarded'):
+                      '119680', 'video=512', 'host=768', 'overlap=3840', 'commands=265', 'hot_allocations=0',
+                      'readback=261', 'importer=521', '4 discarded'):
             with self.subTest(token=token), self.assertRaises(ValueError):
                 controls.audit(0, self.baseline.replace(token, ''), self.diagnostics)
         for out in (self.baseline.replace('max_error=1', 'max_error=3'), self.baseline * 2):

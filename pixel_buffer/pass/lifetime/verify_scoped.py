@@ -99,9 +99,17 @@ def check(work, log):
 
 if __name__ == '__main__':
     base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
-    with tempfile.TemporaryDirectory(prefix='run.', dir=base) as scratch:
+    _evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
+    _parent = Path(_evidence) if _evidence and Path(_evidence).is_dir() else ROOT / '.raven'
+    try:
+        _scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
+    except OSError:
+        _scratch = tempfile.TemporaryDirectory(prefix='run.', dir=_parent)
+    with _scratch as scratch:
         os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch, MISE_JOBS='1')
-        work = Path(tempfile.mkdtemp(prefix='pass-scoped.', dir=ROOT / '.raven'))
+        evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
+        parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+        work = Path(tempfile.mkdtemp(prefix='pass-scoped.', dir=parent))
         print(work, flush=True)
         with (work / 'check.log').open('x') as log:
             check(work, log)

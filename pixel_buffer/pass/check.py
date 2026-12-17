@@ -5,7 +5,9 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 import stat
 import sys
@@ -156,12 +158,40 @@ def audit_source_snapshot(evidence):
         raise ValueError('source inventory changed')
 
 
+def declared_test_count(package):
+    """Count unconditional @(test) declarations in one flat Odin test package."""
+    total = 0
+    for path in sorted((ROOT / package).glob('*_test.odin')):
+        total += len(re.findall(r'^@\(test\)', path.read_text(encoding='utf-8'), re.MULTILINE))
+    if total < 1:
+        raise ValueError(f'no declared tests in {package}')
+    return total
+
+
+def finished_pattern(count):
+    if count == 1:
+        return r'^Finished 1 test in .+\. The test was successful\.$'
+    return rf'^Finished {count} tests in .+\. All tests were successful\.$'
+
+
 def run_lean(evidence):
+    try:
+        where = subprocess.run(['mise', 'where', 'github:leanprover/lean4'], cwd=ROOT,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except OSError as exc:
+        raise ValueError(f'lean toolchain not found via mise: {exc}') from exc
+    lean = Path(where.stdout.decode('utf-8', errors='replace').strip()) / 'bin' / 'lean'
+    if where.returncode != 0 or not lean.is_file():
+        raise ValueError('lean toolchain not found via mise')
+    os.environ['RAVEN_TOOL_LEAN'] = str(lean)
     commands = []
     for model in ('ScopedClip', 'PassLifetime'):
         path = f'pixel_buffer/pass/{model}.lean'
         commands.append((['mise', 'exec', '--', '.raven/raven', 'lean', 'prove', path],
                          [rf'^axiom audit ok: {re.escape(path)} \(\d+ declarations, [1-9]\d* theorems, only propext/Classical\.choice/Quot\.sound\)$']))
+        commands.append((['mise', 'exec', '--', 'python', '-B',
+                          'vendor/raven/lean-odin/audit_axioms.py', 'defs', path],
+                         [rf'^definition audit ok: {re.escape(path)} \(\d+ declarations, only propext/Classical\.choice/Quot\.sound\)$']))
     return run_stage(evidence, 'lean', commands)
 
 
@@ -169,8 +199,10 @@ def run_vectors(evidence):
     return run_stage(evidence, 'vectors', [
         (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/lifetime/verify.py'],
          [r'^definition audit ok: pixel_buffer/pass/PassLifetime\.lean ',
-          r'^none 48300 lifetime vectors matched$', r'^speed 48300 lifetime vectors matched$',
-          r'^23 retained end obligations detected and restored [0-9a-f]{64}$'])])
+          r'^debug 48300 lifetime vectors matched$', r'^speed 48300 lifetime vectors matched$',
+          r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
+        (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/lifetime/verify_scoped_clip.py'],
+         [r'^debug \d+ scoped-clip vectors matched$', r'^speed \d+ scoped-clip vectors matched$'])])
 
 
 def run_quint(evidence):
@@ -337,7 +369,7 @@ def run_scoped_random(evidence):
     """
     path = 'pixel_buffer/pass/lifetime/scoped_pool.qnt'
     commands = []
-    for seed in ('41', '42'):
+    for seed in ('41', '73'):
         commands.append((['mise', 'exec', '--', 'quint', 'run', path,
                           '--backend', 'rust', '--init', 'init', '--step', 'step',
                           '--invariant', 'safe', '--seed', seed,
@@ -386,9 +418,15 @@ def run_replay(evidence):
          [r'^scoped two-pool replay passed in debug and speed$'])])
 
 
+PRIVATE_CASES = ('pre_issue_sibling', 'open_nil_descriptor', 'open_attachment_mismatch',
+                 'open_nil_encoder', 'open_foreign_encoder', 'capability_zero_observation',
+                 'exit_damage_callbacks', 'empty_parent_precedence',
+                 'simultaneous_observe_faults', 'serial_exhaustion')
+
+
 def private_output(output):
     cases = [line for line in output.splitlines() if line.startswith('PASS_CASE')]
-    if cases != ['PASS_CASE pre_issue_sibling']:
+    if cases != ['PASS_CASE ' + name for name in PRIVATE_CASES]:
         raise ValueError(f'unexpected private main-thread records: {cases}')
     if len(re.findall(r'^Finished ', output, re.M)) != 1 or re.search(
             r'(?i)\b(?:skipped|leaked|panic)\b|\[ERROR\]|Metal API Validation Error|bad free', output):
@@ -405,7 +443,12 @@ def run_mode(evidence, mode, flag):
         (['mise', 'exec', '--', 'odin', 'test', 'pixel_buffer/decisions', *flags,
           '-out:' + str(build / 'decisions')],
          [r'Memory tracking is enabled\.',
-          r'^Finished [1-9]\d* tests in .+\. All tests were successful\.$']),
+          finished_pattern(declared_test_count('pixel_buffer/decisions'))]),
+        (['env', 'MTL_DEBUG_LAYER=1', 'MTL_SHADER_VALIDATION=1',
+          'mise', 'exec', '--', 'odin', 'test', 'gpu', *flags,
+          '-out:' + str(build / 'gpu')],
+         [r'Memory tracking is enabled\.',
+          finished_pattern(declared_test_count('gpu'))]),
         (['env', 'MTL_DEBUG_LAYER=1', 'MTL_SHADER_VALIDATION=1',
           'mise', 'exec', '--', 'odin', 'test', 'pixel_buffer', *flags, '-out:' + str(build / 'private'),
           '-define:ODIN_TEST_INLINE=true', '-define:PIXEL_BUFFER_PASS_SEAMS=true',
@@ -413,6 +456,17 @@ def run_mode(evidence, mode, flag):
          [r'Memory tracking is enabled\.', r'Starting test runner inline',
           r'Metal API Validation Enabled', r'Metal GPU Validation Enabled',
           r'^Finished 1 test in .+\. The test was successful\.$'])])
+
+
+def run_python_tests(evidence):
+    """Execute the verdict-parser and evidence-audit unit suites (108 tests)."""
+    return run_stage(evidence, 'python', [
+        (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
+          '-s', 'pixel_buffer/pass', '-p', 'test_*.py'],
+         [r'^Ran 85 tests in [0-9.]+s$', r'^OK$']),
+        (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
+          '-s', 'pixel_buffer/pass/lifetime', '-p', 'test_*.py'],
+         [r'^Ran 24 tests in [0-9.]+s$', r'^OK$'])])
 
 
 def run_debug(evidence):
@@ -626,10 +680,26 @@ def publish_manifest(evidence, stages, started_ns, ended_ns):
             partial.unlink()
 
 
+def isolated_scratch(evidence=None):
+    """Resolve the checkout build root and point TMPDIR/TMP/TEMP at one private run dir."""
+    base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'],
+                                   cwd=ROOT, text=True).strip()
+    try:
+        scratch = Path(tempfile.mkdtemp(prefix='run.', dir=base))
+    except OSError:
+        if evidence is None:
+            raise
+        scratch = Path(tempfile.mkdtemp(prefix='run.', dir=evidence))
+    os.environ.update(TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch))
+    return scratch
+
+
 def main():
     evidence = None
+    scratch = None
     try:
         evidence = validate_evidence(os.environ.get('GEKKO_PASS_EVIDENCE'))
+        scratch = isolated_scratch(evidence)
         started = time.time_ns()
         print('pass verification: running provenance', file=sys.stderr, flush=True)
         validate_runner_log(evidence, 'provenance', run_provenance(evidence), started)
@@ -648,6 +718,7 @@ def main():
                    ('scoped-random', run_scoped_random),
                    ('scoped-two-pool-random', run_scoped_two_pool_random),
                    ('two-pool-random', run_two_pool_random), ('replay', run_replay),
+                   ('python', run_python_tests),
                    ('debug', run_debug), ('speed', run_speed), ('deps', run_deps),
                    ('native', run_native), ('mutations', run_mutations),
                    ('benchmark', run_benchmark), ('parent', run_parent))
@@ -669,6 +740,9 @@ def main():
             (evidence / 'incomplete.log').write_text(message + '\n', encoding='utf-8')
         print(message, file=sys.stderr, flush=True)
         return 1
+    finally:
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == '__main__':

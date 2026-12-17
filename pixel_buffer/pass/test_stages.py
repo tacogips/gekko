@@ -273,7 +273,7 @@ class StageTests(unittest.TestCase):
     def test_main_rejects_parent_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)
-            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_immediate', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay',
+            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_immediate', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay', 'run_python_tests',
                       'run_debug', 'run_speed', 'run_deps', 'run_native', 'run_mutations',
                       'run_benchmark', 'run_parent')
             with mock.patch.object(check, 'validate_evidence', return_value=evidence):
@@ -323,7 +323,7 @@ class StageTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             check.run_scoped_random(Path(tmp))
                     self.assertEqual([call.args[0][call.args[0].index('--seed') + 1]
-                                      for call in run.call_args_list], ['41', '42'])
+                                      for call in run.call_args_list], ['41', '73'])
                     self.assertIn('exit: ', (Path(tmp) / 'scoped-random.log').read_text())
 
     def test_scoped_witness_requires_both_updated_summaries(self):
@@ -546,7 +546,11 @@ class StageTests(unittest.TestCase):
 
     PRIVATE_OK = (b'Memory tracking is enabled.\nStarting test runner inline\n'
                   b'Metal API Validation Enabled\nMetal GPU Validation Enabled\n'
-                  b'PASS_CASE pre_issue_sibling\nFinished 1 test in 1ms. The test was successful.\n')
+                  b'PASS_CASE pre_issue_sibling\nPASS_CASE open_nil_descriptor\nPASS_CASE open_attachment_mismatch\nPASS_CASE open_nil_encoder\nPASS_CASE open_foreign_encoder\nPASS_CASE capability_zero_observation\nPASS_CASE exit_damage_callbacks\nPASS_CASE empty_parent_precedence\nPASS_CASE simultaneous_observe_faults\nPASS_CASE serial_exhaustion\n'
+                  b'Finished 1 test in 1ms. The test was successful.\n')
+
+    GPU_OK = (b'Memory tracking is enabled.\n'
+              b'Finished 1 test in 1ms. The test was successful.\n')
 
     def test_private_output_is_exact(self):
         good = self.PRIVATE_OK.decode()
@@ -569,7 +573,7 @@ class StageTests(unittest.TestCase):
                         check.run_speed(Path(tmp))
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
-                    subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]) as run:
+                    subprocess.CompletedProcess([], 0, self.GPU_OK), subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]) as run:
                 self.assertEqual(check.run_speed(Path(tmp)), 'speed.log')
                 self.assertIn('-o:speed', run.call_args.args[0])
                 self.assertIn('-define:ODIN_TEST_TRACK_MEMORY=true', run.call_args.args[0])
@@ -586,7 +590,7 @@ class StageTests(unittest.TestCase):
                         check.run_debug(Path(tmp))
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
-                    subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]):
+                    subprocess.CompletedProcess([], 0, self.GPU_OK), subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]):
                 self.assertEqual(check.run_debug(Path(tmp)), 'debug.log')
 
     def test_replay_requires_both_summaries(self):
@@ -624,11 +628,14 @@ class StageTests(unittest.TestCase):
 
     def test_vector_requires_each_build_and_mutation(self):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean (ok)\n'
-                b'none 48300 lifetime vectors matched\nspeed 48300 lifetime vectors matched\n'
-                b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n')
-        for omitted in (b'none 48300 lifetime vectors matched\n',
+                b'debug 48300 lifetime vectors matched\nspeed 48300 lifetime vectors matched\n'
+                b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n'
+                b'debug 512 scoped-clip vectors matched\nspeed 512 scoped-clip vectors matched\n')
+        for omitted in (b'debug 48300 lifetime vectors matched\n',
                         b'speed 48300 lifetime vectors matched\n',
-                        b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n'):
+                        b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n',
+                        b'debug 512 scoped-clip vectors matched\n',
+                        b'speed 512 scoped-clip vectors matched\n'):
             with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good.replace(omitted, b''))):
                     with self.assertRaises(ValueError):
@@ -640,9 +647,33 @@ class StageTests(unittest.TestCase):
     def test_missing_tool_is_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(check.subprocess, 'run', side_effect=FileNotFoundError('tool')):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, 'lean toolchain not found'):
                     check.run_lean(Path(tmp))
-            self.assertIn('execution failed', (Path(tmp) / 'lean.log').read_text())
+            self.assertFalse((Path(tmp) / 'lean.log').exists())
+
+    def test_lean_sets_toolchain_and_audits_both_models(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lean_dir = root / 'lean4'
+            (lean_dir / 'bin').mkdir(parents=True)
+            (lean_dir / 'bin' / 'lean').write_text('lean')
+            evidence = root / 'evidence'
+            evidence.mkdir()
+            def fake(command, **kwargs):
+                if 'where' in command:
+                    return subprocess.CompletedProcess(command, 0, (str(lean_dir) + '\n').encode())
+                path = command[-1]
+                if 'prove' in command:
+                    out = f'axiom audit ok: {path} (3 declarations, 2 theorems, only propext/Classical.choice/Quot.sound)\n'
+                else:
+                    out = f'definition audit ok: {path} (3 declarations, only propext/Classical.choice/Quot.sound)\n'
+                return subprocess.CompletedProcess(command, 0, out.encode())
+            with mock.patch.object(check.subprocess, 'run', side_effect=fake), \
+                 mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('RAVEN_TOOL_LEAN', None)
+                self.assertEqual(check.run_lean(evidence), 'lean.log')
+                self.assertEqual(os.environ.get('RAVEN_TOOL_LEAN'), str(lean_dir / 'bin' / 'lean'))
+            self.assertEqual((evidence / 'lean.log').read_text().count('exit: 0'), 4)
 
 
 if __name__ == '__main__':
