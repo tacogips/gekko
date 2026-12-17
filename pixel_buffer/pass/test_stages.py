@@ -560,6 +560,25 @@ class StageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check.private_output(bad)
 
+    def test_private_source_restores_idle_before_real_cases(self):
+        source = (check.ROOT / 'pixel_buffer/pass_test.odin').read_text(encoding='utf-8')
+        synthetic = source.rfind('pass_state = {phase = .Body, active_serial = 10}')
+        restored = source.find('\t\tpass_state = saved\n\t\tpass_cell = 0\n\t\tscope = {}')
+        first_real = source.find('\t\tpass_opening_failure_cases(t)')
+        self.assertNotEqual(synthetic, -1)
+        self.assertNotEqual(restored, -1)
+        self.assertNotEqual(first_real, -1)
+        self.assertLess(synthetic, restored)
+        self.assertLess(restored, first_real)
+        case = source.split('pass_simultaneous_case :: proc', 1)[1].split('\n}', 1)[0]
+        discard = case.index('defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)')
+        for ticket in ('a', 'b'):
+            cancel = f'cancel(&p, {ticket}.ticket)'
+            self.assertEqual(case.count(cancel), 1)
+            release = case.index(f'defer testing.expect_value(t, {cancel}, Status.Ok)')
+            self.assertLess(release, discard)
+        self.assertLess(case.index('\n\t}', discard), case.index('src2 := '))
+
     def test_speed_requires_optimized_tracked_successful_nonzero_tests(self):
         good = (b'Memory tracking is enabled.\n'
                 b'Finished 47 tests in 1ms. All tests were successful.\n')

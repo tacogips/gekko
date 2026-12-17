@@ -101,11 +101,6 @@ test_pass_private :: proc(t: ^testing.T) {
 		saved := pass_state
 		pass_state = {phase = .Body, active_serial = 7}
 		pass_cell = 7
-		defer {
-			pass_state = saved
-			pass_cell = 0
-			scope = {}
-		}
 		// Phase checks precede all capability pointers, including stale or nil
 		// pointers. Recursive child calls cannot mutate the enclosing scope.
 		for phase in ([5]dec.Pass_Phase{.Idle, .Opening, .Painting, .Drawing, .Closing}) {
@@ -161,6 +156,11 @@ test_pass_private :: proc(t: ^testing.T) {
 		testing.expect_value(t, paint_in_pass(&pass_cell, 10, &registered, nil, nil), Status.Input)
 		testing.expect_value(t, pass_state.first_error, dec.Status.Input)
 		testing.expect_value(t, pass_state.phase, dec.Pass_Phase.Body)
+		// Restore the Idle state left by the real pass above before the
+		// remaining cases call with_pass (pass_reserve requires .Idle).
+		pass_state = saved
+		pass_cell = 0
+		scope = {}
 		pass_opening_failure_cases(t)
 		pass_capability_zero_case(t)
 		pass_exit_damage_cases(t)
@@ -630,30 +630,33 @@ pass_simultaneous_case :: proc(t: ^testing.T) {
 	p: Pool
 	if !testing.expect_value(t, init(&p, r, 2), Status.Ok) {return}
 	defer testing.expect_value(t, destroy(&p), Status.Ok)
-	src := make_surface_buffer(4, 3)
-	if !testing.expect(t, src != nil) {return}
-	defer CFRelease(src)
-	a, sa := acquire(&p, Buffer(src))
-	if !testing.expect_value(t, sa, Status.Ok) {return}
-	defer testing.expect_value(t, cancel(&p, a.ticket), Status.Ok)
-	b, sb := acquire(&p, Buffer(src))
-	if !testing.expect_value(t, sb, Status.Ok) {return}
-	defer testing.expect_value(t, cancel(&p, b.ticket), Status.Ok)
-	k: gt.Command
-	if !testing.expect_value(t, gt.begin(&f, &k, &color, size), gt.Status.Ok) {return}
-	defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
-	s := Simul_Case{r = r, pool = &p, first = a.ticket, second = b.ticket}
-	opts := Pass_Options{pixels = size, parent = {0, 0, 8, 6}, load = .Clear}
-	st := with_pass(r, gt.handle(&k), gt.target(&color), opts, simul_body, &s)
-	seam_reset()
-	// First sibling is Bound intact; second is still Ready (cancel defer above).
-	n := native_of(&p)
-	ok := st == .Device && s.ok && n.ledger.slots[a.ticket.slot].phase == .Bound &&
-		n.ledger.slots[b.ticket.slot].phase == .Ready
-	if !testing.expect(t, ok) {return}
+	// End the failed command's lifetime before the alias probe reuses
+	// the pool. LIFO cleanup discards the command before either ticket.
+	{
+		src := make_surface_buffer(4, 3)
+		if !testing.expect(t, src != nil) {return}
+		defer CFRelease(src)
+		a, sa := acquire(&p, Buffer(src))
+		if !testing.expect_value(t, sa, Status.Ok) {return}
+		defer testing.expect_value(t, cancel(&p, a.ticket), Status.Ok)
+		b, sb := acquire(&p, Buffer(src))
+		if !testing.expect_value(t, sb, Status.Ok) {return}
+		defer testing.expect_value(t, cancel(&p, b.ticket), Status.Ok)
+		k: gt.Command
+		if !testing.expect_value(t, gt.begin(&f, &k, &color, size), gt.Status.Ok) {return}
+		defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
+		s := Simul_Case{r = r, pool = &p, first = a.ticket, second = b.ticket}
+		opts := Pass_Options{pixels = size, parent = {0, 0, 8, 6}, load = .Clear}
+		st := with_pass(r, gt.handle(&k), gt.target(&color), opts, simul_body, &s)
+		seam_reset()
+		// First sibling is Bound intact; second is still Ready (cancel defer above).
+		n := native_of(&p)
+		ok := st == .Device && s.ok && n.ledger.slots[a.ticket.slot].phase == .Bound &&
+			n.ledger.slots[b.ticket.slot].phase == .Ready
+		if !testing.expect(t, ok) {return}
+	}
 	// Source/target aliasing: the lease texture itself as the pass target is
 	// rejected .Target before any draw, leaving the ticket Ready.
-	testing.expect_value(t, cancel(&p, a.ticket), Status.Ok)
 	src2 := make_surface_buffer(8, 6)
 	if !testing.expect(t, src2 != nil) {return}
 	defer CFRelease(src2)
