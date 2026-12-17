@@ -699,6 +699,14 @@ def check_pixel_evidence(h, directory, mode):
     h.coverage[f"pixel_images_{mode}"] = raw_total
 
 
+def check_replay_paths(out, files, label):
+    # A volume or checkout name can contain spaces. Match the complete path,
+    # including multiplicity, so duplicate successes cannot hide a missing trace.
+    paths = re.findall(r"^REPLAY trace=([^\r\n]+) steps=[0-9]+ ok$", out, re.M)
+    if sorted(paths) != sorted(files):
+        raise Gate(f"{label}: replay paths differ from inputs ({len(paths)} ok lines for {len(files)} traces)")
+
+
 def gate_tests_and_replay(h, oracle, traces):
     for mode in MODES:
         pix = h.evidence / "pixels" / mode
@@ -724,9 +732,7 @@ def gate_tests_and_replay(h, oracle, traces):
             seen_ops = {kv.split("=")[0] for kv in am.group(1).split(",") if kv} if am else set()
             if kind == "directed" and not REQUIRED_OPS <= seen_ops:
                 raise Gate(f"replay-{kind}-{mode}: actions never replayed: {sorted(REQUIRED_OPS - seen_ops)}")
-            ok_lines = re.findall(r"^REPLAY trace=\S+ steps=\d+ ok$", out, re.M)
-            if len(ok_lines) != len(files):
-                raise Gate(f"replay-{kind}-{mode}: {len(ok_lines)} ok lines for {len(files)} traces")
+            check_replay_paths(out, files, f"replay-{kind}-{mode}")
             if re.search(r"(?i)failed assertion|validation|mtldebug|leak|bad free", scrub_banner(out)):
                 raise Gate(f"replay-{kind}-{mode}: validation or memory diagnostics")
             h.coverage[f"replayed_{kind}_{mode}"] = states

@@ -1,4 +1,4 @@
-"""Regression for Odin test builds enabling tests in imported packages."""
+"""Regression tests for scene painter build and replay evidence."""
 import json
 from pathlib import Path
 import runpy
@@ -11,6 +11,18 @@ gate = runpy.run_path(str(ROOT / "scene_paint/check.py"))
 PROD = ["bridge/bridge.odin", "metal/renderer.odin", "scene_paint/decide.odin",
         "text/composite.odin", "ui/scene.odin", "window/session.odin"]
 IMPORTED = ["bridge/boundary_test.odin", "text/interleave_test.odin", "paths/geometry.odin"]
+
+
+class ReplayEvidence(unittest.TestCase):
+    def test_exact_paths_on_external_volume(self):
+        files = [f"/Volumes/Samsung SSD/日本語/{name}.itf.json" for name in ("a", "b")]
+        first, second = [f"REPLAY trace={path} steps=7 ok\n" for path in files]
+        check = gate["check_replay_paths"]
+        check(first + second, files, "directed")
+        for bad in (first, first + first, first + second.replace("SSD", "SSD2"),
+                    first + second.replace(" ok", " failed"), first + second + first):
+            with self.subTest(output=bad), self.assertRaises(gate["Gate"]):
+                check(bad, files, "directed")
 
 
 class CompilerInputs(unittest.TestCase):
