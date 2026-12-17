@@ -2,7 +2,6 @@
 package gekko_text
 
 import CF "core:sys/darwin/CoreFoundation"
-import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 
 // Logical leading and trailing edges of the safe cluster containing the byte.
@@ -20,21 +19,25 @@ cluster_edges :: proc(line: ^Line, byte_offset: int) -> (leading, trailing: f64,
 
 	// A bidi boundary has two insertion positions. Choose the one at the
 	// edge of this cluster's run, which need not be the primary position.
+	if line.ct_line == nil {return 0, 0, false}
 	runs := CT.LineGetGlyphRuns(line.ct_line)
 	if runs == nil {return 0, 0, false}
 	need_a, need_b := a.has_secondary, b.has_secondary
+	s0, sn := line.stops[0], line.stops[len(line.stops)-1]
+	x := min(0.0, s0.primary, sn.primary)
+	if s0.has_secondary {x = min(x, s0.secondary)}
+	if sn.has_secondary {x = min(x, sn.secondary)}
 	for j in 0..<int(CF.ArrayGetCount(runs)) {
 		run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, CF.Index(j)))
-		if run == nil {continue}
+		if run == nil {return 0, 0, false}
+		advance := f64(CT.RunGetTypographicBounds(run, {0, 0}, nil, nil, nil))
+		left, right := x, x + advance
+		if !finite(left) || !finite(advance) || advance < 0 || !finite(right) {return 0, 0, false}
+		x = right
 		span := CT.RunGetStringRange(run)
 		first := need_a && int(span.location) == a.utf16_offset
 		last := need_b && int(span.location + span.length) == b.utf16_offset
-		if !(first || last) || span.length <= 0 || CT.RunGetGlyphCount(run) <= 0 {continue}
-		pos: CG.Point
-		CT.RunGetPositions(run, {0, 1}, &pos)
-		advance := f64(CT.RunGetTypographicBounds(run, {0, 0}, nil, nil, nil))
-		left, right := f64(pos.x), f64(pos.x)+advance
-		if !finite(left) || !finite(right) {return 0, 0, false}
+		if !(first || last) || span.length <= 0 {continue}
 		rtl := .RightToLeft in CT.RunGetStatus(run)
 		if first {
 			edge := right if rtl else left

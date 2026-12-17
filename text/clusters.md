@@ -12,13 +12,22 @@ Negative offsets, the end of the line, empty input, an unready line and an
 unresolved run return false. A line must stay alive throughout the call.
 
 The query binary-searches the existing stop table. When either stop has
-two positions, it inspects Core Text runs to identify the owning run's
-boundary, taking the nearest candidate and preferring primary on a tie.
+two positions, it walks Core Text runs in visual order, accumulating their
+typographic advances from the leftmost outer stop (including negative RTL
+trailing whitespace). It identifies the owning run's boundary, takes the
+nearest candidate and prefers primary on a tie. Zero-advance fallback runs
+participate; glyph positions are not typographic run edges.
 The ambiguous case costs at most one pass over runs. The query borrows
 the line's existing storage and does not allocate a second index.
 
-`Clusters.lean` covers the fixed-point comparison with a bounded measurement
-error and the reversed half-open interval. Core Text shaping, floating-point
-rounding and the native measurements remain outside that proof. Tests use
-real single- and multi-letter RTL runs, spaces at both boundaries and a
-decomposed accented character.
+`Clusters.lean` models contiguous run endpoints, including zero advance, and
+connects boundary agreement and bounded measurement error to the candidate
+comparison. It also covers the reversed half-open interval. Core Text's visual
+ordering, run ownership, outer-stop origin, shaping, floating-point error bound
+and native measurements are assumptions outside the proof and are exercised by
+native tests.
+
+Stops inherit Core Text caret behavior for invisible or dropped control scalars;
+their offsets at bidi boundaries may not describe a visible span. A stop interval
+glued across opposite directions by a ZWJ can span multiple runs, so its returned
+pair may not cover the whole interval.
