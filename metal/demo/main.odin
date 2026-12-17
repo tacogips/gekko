@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // Runnable AppKit + MetalKit demo. Building never launches it; run the binary

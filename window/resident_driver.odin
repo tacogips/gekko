@@ -1,3 +1,4 @@
+#+build darwin
 #+private
 package window
 

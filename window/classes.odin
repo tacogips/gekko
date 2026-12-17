@@ -1,3 +1,4 @@
+#+build darwin
 package window
 
 // Registered Objective-C classes: the MTKView subclass (events, responder status) and

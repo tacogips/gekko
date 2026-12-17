@@ -1,3 +1,4 @@
+#+build darwin
 package gekko_metal
 
 // Metal renderer for ordered, clipped, solid colored quads (macOS only).

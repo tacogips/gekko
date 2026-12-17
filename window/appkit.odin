@@ -1,3 +1,4 @@
+#+build darwin
 package window
 
 // AppKit + MetalKit backend: the registered view and delegate classes, the native

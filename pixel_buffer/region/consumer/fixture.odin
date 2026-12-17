@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // CoreVideo producer and validation diagnostics only. The caller submits

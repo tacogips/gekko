@@ -1,3 +1,4 @@
+#+build darwin
 package status_item
 
 // Generic macOS menu-bar status items. Main thread only. Attach, update and detach are

@@ -1,3 +1,4 @@
+#+build darwin
 package window
 
 // Synthetic input for unattended smoke runs. Events are built natively and sent

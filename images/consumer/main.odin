@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // External consumer of package images. Only the public API is used. It renders into real

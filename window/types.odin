@@ -1,3 +1,4 @@
+#+build darwin
 package window
 
 // Reusable AppKit + MetalKit window session for Gekko hosts (macOS only).

@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // External acceptance consumer for pixel_buffer. It uses only the public API plus gputest

@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // Runnable demo of the reusable window session. Building never opens a window; run the

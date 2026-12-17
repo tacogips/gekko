@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // Synthetic CoreVideo sources for the acceptance consumer. A real application obtains its

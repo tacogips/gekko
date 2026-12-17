@@ -215,6 +215,7 @@ depends = ["builds:prepare"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }

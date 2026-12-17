@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // Runnable AppKit + MetalKit demo of the ui.Window -> metal.Quad bridge.

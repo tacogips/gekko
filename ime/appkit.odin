@@ -1,3 +1,4 @@
+#+build darwin
 package gekko_ime
 
 // Native NSTextInputClient adapter for custom NSView / MTKView subclasses.

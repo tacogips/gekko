@@ -35,6 +35,21 @@ one real call site before moving code.
   otherwise import it. Keep C handles private and expose domain operations.
   Pin external source dependencies using this repository's submodule policy.
 
+## Select a platform implementation
+
+Keep a common API and select the implementation at build time using
+`*_darwin.odin` or `#+build darwin` for Apple bindings. At runtime inject
+a provider at the host boundary when a consumer needs a choice or a test
+double. Keep OS switches out of inner loops. Implement only requested targets.
+When adding another target, reuse behavioral tests and independently verify
+ownership, cancellation, failure cleanup and native presentation.
+
+Check direct framework imports with
+`python -B .agents/skills/odin-package-design/scripts/darwin_imports.py .`.
+Use `--portable relative/subtree` to forbid Apple imports even in tagged files
+under that directory. This scans production source, excluding vendor and
+hidden directories. Use the compiler closure check below for indirect imports.
+
 ## Verify the decision
 
 1. Name an entry package and its allowed dependencies. From the repository

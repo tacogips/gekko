@@ -1,5 +1,23 @@
 # Gekko package decisions
 
+## Platform selection
+
+Only macOS ships today. Select native files with Odin target constraints.
+Keep the public package paths stable across future Windows and Linux builds.
+The window backend owns native events, presentation and platform lifetime.
+The gpu package exposes borrowed rendering operations. Keep the Metal
+implementation and native handles inside Gekko. Applications must not
+call methods on a backend handle or branch on its concrete representation.
+Use direct target-specific bindings for the hot path. Do not add virtual
+dispatch to every draw or implement unsupported targets as no-ops.
+
+Keep layout, input decisions and scene ordering independent of native
+frameworks. The macOS backend is responsible for device creation, imports
+and completion fences. New backends must establish the same ownership
+contract and pass the replay, lifetime and readback checks.
+
+## Current backend
+
 Keep ui and metal independently usable. The scene owner handles layout,
 input, ordering and hit testing. The renderer owns the Metal device, queue
 and pipeline. The bridge converts the committed scene into caller-owned

@@ -1,3 +1,4 @@
+#+build darwin
 package window
 
 // Resident window lifecycle: one blocking scope in which an application that already owns

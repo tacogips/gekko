@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // Minimal production-only link probe. It names every public procedure of pixel_buffer so the
