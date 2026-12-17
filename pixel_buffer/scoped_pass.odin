@@ -58,7 +58,11 @@ when PASS_DRAW_SEAMS {
 	@(private)
 	pass_open_nil_encoder, pass_open_foreign_encoder: bool
 	@(private)
-	pass_paint_command_not_ready, pass_force_observe_device: bool
+	pass_paint_command_not_ready: bool
+	// Observe-draw faults injected at the device, phase and extent predicate
+	// sites inside observe_draw (pool.odin), never after it returns.
+	@(private)
+	pass_obs_device, pass_obs_phase, pass_obs_target: bool
 }
 
 // Counts entries into native observation (open preflight, paint command
@@ -235,11 +239,6 @@ pass_draw :: proc(r: ^gpu.Renderer, p: ^Pool, t: Ticket, alpha: Alpha, region: R
 	lease := &n.leases[index]
 	size: [2]u64
 	fail := observe_draw(n, lease, r, scope.cmd, scope.target, alpha, &size, &scope)
-	when PASS_DRAW_SEAMS {
-		// Injects the foreign-encoder observation; .Device precedes the
-		// command-phase and extent rows of observe_draw and any skip.
-		if pass_force_observe_device {fail = .Device}
-	}
 	b := scope.options.parent
 	req := dec.prepare_scoped_region(&n.ledger, ticket, fail, size.x, size.y, region.destination,
 	                                 region.clip, u8(region.orientation),

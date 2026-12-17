@@ -8,6 +8,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 MODEL = HERE.parent / "ScopedClip.lean"
+# Families A-D (108+120+90+120) + LCG E (200) + slot-limit F (19; (17,16)
+# omitted, see OracleScopedClip.lean). An exact count, never a bare \d+.
+EXPECTED_CASES = 657
 
 
 def isolated_work(prefix):
@@ -28,14 +31,14 @@ def table(data):
     rows = {}
     for line in data.decode('ascii').splitlines():
         parts = line.split(' ')
-        if len(parts) != 8 or parts[0] != 'case' or line != ' '.join(parts):
+        if len(parts) != 14 or parts[0] != 'case' or line != ' '.join(parts):
             raise ValueError(f'malformed scoped-clip record {line!r}')
         idx = int(parts[1])
         if idx in rows:
             raise ValueError(f'duplicate scoped-clip case {idx}')
         rows[idx] = tuple(map(int, parts[2:]))
-    if sorted(rows) != list(range(len(rows))):
-        raise ValueError(f'scoped-clip case inventory gap ({len(rows)} rows)')
+    if len(rows) != EXPECTED_CASES or sorted(rows) != list(range(EXPECTED_CASES)):
+        raise ValueError(f'scoped-clip case inventory gap ({len(rows)} rows, want {EXPECTED_CASES})')
     return rows
 
 

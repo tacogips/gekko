@@ -11,7 +11,11 @@ spec.loader.exec_module(gate)
 
 PRIVATE = ("Scope", "scope", "pass_state", "pass_cell", "tls_in_pass", "tls_in_pool",
            "pass_enter", "pass_open", "pass_restore", "pass_draw", "emit_region",
-           "PASS_DRAW_SEAMS", "pass_fail_before_issue", "Native", "Lease", "native_of")
+           "PASS_DRAW_SEAMS", "pass_fail_before_issue", "Native", "Lease", "native_of",
+           "pass_native_observations", "pass_open_nil_descriptor",
+           "pass_open_attachment_mismatch", "pass_open_nil_encoder",
+           "pass_open_foreign_encoder", "pass_paint_command_not_ready",
+           "pass_obs_device", "pass_obs_phase", "pass_obs_target")
 BASE = "pixel_buffer/pass/"
 DEC = {"pixel_buffer/decisions"}
 NATIVE = DEC | {"pixel_buffer", "gpu", "metal"}
@@ -22,6 +26,8 @@ PACKAGES = {
     "lifetime/replay": DEC | {"vendor/raven/quint-odin"},
     "lifetime/pool_replay": DEC | {"vendor/raven/quint-odin"},
     "lifetime/two_pool_consumer": DEC,
+    "lifetime/scoped_clip_vector": DEC,
+    "lifetime/scoped_pool_consumer": DEC,
     "probe": NATIVE,
     "readback": FIXTURE,
     "benchmark": FIXTURE,

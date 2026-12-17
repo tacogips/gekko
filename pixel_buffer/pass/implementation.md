@@ -164,3 +164,136 @@ All other cases and the readback modes 5–7 were re-audited statically against
 changes were needed. Execution (seams-on private cases in debug and speed,
 native readback, controls, benchmark, parent region) remains with the
 independent verify command; no acceptance gate was weakened.
+
+## 6. Retry: deps stage — native imports isolated to the source fixture
+
+The next integrated run (`.raven/pixel-pass.p46pfyv0/`) passed provenance,
+lean, vectors, quint (all witness/random stages), replay, python, debug and
+speed, then failed `deps`: `boundaries.py:check_imports` raised
+`native import outside source fixture: pixel_buffer/pass/readback/main.odin`.
+Mode 6 had added a direct `vendor:darwin/Metal` import to the public consumer,
+which the design forbids for clients (native construction belongs in the test
+fixture, as with the existing CoreVideo/`source.odin` isolation).
+
+Fix, preserving every mode 5–7 assertion and all fixture totals:
+
+- [readback/source.odin](readback/source.odin) (the exempt fixture) now owns
+  `bad_target(r, kind)` (kind 0 wrong format, 1 missing `.RenderTarget`,
+  2 `.Memoryless`, 3 multisample, 4 2D-array, 5 plain view parent) and
+  `bad_target_view(r)` returning a texture view plus its parent, using the
+  single `vendor:darwin/Metal` import there.
+- [readback/main.odin](readback/main.odin) drops the Metal import and the
+  selector calls; mode 6 loops kinds 0–4 asserting `.Target` from
+  `with_pass`, then asserts `.Target` for the view and releases both handles.
+  No other consumer file imports native packages (`probe`, `benchmark/main`
+  were already clean; their fixtures use their own `source.odin`).
+
+Lifetime state was re-inspected before this visit: `pool.qnt` already models
+the full pool transitions (init rollback, acquire failure classes, draw/skip,
+poll/cancel retirement, destroy, capacity and epoch/generation exhaustion,
+foreign/identity/reentry rejection) and `pool_replay` replays every Quint
+trace through the production `pixel_buffer/decisions` transitions in both
+builds; the fresh run above passed the quint and replay stages, so no model
+change was needed and none was made.
+
+Local checks this visit (Metal execution left to the verify node):
+
+- `check_imports()` from [boundaries.py](boundaries.py): OK.
+- Readback consumer builds clean in debug and `-o:speed` with
+  `-vet -strict-style -warnings-as-errors -define:PIXEL_BUFFER_COUNTERS=true`
+  under the checkout build root from `scripts/odin_paths.py` (session TMPDIR
+  sandbox fallback only).
+
+No gate was weakened: the boundary rule, fixture totals
+(`commands=265 setup=256 readback=261 importer=521`, 9 scopes, 4 discarded),
+and all stage expectations are unchanged.
+
+## 7. Retry: five review findings (weak oracles, coverage, temp cleanup)
+
+This visit fixes the five blocking findings in [review.md](review.md).
+Earlier sections' claims about `pass_force_observe_device`, the lease-texture
+alias probe, and scoped-clip slot coverage are superseded by this section.
+
+1. **Exit damage and capability zero-observation** ([pass_test.odin](../pass_test.odin)):
+   `damage_body` mode 3 now returns raw byte `255` directly after an `.Ok`
+   child, so `pass_body_exit` normalization is the rejecting check (the old
+   path latched `.Input` in the child first). New mode 4 is exit-only cell
+   damage: the zeroing painter returns `.Ok`, the body returns `.Ok` with no
+   further child, and only `pass_body_exit` cell integrity rejects (`.Stale`);
+   mode 0 remains the admission-time variant. `pass_capability_zero_case`
+   additionally probes synthetic `Idle` (`.Closed`) and non-`Body`
+   (`Opening`/`Painting`/`Drawing`/`Closing`, `.Busy`) phases with paint and
+   draw, a second-fixture foreign non-nil renderer for paint and draw, all
+   asserting `pass_native_observations` unchanged; synthetic state is
+   restored before the real pass.
+2. **Observe seams and aliasing**: `pass_force_observe_device` is deleted.
+   `pass_obs_device`/`pass_obs_phase`/`pass_obs_target` ([scoped_pass.odin](../scoped_pass.odin))
+   are folded into the device/phase/extent predicates inside `observe_draw`
+   ([pool.odin](../pool.odin)), so reordering those rows changes the result.
+   `pass_simultaneous_case` runs three fresh passes (all faults → `.Device`
+   with a Bound sibling intact; phase+target → `.Phase`; target → `.Target`),
+   each with an empty clip to prove precedence over skip. Aliasing now uses
+   `alias_target`: a `.RenderTarget` texture created with
+   `newTextureWithDescriptor_iosurface_plane` on the Direct lease's IOSurface.
+   The body asserts `check_overlay == .None`, distinct texture pointer, and
+   equal nonzero IOSurface ID, so only the IOSurface alias rows reject —
+   visible and clipped away, ticket Ready. The public consumer ([readback](readback/main.odin),
+   [source.odin](readback/source.odin)) adds the same IOSurface alias case in
+   mode 6 (visible and clipped away). The `target == tex` / parent / buffer /
+   rootResource disjuncts share one `||` group in `observe_draw`; the public
+   buffer-backed target (below) and existing view cases enter that group at
+   `pass_open`/observe, while the IOSurface rows are now isolated in both
+   consumers. No new `gt` commands were added, so fixture totals
+   (`commands=265 setup=256 readback=261 importer=521`, 9 scopes,
+   4 discarded) are unchanged.
+3. **Pool-op release reentry and buffer-backed target**: mode 5's
+   `release_reentry` now also fires inside legacy pool operations — stage 1
+   `cancel` and stage 2 `destroy` on a dedicated probe pool release the pool's
+   retain of a `CVPixelBufferCreateWithBytes` buffer (caller ref already
+   dropped) with `tls_in_pool` set; removing `tls_in_pool` from either op
+   turns the reentry result from `.Busy` into `.Input`. Stage 0 keeps the
+   direct in-pass `CFRelease` probe. Mode 6 adds `bad_target` kind 6, a
+   buffer-backed texture (`buffer() != nil`, asserted in the fixture), rejected
+   `.Target` by `with_pass`.
+4. **Scoped-clip vectors**: [OracleScopedClip.lean](lifetime/OracleScopedClip.lean)
+   and [scoped_clip_vector/main.odin](lifetime/scoped_clip_vector/main.odin) now
+   emit all six `Region_Axis` fields (`u.axis/start/denominator`,
+   `v.axis/start/denominator`) per case, computed in the Lean model from the
+   visible rect and the orientation switch, including parent-restricted
+   recomputation. Family F adds slot limits: capacities `0/1/16/17` × ticket
+   slots `0/1/16/17/max(u32)` (19 cases; `(17,16)` omitted because production
+   capacity is capped at `MAX_SLOTS=16` by init and slot 16 at capacity 17
+   would index beyond the fixed `[16]` storage rather than short-circuit in
+   `ticket_gate`). Total is exactly 657 cases: [verify_scoped_clip.py](lifetime/verify_scoped_clip.py)
+   enforces `EXPECTED_CASES = 657` and 14-field records, and [check.py](check.py)
+   requires the literal `657` for both builds (no `\d+`).
+   [boundaries.py](boundaries.py) `PACKAGES` now includes
+   `lifetime/scoped_clip_vector` and `lifetime/scoped_pool_consumer`, and
+   `PRIVATE` includes `pass_native_observations`, the four opening seams,
+   `pass_paint_command_not_ready`, and `pass_obs_device`/`pass_obs_phase`/`pass_obs_target`.
+5. **Temp cleanup**: [native_controls.py](native_controls.py) wraps its
+   `scripts/odin_paths.py` run directory in `tempfile.TemporaryDirectory`
+   inside a `main()` function, removed on success and error alike; a new unit
+   test runs the script with missing arguments and asserts no new `run.*`
+   directory remains. The two previously orphaned empty directories
+   (`run.lzw9kouq`, `run.l0et4_0e`) still exist under the checkout build root:
+   this worker's sandbox denies `rmdir` there (`Operation not permitted`);
+   remove them with an unsandboxed
+   `rmdir \"$(python3 -B scripts/odin_paths.py)/run.lzw9kouq\" \"$(python3 -B scripts/odin_paths.py)/run.l0et4_0e\"`.
+
+Local checks this visit (Metal execution left to the verify node):
+
+- `verify_scoped_clip.py`: `debug 657 scoped-clip vectors matched`,
+  `speed 657 scoped-clip vectors matched`.
+- Python suites: `Ran 88 tests OK` (pass dir; +1 cleanup regression) and
+  `Ran 24 tests OK` (lifetime) — 112 total; [check.py](check.py) patterns updated.
+- `odin test pixel_buffer/decisions`: `Finished 47 tests ... successful`.
+- Readback consumer builds clean debug and speed; `pixel_buffer` tests compile
+  clean with seams on and off under `-vet -strict-style -warnings-as-errors`;
+  runtime stops only at sandbox GPU denial (`gt.init Unavailable`).
+- `scoped_pool_consumer` witness runs (77 checks); `scoped_clip_vector`
+  emits 657 lines; `boundaries.check_imports()` OK.
+
+No acceptance gate was weakened: vector counts became exact, boundary
+closures widened, and all pre-existing assertions were preserved or replaced
+by strictly stronger probes.

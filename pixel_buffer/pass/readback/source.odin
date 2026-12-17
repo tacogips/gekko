@@ -3,7 +3,9 @@ package main
 // CoreVideo producer and validation diagnostics only. The caller submits
 // through public Gekko handles and has no access to the importer's ledger.
 import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
 import ObjC "core:sys/darwin/ObjectiveC"
+import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import pb "../../"
 import gpu "../../../gpu"
@@ -140,7 +142,8 @@ release :: proc(s: ^Source) -> bool {
 // construction stays in this source fixture; the consumer only passes the
 // resulting Gekko target handle to with_pass.
 // kind 0 wrong format, 1 missing RenderTarget, 2 Memoryless, 3 multisample,
-// 4 2D-array, 5 plain valid texture (used as a view parent).
+// 4 2D-array, 5 plain valid texture (used as a view parent),
+// 6 buffer-backed texture (buffer() != nil).
 bad_target :: proc(r: ^gpu.Renderer, kind: int) -> ^gpu.Target {
 	format := MTL.PixelFormat.BGRA8Unorm
 	usage := MTL.TextureUsage{.RenderTarget}
@@ -162,8 +165,29 @@ bad_target :: proc(r: ^gpu.Renderer, kind: int) -> ^gpu.Target {
 	}
 	d->setUsage(usage)
 	d->setStorageMode(storage)
+	if kind == 6 {
+		buf := r.device->newBufferWithLength_options(NS.UInteger(8*6*4), {})
+		require(buf != nil)
+		tex := buf->newTextureWithDescriptor(d, 0, 32)
+		buf->release()
+		require(tex != nil && tex->buffer() != nil)
+		return tex
+	}
 	tex := r.device->newTextureWithDescriptor(d)
 	require(tex != nil)
+	return tex
+}
+
+// A RenderTarget texture backed by the given IOSurface: the aliasing target
+// for a Direct ticket acquired from a pixel buffer on the same surface.
+alias_target :: proc(r: ^gpu.Renderer, surf: rawptr) -> ^gpu.Target {
+	require(surf != nil)
+	d := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, 8, 6, false)
+	require(d != nil)
+	d->setUsage({.RenderTarget})
+	d->setStorageMode(.Shared)
+	tex := r.device->newTextureWithDescriptor_iosurface_plane(d, cast(CG.IOSurfaceRef)surf, 0)
+	require(tex != nil && tex->iosurface() != nil)
 	return tex
 }
 

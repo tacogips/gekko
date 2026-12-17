@@ -1,4 +1,5 @@
 """A failed process alone cannot establish an observed rendering defect."""
+import sys
 import tempfile
 import subprocess
 import unittest
@@ -66,6 +67,16 @@ class NativeControls(unittest.TestCase):
                     controls.audit(1, self.device, bad, case)
             with self.assertRaises(ValueError):
                 controls.audit(1, self.baseline, err, case)
+
+    def test_main_removes_scratch_run_directory_on_error(self):
+        base = Path(subprocess.check_output(
+            [sys.executable, '-B', 'scripts/odin_paths.py'], cwd=controls.ROOT, text=True).strip())
+        before = set(base.glob('run.*'))
+        result = subprocess.run(
+            [sys.executable, '-B', 'pixel_buffer/pass/native_controls.py'],
+            cwd=controls.ROOT, capture_output=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(set(base.glob('run.*')), before)
 
     def test_timeout_does_not_count_as_a_mismatch(self):
         with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('odin', 170)):

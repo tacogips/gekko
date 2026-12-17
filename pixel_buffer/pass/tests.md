@@ -82,12 +82,15 @@ Each remaining case was traced against `dec.pass_reserve`/`pass_admit`/
   empty-clip draw `.Ok` unissued followed by wrong-owner ticket `.Owner`
   before skip; deferred Ready cancel precedes pool destroy (LIFO).
   Consistent.
-- `pass_simultaneous_case`: forced `.Device` observation precedes skip with
-  no draw request/call/retain change, first sibling stays Bound, second
-  Ready; explicit Bound cancel succeeds because the discarded command still
-  observes `NotEnqueued`; aliasing replaces `scope.target` with the lease
-  texture, which passes the earlier extent/overlay rows at 8x6 and is
-  rejected `.Target` at the `target == tex` row, ticket left Ready.
+- `pass_simultaneous_case`: observe faults injected at the `observe_draw`
+  predicate sites (`pass_obs_device`/`pass_obs_phase`/`pass_obs_target` in
+  the device/phase/extent rows) verify `.Device > .Phase > .Target > skip`
+  in fresh passes with an empty clip, with no draw request/call/retain
+  change; mode 0's first sibling stays Bound and is cancelled only after
+  its command is discarded. Aliasing uses a genuine `RenderTarget` texture
+  created on the Direct lease's IOSurface (`alias_target`): it passes
+  `check_overlay` in the body, so only the IOSurface alias row rejects
+  (`.Target`, visible and clipped away), ticket left Ready.
   Consistent.
 - `pass_serial_exhaustion_case`: `max(u64)-1` → reservation succeeds at
   `max(u64)`; next reservation is `.Exhausted` with unchanged native
@@ -171,3 +174,175 @@ Each emitted all ten case records, including simultaneous observation
 failure and serial exhaustion, and finished successfully. Both Python
 suites passed (86 driver checks and 24 lifetime checks). These focused
 runs do not establish the integrated benchmark verdict.
+
+## Deps-stage retry audit (`.raven/pixel-pass.p46pfyv0`)
+
+The next integrated run passed provenance, lean, vectors, quint (all
+witness/random stages), replay, python (86+24), debug and speed — both
+seams-on private runs emitted all ten `PASS_CASE` records — then failed
+`deps` at `boundaries.py:check_imports`: a direct `vendor:darwin/Metal`
+import in the public consumer `readback/main.odin` (mode 6 diagnostic
+targets). That evidence is diagnostic only and was not reused.
+
+The fix in the tree (see [implementation.md §6](implementation.md:168))
+moves incompatible-target construction into the exempt fixture:
+`bad_target`/`bad_target_view` in [readback/source.odin](readback/source.odin:139)
+own the sole Metal import, and mode 6 in
+[readback/main.odin](readback/main.odin:207) loops kinds 0–4 plus the view
+case through those helpers. Static re-audit this visit:
+
+- No non-fixture consumer file (`probe/main.odin`, `benchmark/main.odin`,
+  `readback/main.odin`, `readback/matrix.odin`) matches the
+  `check_imports` native-import pattern; the only Metal import under
+  `readback/` is in exempt `source.odin`. Fixture totals are unchanged
+  (`commands=265 setup=256 readback=261 importer=521`, 9 scopes,
+  4 discarded) and still match [native_controls.py](native_controls.py:54).
+- The helper bodies preserve the former mode-6 constructions one-to-one
+  (wrong format, missing `.RenderTarget`, `.Memoryless`, multisample,
+  2D-array, texture view with parent), so no `.Target` assertion was lost.
+- `boundaries.py` closure expectations for the lifetime packages were
+  traced against their imports (`decisions` only, plus
+  `vendor/raven/quint-odin` for replay/pool_replay); probe/readback/
+  benchmark expect the native fixture set, as in the parent region deps.
+
+Regression test added: `test_readback_native_imports_stay_in_source_fixture`
+in [test_stages.py](test_stages.py) asserts `check_imports()` passes on the
+real tree, pins the fixture/consumer split and mode-6 helper calls, and
+proves the gate is not vacuous by feeding it a temporary consumer tree
+whose `main.odin` imports Metal (must raise). No gate was weakened.
+[check.py](check.py) `run_python_tests` exact patterns updated:
+`Ran 88 tests` (pass dir) + `Ran 24 tests` (lifetime) = 112 total,
+superseding the 86/110 counts above. Focused execution this visit:
+the new test passed, and both Python suites passed (87 and 24, `OK`);
+the `pass verification: FAIL: command exited 2` line in that output is
+stderr from the mocked `test_main_stops_before_parent_on_command_error`
+control, not a suite failure.
+
+## Static audit of stages after deps (never yet reached integrated)
+
+Traced each producer against the exact `check.py` patterns; no stale
+expectation found, so no stage pattern was changed:
+
+- Native: mutation anchors in [native_controls.py](native_controls.py:15)
+  occur exactly once each in `matrix.odin`/`scoped_pass.odin`; the audited
+  stdout lines match `main.odin` builds and the matrix totals
+  (`pixels=119680 video=512 host=768 overlap=3840`).
+- Mutations: `verify.py --mutations-only` anchors in
+  `decisions/pass.odin` (parent-window, source-origin) and
+  `decisions/decisions.odin` (visible-retry) occur exactly once each;
+  printed summaries match the `mutations` patterns, and
+  `native_controls.py controls` prints the three exact-mismatch lines.
+- Benchmark: `run.sh` prints the audited trailer; `test_report.py`
+  rejects 18 corrupted-stream mutations plus 2 unpaired-GPU-order
+  mutations (20 total) before printing the audited baseline line.
+- Parent: `run_parent` folder mapping matches the region sub-check
+  return values (`vectors/{lean,vectors}.log`, `traces/{quint,replay}.log`,
+  `native/native.log`, `benchmark/benchmark.log`, flat
+  debug/speed/deps/mutations); region Python test count is statically
+  24, matching the controls-log pattern; `region_evidence` expects
+  decisions=47 and pixel_buffer=32 tests, matching the declared
+  `@(test)` counts (pixel_buffer: benchmark 3, optimization 7, pass 4,
+  pool 17, recycled 1; the pass private test runs its scalar section
+  seams-off under the parent runner).
+
+## Remaining with the verify command
+
+Still required and not performed in this worker: a fresh integrated
+`check.py` run in a new empty `GEKKO_PASS_EVIDENCE` under `.raven`,
+including deps closures/visibility builds, native debug+speed readback,
+pristine/mutant/restored controls, mutations, benchmark paired timing,
+and the parent region regression audited from its own fresh evidence.
+The [`.raven/pixel-pass.p46pfyv0`](../../.raven/pixel-pass.p46pfyv0/deps.log)
+evidence above must not be reused for approval.
+
+## Review-fix visit: stale integrated pass, static audit, new pins
+
+The latest [.raven/pixel-pass-check.log](../../.raven/pixel-pass-check.log)
+records a fully green integrated run: `pixel_buffer/pass/check.py` exit 0
+with evidence `.raven/pixel-pass.9asmx87e/` (`manifest.json`:
+`complete: true`, empty `failures`/`skipped`, exactly the 10 required
+stages mapped to distinct fresh relative logs), followed by the unchanged
+parent `pixel_buffer` regression (`PASS`, 706s). That evidence predates
+the five review-fix edits and [review.md](review.md) **rejected** it for
+findings 1–5, so it approves nothing about the current tree: the source
+fingerprints in its `sources.json` no longer match disk. A fresh
+integrated run in a new empty `GEKKO_PASS_EVIDENCE` remains required.
+Per this worker's instructions no executable tests were run here
+(reads/edits only); everything below is a static audit.
+
+### Findings 1–5 re-audited against the current tree
+
+- **Finding 1 (exit damage / capability zero-observation):** in
+  [pass_test.odin](../pass_test.odin), `damage_body` mode 3 paints with
+  `ok_paint` and returns `cast(Status)d.raw` (255) directly, so
+  `pass_body_exit` normalization in [scoped_pass.odin](../scoped_pass.odin)
+  `with_pass` is the rejecting check; mode 4 zeroes the cell in the only
+  child and returns `.Ok`, so only the exit cell-integrity check rejects
+  (`.Stale`). `pass_capability_zero_case` probes `Idle` (`.Closed`) and
+  `Opening`/`Painting`/`Drawing`/`Closing` (`.Busy`) plus a foreign
+  non-nil renderer (`other_r = gt.renderer(&f2)`) for paint and draw,
+  asserting `pass_native_observations` unchanged, then restores the
+  synthetic state before the real pass.
+- **Finding 2 (observe seams / aliasing):** `pass_force_observe_device`
+  no longer exists anywhere in the tree. `pass_obs_device`/
+  `pass_obs_phase`/`pass_obs_target` are folded into the
+  `device_bad`/`phase_bad`/`extent_bad` predicates inside `observe_draw`
+  in [pool.odin](../pool.odin), before each early return, so reordering
+  those rows changes the result; `pass_simultaneous_case` verifies
+  `.Device > .Phase > .Target > skip` in three fresh empty-clip passes.
+  Aliasing uses `alias_target` — a `.RenderTarget` texture on the lease's
+  IOSurface — in both the private test (asserting `check_overlay == .None`,
+  distinct pointer, equal IOSurface ID) and readback mode 6 in
+  [readback/main.odin](readback/main.odin) / [readback/source.odin](readback/source.odin),
+  visible and clipped away, ticket left Ready.
+- **Finding 3 (pool-op reentry / buffer-backed target):** readback mode 5
+  stage 1 (`cancel`) and stage 2 (`destroy`) fire `release_reentry` from
+  inside legacy pool operations with `tls_in_pool` set in
+  [pool.odin](../pool.odin) `cancel`/`destroy`; mode 6 adds `bad_target`
+  kind 6, a buffer-backed texture (`buffer() != nil` asserted in the
+  fixture), rejected `.Target`.
+- **Finding 4 (scoped-clip vectors / closures):** `OracleScopedClip.lean`
+  and `scoped_clip_vector/main.odin` emit all 14 fields (index, status,
+  visible, x, y, w, h, and the six `Region_Axis` u/v fields). Family sizes
+  re-derived: A 6×6×3=108, B 5×3×8=120, C 10×9=90, D 10×6×2=120, E 200,
+  F slot limits (capacities 0/1/16/17 × slots 0/1/16/17/`max(u32)`, minus
+  the documented `(17,16)` omission) = 19; total exactly 657.
+  [verify_scoped_clip.py](lifetime/verify_scoped_clip.py) enforces
+  `EXPECTED_CASES = 657` with a complete 0..656 key inventory, and
+  [check.py](check.py) requires the literal `657` for both builds.
+  [boundaries.py](boundaries.py) `PACKAGES` includes
+  `lifetime/scoped_clip_vector` and `lifetime/scoped_pool_consumer`, and
+  `PRIVATE` includes the nine seam/counter symbols.
+- **Finding 5 (temp cleanup):** [native_controls.py](native_controls.py)
+  `main()` wraps its `scripts/odin_paths.py` run directory in
+  `tempfile.TemporaryDirectory` (removed on success and error), with a
+  regression test in [test_native_controls.py](test_native_controls.py).
+  The two orphaned directories from the rejected run (`run.lzw9kouq`,
+  `run.l0et4_0e` under the checkout build root) still exist; remove them
+  unsandboxed exactly as recorded in [implementation.md](implementation.md) §7.
+  They were not removed from this sandbox.
+
+### New focused pin and count update
+
+[test_stages.py](test_stages.py) gained
+`test_review_findings_exit_damage_pool_reentry_and_inventories`, pinning:
+the mode 3/mode 4 `damage_body` structure and mode table, the capability
+phase set and foreign-renderer probes, `tls_in_pool = true` inside both
+`pool.odin` `cancel` and `destroy`, mode 5 stages 1–2 and kind 6 in the
+readback consumer/fixture, the boundary `PACKAGES`/`PRIVATE` additions,
+and the exact-657 gate (rejecting a `\d+` regression). No gate was
+weakened. [check.py](check.py) `run_python_tests` exact patterns updated:
+`Ran 89 tests` (pass dir) + `Ran 24 tests` (lifetime) = 113 total. Static
+method counts verified by inspection: 89 pass-dir, 24 lifetime,
+47 decisions, 1 gpu, 32 pixel_buffer.
+
+### Remaining with the verify command
+
+Still required and not performed in this worker: a fresh integrated
+`check.py` run in a new empty `GEKKO_PASS_EVIDENCE` under `.raven`,
+including execution of the new pin, seams-on private cases in debug and
+speed against the finding-1/2 fixes, deps closures/visibility for the two
+new packages, native debug+speed readback (modes 5–7 incl. stages 1–2 and
+kind 6), pristine/mutant/restored controls, mutations, benchmark paired
+timing, and the parent region regression audited from its own fresh
+evidence. The `9asmx87e` evidence above must not be reused for approval.

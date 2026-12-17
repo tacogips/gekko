@@ -801,15 +801,27 @@ draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Co
 @(private)
 observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, size: ^[2]u64, active: ^Scope = nil) -> dec.Draw_Fail {
 	if u8(alpha) > u8(Alpha.Premultiplied) || r == nil || cmd == nil || target == nil {return .Input}
-	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
-	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) || !gpu.owns_texture(r, lease.texture) ||
-	   (active != nil && !gpu.owns_encoder(r, active.enc)) {
-		return .Device
+	device_bad := !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
+		!gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) || !gpu.owns_texture(r, lease.texture) ||
+		(active != nil && !gpu.owns_encoder(r, active.enc))
+	when PASS_DRAW_SEAMS {
+		// Foreign-encoder observation at the device predicate site: a phase or
+		// extent fault supplied simultaneously cannot mask it.
+		device_bad = device_bad || pass_obs_device
 	}
-	if cmd->status() != .NotEnqueued {return .Phase}
+	if device_bad {return .Device}
+	phase_bad := cmd->status() != .NotEnqueued
+	when PASS_DRAW_SEAMS {
+		phase_bad = phase_bad || pass_obs_phase
+	}
+	if phase_bad {return .Phase}
 	w, h := u64(target->width()), u64(target->height())
-	if w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) {return .Target}
-	if active != nil && active.options.pixels != ([2]int{int(w), int(h)}) {return .Target}
+	extent_bad := w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) ||
+		(active != nil && active.options.pixels != ([2]int{int(w), int(h)}))
+	when PASS_DRAW_SEAMS {
+		extent_bad = extent_bad || pass_obs_target
+	}
+	if extent_bad {return .Target}
 	if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) != .None {return .Target}
 	if target->arrayLength() != 1 {return .Target}
 	if size != nil {size^ = {w, h}}

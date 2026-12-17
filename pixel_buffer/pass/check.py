@@ -202,7 +202,7 @@ def run_vectors(evidence):
           r'^debug 48300 lifetime vectors matched$', r'^speed 48300 lifetime vectors matched$',
           r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
         (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/lifetime/verify_scoped_clip.py'],
-         [r'^debug \d+ scoped-clip vectors matched$', r'^speed \d+ scoped-clip vectors matched$'])])
+         [r'^debug 657 scoped-clip vectors matched$', r'^speed 657 scoped-clip vectors matched$'])])
 
 
 def run_quint(evidence):
@@ -459,11 +459,11 @@ def run_mode(evidence, mode, flag):
 
 
 def run_python_tests(evidence):
-    """Execute the verdict-parser and evidence-audit unit suites (111 tests)."""
+    """Execute the verdict-parser and evidence-audit unit suites (113 tests)."""
     return run_stage(evidence, 'python', [
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass', '-p', 'test_*.py'],
-         [r'^Ran 87 tests in [0-9.]+s$', r'^OK$']),
+         [r'^Ran 89 tests in [0-9.]+s$', r'^OK$']),
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass/lifetime', '-p', 'test_*.py'],
          [r'^Ran 24 tests in [0-9.]+s$', r'^OK$'])])

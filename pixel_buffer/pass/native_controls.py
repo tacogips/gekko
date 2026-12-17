@@ -123,20 +123,26 @@ def controls(out):
         print(f'{case} exact mismatch and restored pixels verified', flush=True)
 
 
-if __name__ == '__main__':
+def main():
     _base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
-    _scratch = Path(tempfile.mkdtemp(prefix='run.', dir=_base))
-    os.environ.update(TMPDIR=str(_scratch), TMP=str(_scratch), TEMP=str(_scratch))
-    mode, directory = sys.argv[1:]
-    out = Path(directory).resolve()
-    if not out.is_relative_to(ROOT / '.raven'):
-        raise ValueError('native evidence outside checkout')
-    out.mkdir()
-    if mode == 'controls':
-        controls(out)
-    elif mode == 'native':
-        if execute(ROOT, out, 'debug', '-debug') != execute(ROOT, out, 'speed', '-o:speed'):
-            raise ValueError('device changed between builds')
-        print('native debug and speed verified')
-    else:
-        raise ValueError(mode)
+    # The private run directory is removed on every exit path, including
+    # argument and evidence errors (AGENTS.md temp-cleanup rule).
+    with tempfile.TemporaryDirectory(prefix='run.', dir=_base) as _scratch:
+        os.environ.update(TMPDIR=_scratch, TMP=_scratch, TEMP=_scratch)
+        mode, directory = sys.argv[1:]
+        out = Path(directory).resolve()
+        if not out.is_relative_to(ROOT / '.raven'):
+            raise ValueError('native evidence outside checkout')
+        out.mkdir()
+        if mode == 'controls':
+            controls(out)
+        elif mode == 'native':
+            if execute(ROOT, out, 'debug', '-debug') != execute(ROOT, out, 'speed', '-o:speed'):
+                raise ValueError('device changed between builds')
+            print('native debug and speed verified')
+        else:
+            raise ValueError(mode)
+
+
+if __name__ == '__main__':
+    main()

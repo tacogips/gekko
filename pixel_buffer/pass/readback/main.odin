@@ -23,6 +23,12 @@ Probe :: struct {
 	foreign_r: ^gpu.Renderer,
 	worker_ok: bool,
 	release_ok: bool,
+	release_pool_ok: bool,
+	release_destroy_ok: bool,
+	release_stage: int,
+	alias_ticket: pb.Ticket,
+	alias_clip_empty: bool,
+	alias_ok: bool,
 	completed_ok: bool,
 	completed_target: ^gpu.Target,
 }
@@ -39,7 +45,15 @@ worker_probe :: proc(th: ^thread.Thread) {
 release_reentry :: proc "c" (user, base: rawptr) {
 	context = runtime.default_context()
 	p := (^Probe)(user)
-	p.release_ok = pb.with_pass(nil, nil, nil, {}, nil, nil) == .Busy
+	// Stage 0: direct caller release inside the pass (tls_in_pass).
+	// Stage 1: pool cancel releasing its retain (tls_in_pool).
+	// Stage 2: pool destroy releasing its retain (tls_in_pool).
+	busy := pb.with_pass(nil, nil, nil, {}, nil, nil) == .Busy
+	switch p.release_stage {
+	case 1: p.release_pool_ok = busy
+	case 2: p.release_destroy_ok = busy
+	case: p.release_ok = busy
+	}
 }
 
 saved_allocator: runtime.Allocator
@@ -64,6 +78,17 @@ completed_probe :: proc(cmd: ^gpu.Command, user: rawptr) {
 	ok := pb.with_pass(p.r, cmd, p.completed_target, opts, dummy_body, nil) == .Phase
 	ok = ok && pb.paint_in_pass(p.cell, p.id, p.r, paint, p) == .Closed
 	p.completed_ok = ok
+}
+
+// The pass target shares the Direct ticket's IOSurface; the draw must be
+// rejected .Target whether visible or clipped away, leaving it Ready.
+alias_body :: proc(cell: ^pb.Pass_Cell, id: pb.Pass_ID, user: rawptr) -> pb.Status {
+	p := (^Probe)(user)
+	region := pb.Region{destination = {0, 0, 8, 6}, clip = {0, 0, 8, 6}}
+	if p.alias_clip_empty {region.clip = {0, 0, 0, 6}}
+	st, issued := pb.draw_region_in_pass(cell, id, p.r, &p.pool, p.alias_ticket, .Straight, region)
+	p.alias_ok = st == .Target && !issued
+	return .Ok
 }
 
 paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent: gpu.Pixel_Box, user: rawptr) -> pb.Status {
@@ -202,6 +227,35 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 		require(pb.init(&pool3, p.r, 1, custom) == .Ok)
 		require(reentry_probed && reentry_result == .Busy)
 		require(pb.destroy(&pool3) == .Ok)
+		// Release callbacks firing inside legacy pool operations: the pool
+		// holds the only remaining retain, so cancel (stage 1) and destroy
+		// (stage 2) release it with tls_in_pool set. Removing tls_in_pool
+		// from either operation turns the reentry result from Busy to
+		// Input and fails the require below.
+		for stage in 1 ..= 2 {
+			p.release_stage = stage
+			mem := make([]u8, 8*6*4)
+			buf: rawptr
+			require(CVPixelBufferCreateWithBytes(nil, 8, 6, 0x42475241, rawptr(&mem[0]), 32, rawptr(release_reentry), rawptr(p), nil, &buf) == 0)
+			// Dedicated probe pool: p.pool's only slot holds p.ticket.
+			probe_pool: pb.Pool
+			require(pb.init(&probe_pool, p.r, 1) == .Ok)
+			img, ast := pb.acquire(&probe_pool, pb.Buffer(buf), .Allow_Copy)
+			require(ast == .Ok)
+			CFRelease(buf)
+			if stage == 1 {
+				p.release_pool_ok = false
+				require(pb.cancel(&probe_pool, img.ticket) == .Ok)
+				require(p.release_pool_ok)
+				require(pb.destroy(&probe_pool) == .Ok)
+			} else {
+				p.release_destroy_ok = false
+				require(pb.destroy(&probe_pool) == .Ok)
+				require(p.release_destroy_ok)
+			}
+			delete(mem)
+		}
+		p.release_stage = 0
 	}
 	if mode == 6 {
 		require(pb.with_pass(p.foreign_r, gt.handle(&k), gt.target(&c), o, body, p) == .Device)
@@ -215,9 +269,31 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 		require(pb.with_pass(p.r, gt.handle(&k), view, o, body, p) == .Target)
 		gpu.release_texture(&view)
 		gpu.release_texture(&view_parent)
+		buffered := bad_target(p.r, 6)
+		require(buffered != nil && buffered->buffer() != nil)
+		require(pb.with_pass(p.r, gt.handle(&k), buffered, o, body, p) == .Target)
+		gpu.release_texture(&buffered)
 		bad_opts := o
 		bad_opts.pixels = {4, 6}
 		require(pb.with_pass(p.r, gt.handle(&k), gt.target(&c), bad_opts, body, p) == .Target)
+		// IOSurface aliasing: a RenderTarget texture on the Direct source's
+		// own surface opens a pass, but drawing that ticket into it is
+		// rejected .Target, visible or clipped away, and stays Ready.
+		src := surface(8, 6)
+		require(src != nil)
+		img, ast := pb.acquire(&p.pool, pb.Buffer(src))
+		require(ast == .Ok && img.path == .Direct)
+		p.alias_ticket = img.ticket
+		alias_tex := alias_target(p.r, CVPixelBufferGetIOSurface(src))
+		CFRelease(src)
+		for empty in 0 ..< 2 {
+			p.alias_clip_empty = empty == 1
+			p.alias_ok = false
+			require(pb.with_pass(p.r, gt.handle(&k), alias_tex, o, alias_body, p) == .Target)
+			require(p.alias_ok)
+		}
+		gpu.release_texture(&alias_tex)
+		require(pb.cancel(&p.pool, p.alias_ticket) == .Ok)
 	}
 	start := pb.counters()
 	st := pb.with_pass(p.r, gt.handle(&k), gt.target(&c), o, body, p)

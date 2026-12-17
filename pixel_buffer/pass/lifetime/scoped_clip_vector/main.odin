@@ -12,6 +12,8 @@ Case :: struct {
 	dest, clip: dec.Pixel_Rect,
 	orient: i64,
 	parent: dec.Pixel_Box,
+	cap: i64,
+	slot: i64,
 }
 
 idx: int
@@ -41,6 +43,15 @@ emit :: proc(c: Case) {
 		s.active_owner = 1
 		s.capacity = 16
 		s.slots[0] = {phase = .Bound, gen = 1, path = .Direct}
+	case 6:
+		// Slot-limit family: capacity and ticket slot under test, slots 0
+		// and 1 Ready. ticket_gate short-circuits slot >= capacity before
+		// any slot read, so out-of-range u32 slots are safe here.
+		s.active_owner = 1
+		s.capacity = int(c.cap)
+		s.slots[0] = {phase = .Ready, gen = 1, path = .Direct}
+		s.slots[1] = {phase = .Ready, gen = 1, path = .Direct}
+		ticket.slot = u32(c.slot)
 	case:
 		s.active_owner = 1
 		s.capacity = 16
@@ -52,7 +63,8 @@ emit :: proc(c: Case) {
 	p := req.plan
 	x, y, w, h: u32
 	if p.visible {x, y, w, h = p.x, p.y, p.width, p.height}
-	fmt.printf("case %d %d %d %d %d %d %d\n", idx, u8(p.status), int(p.visible), x, y, w, h)
+	fmt.printf("case %d %d %d %d %d %d %d %d %d %d %d %d %d\n", idx, u8(p.status), int(p.visible), x, y, w, h,
+		p.u.axis, p.u.start, p.u.denominator, p.v.axis, p.v.start, p.v.denominator)
 	idx += 1
 }
 
@@ -144,5 +156,16 @@ main :: proc() {
 			i64(pick(&state, 14)) - 2, i64(pick(&state, 12)) - 2}
 		emit({gate = gate, preflight = preflight, tw = tw, th = th,
 			dest = dest, clip = clip, orient = orient, parent = parent})
+	}
+	// Family F: slot limits, capacities 0/1/16/17 x ticket slots
+	// 0/1/16/17/max(u32). The (17, 16) pair is omitted: production capacity
+	// is capped at MAX_SLOTS=16 by init, and slot 16 with capacity 17 would
+	// index beyond the fixed [16] slot storage instead of short-circuiting.
+	for cap in ([4]i64{0, 1, 16, 17}) {
+		for slot in ([5]i64{0, 1, 16, 17, 4294967295}) {
+			if cap == 17 && slot == 16 {continue}
+			emit({gate = 6, tw = 8, th = 6, dest = base_dest, clip = base_clip,
+				parent = full_parent, cap = cap, slot = slot})
+		}
 	}
 }

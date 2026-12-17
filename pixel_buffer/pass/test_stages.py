@@ -575,13 +575,85 @@ class StageTests(unittest.TestCase):
         self.assertLess(synthetic, restored)
         self.assertLess(restored, first_real)
         case = source.split('pass_simultaneous_case :: proc', 1)[1].split('\n}', 1)[0]
-        discard = case.index('defer testing.expect_value(t, gt.discard(&k), gt.Status.Ok)')
-        for ticket in ('a', 'b'):
-            cancel = f'cancel(&p, {ticket}.ticket)'
-            self.assertEqual(case.count(cancel), 1)
-            release = case.index(f'defer testing.expect_value(t, {cancel}, Status.Ok)')
-            self.assertLess(release, discard)
-        self.assertLess(case.index('\n\t}', discard), case.index('src2 := '))
+        # Each observe-fault pass discards its command explicitly before the
+        # next begins; tickets are cancelled exactly once, after discard.
+        self.assertEqual(case.count('gt.discard(&k)'), 1)
+        self.assertEqual(case.count('cancel(&p, a.ticket)'), 1)
+        self.assertEqual(case.count('cancel(&p, b.ticket)'), 1)
+        self.assertLess(case.index('gt.discard(&k)'), case.index('cancel(&p, a.ticket)'))
+        self.assertLess(case.index('src2 := '), case.index('alias_target(r, surf2'))
+        self.assertIn('with_pass(r, gt.handle(&k2), alias_tex', case)
+        # Seams live at the observe_draw predicate sites, not after its return.
+        scoped = (check.ROOT / 'pixel_buffer/scoped_pass.odin').read_text(encoding='utf-8')
+        pool = (check.ROOT / 'pixel_buffer/pool.odin').read_text(encoding='utf-8')
+        self.assertNotIn('pass_force_observe_device', scoped + pool + source)
+        for seam in ('pass_obs_device', 'pass_obs_phase', 'pass_obs_target'):
+            self.assertIn(seam, pool)
+        self.assertLess(pool.index('device_bad = device_bad || pass_obs_device'),
+                        pool.index('if device_bad {return .Device}'))
+        self.assertLess(pool.index('phase_bad = phase_bad || pass_obs_phase'),
+                        pool.index('if phase_bad {return .Phase}'))
+        self.assertLess(pool.index('extent_bad = extent_bad || pass_obs_target'),
+                        pool.index('if extent_bad {return .Target}'))
+
+    def test_review_findings_exit_damage_pool_reentry_and_inventories(self):
+        # Findings 1, 3 and 4 of review.md. Each pin is source order/structure:
+        # execution of these paths remains with the integrated verify run.
+        source = (check.ROOT / 'pixel_buffer/pass_test.odin').read_text(encoding='utf-8')
+        damage = source.split('damage_body :: proc', 1)[1].split('pass_exit_damage_cases :: proc', 1)[0]
+        mode3 = damage.split('\tcase 3:', 1)[1].split('\tcase 4:', 1)[0]
+        # Raw body byte 255 is returned directly after an Ok child, so
+        # pass_body_exit normalization is the rejecting check; no child
+        # latches first_error first via damage_paint.
+        self.assertIn('ok_paint', mode3)
+        self.assertIn('return cast(Status)d.raw', mode3)
+        self.assertNotIn('damage_paint', mode3)
+        mode4 = damage.split('\tcase 4:', 1)[1].split('\tcase:', 1)[0]
+        # Exit-only cell damage: one Ok child, then .Ok with no further
+        # child call, so only pass_body_exit cell integrity can reject.
+        self.assertIn('damage_paint', mode4)
+        self.assertEqual(mode4.count('paint_in_pass('), 1)
+        self.assertIn('return .Ok', mode4)
+        self.assertIn('{3, 255, u8(Status.Input)}, {4, 0, u8(Status.Stale)}', source)
+        self.assertIn('if entry[0] == 3 {want = .Input}', source)
+        capability = source.split('capability_body :: proc', 1)[1].split('pass_capability_zero_case :: proc', 1)[0]
+        self.assertIn('paint_in_pass(cell, id, c.other_r, ok_paint, nil) == .Owner', capability)
+        self.assertIn('draw_region_in_pass(cell, id, c.other_r, nil, {}, .Straight, {})', capability)
+        zero = source.split('pass_capability_zero_case :: proc', 1)[1].split('Damage_Case :: struct', 1)[0]
+        self.assertIn('{.Idle, .Opening, .Body, .Painting, .Drawing, .Closing}', zero)
+        self.assertIn('if phase == .Body {continue}', zero)
+        self.assertIn('pass_native_observations == obs', zero)
+        pool = (check.ROOT / 'pixel_buffer/pool.odin').read_text(encoding='utf-8')
+        for proc in ('destroy :: proc', 'cancel :: proc'):
+            segment = pool.split(proc, 1)[1].split('\n}\n', 1)[0]
+            self.assertIn('tls_in_pool = true', segment, proc)
+        here = Path(__file__).resolve().parent
+        consumer = (here / 'readback/main.odin').read_text(encoding='utf-8')
+        reentry = consumer.split('release_reentry :: proc', 1)[1].split('saved_allocator', 1)[0]
+        self.assertIn('pb.with_pass(nil, nil, nil, {}, nil, nil) == .Busy', reentry)
+        self.assertIn('for stage in 1 ..= 2', consumer)
+        self.assertIn('p.release_stage = stage', consumer)
+        self.assertIn('require(pb.cancel(&probe_pool, img.ticket) == .Ok)', consumer)
+        self.assertIn('require(pb.destroy(&probe_pool) == .Ok)', consumer)
+        self.assertIn('p.release_pool_ok', consumer)
+        self.assertIn('p.release_destroy_ok', consumer)
+        self.assertIn('bad_target(p.r, 6)', consumer)
+        self.assertIn('buffered->buffer() != nil', consumer)
+        fixture = (here / 'readback/source.odin').read_text(encoding='utf-8')
+        self.assertIn('if kind == 6 {', fixture)
+        self.assertIn('tex->buffer() != nil', fixture)
+        self.assertIn('lifetime/scoped_clip_vector', boundaries.PACKAGES)
+        self.assertIn('lifetime/scoped_pool_consumer', boundaries.PACKAGES)
+        for symbol in ('pass_native_observations', 'pass_open_nil_descriptor',
+                       'pass_open_attachment_mismatch', 'pass_open_nil_encoder',
+                       'pass_open_foreign_encoder', 'pass_paint_command_not_ready',
+                       'pass_obs_device', 'pass_obs_phase', 'pass_obs_target'):
+            self.assertIn(symbol, boundaries.PRIVATE)
+        verifier = (here / 'lifetime/verify_scoped_clip.py').read_text(encoding='utf-8')
+        self.assertIn('EXPECTED_CASES = 657', verifier)
+        gate_text = (here / 'check.py').read_text(encoding='utf-8')
+        self.assertIn(r"r'^debug 657 scoped-clip vectors matched$'", gate_text)
+        self.assertNotIn(r'debug \d+ scoped-clip', gate_text)
 
     def test_speed_requires_optimized_tracked_successful_nonzero_tests(self):
         good = (b'Memory tracking is enabled.\n'
@@ -653,12 +725,12 @@ class StageTests(unittest.TestCase):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean (ok)\n'
                 b'debug 48300 lifetime vectors matched\nspeed 48300 lifetime vectors matched\n'
                 b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n'
-                b'debug 512 scoped-clip vectors matched\nspeed 512 scoped-clip vectors matched\n')
+                b'debug 657 scoped-clip vectors matched\nspeed 657 scoped-clip vectors matched\n')
         for omitted in (b'debug 48300 lifetime vectors matched\n',
                         b'speed 48300 lifetime vectors matched\n',
                         b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n',
-                        b'debug 512 scoped-clip vectors matched\n',
-                        b'speed 512 scoped-clip vectors matched\n'):
+                        b'debug 657 scoped-clip vectors matched\n',
+                        b'speed 657 scoped-clip vectors matched\n'):
             with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good.replace(omitted, b''))):
                     with self.assertRaises(ValueError):
