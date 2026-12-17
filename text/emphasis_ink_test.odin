@@ -500,6 +500,10 @@ reference_box :: proc(line: ^Line, scale: [2]f64, k: f64, offsets: []f64, snapsh
 	CG.ContextSetShouldAntialias(ctx, true)
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
+	CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
 	base := int(m.descent * scale.y) + margin // baseline height above the bottom
 	CG.ContextTranslateCTM(ctx, CG.Float(margin), CG.Float(base))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))

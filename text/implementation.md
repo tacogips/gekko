@@ -61,3 +61,8 @@ integer bearing. Bound comparisons avoid overflowing signed absolute values.
 - Hit-test tie-breaking and the epsilon (1e-9 relative) are an interpretation of the design text.
 - `Sprite_Constants` and the MSL `SpriteConstants` are 32 bytes with `rect` at 0, `origin` at 16 and `size` at 24. The Odin side has compile-time `#assert`s.
 - The Lean model uses `pre` and `rank` defined by structural recursion instead of arrays and binary search. The Odin binary search is connected to it only by the CPU tests. The model proves the design obligations: strict growth, rank bounds, uniqueness, monotonicity, zero, saturation, `F(B i) = U i`, `G(U i) = B i`, `G(F b) = B(rB b)`, `F(G u) = U(rU u)`, idempotence, and the `a😀b` and `𠮷野 Lean` examples. It says nothing about CF segmentation, fonts or the GPU.
+
+The rasterizers translate by `phase_x` in device pixels before scaling and
+include it in the horizontal floor/ceiling bounds. CoreGraphics subpixel
+positioning is enabled and font subpixel quantization disabled. The default
+phase is zero and the accepted interval is closed [-0.5, 0.5].

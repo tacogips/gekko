@@ -114,4 +114,14 @@ theorem fractional_pen (pen delta : Int) :
   dsimp
   omega
 
+/-- Scaled integer bounds model floor/ceiling of the phase-shifted ink.
+    One pixel of padding remains, and the bitmap origin cancels on placement. -/
+theorem shifted_bounds_and_origin (lo hi phase floorLo ceilHi pen left : Int)
+    (hlo : 1024 * floorLo ≤ lo + phase)
+    (hhi : hi + phase ≤ 1024 * ceilHi) :
+    1024 * (floorLo - 1) + 1024 ≤ lo + phase ∧
+    hi + phase + 1024 ≤ 1024 * (ceilHi + 1) ∧
+    1024 * (pen + left) + (-1024 * left + phase) = 1024 * pen + phase := by
+  omega
+
 end Gekko.Text.Placement

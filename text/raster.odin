@@ -53,6 +53,7 @@ raster_geometry :: proc(
 	line: ^Line,
 	space: CG.ColorSpaceRef,
 	scale: [2]f64,
+	phase_x: f64 = 0,
 ) -> (
 	x0, y0, width, height: int,
 	err: Error,
@@ -64,6 +65,10 @@ raster_geometry :: proc(
 	}
 	CG.ContextSetAllowsFontSmoothing(scratch, false)
 	CG.ContextSetShouldSmoothFonts(scratch, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(scratch, true)
+	CG.ContextSetShouldSubpixelPositionFonts(scratch, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(scratch, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(scratch, false)
 	CG.ContextSetTextMatrix(scratch, CG.AffineTransform{1, 0, 0, 1, 0, 0})
 	CG.ContextSetTextPosition(scratch, 0, 0)
 	ink := CT.LineGetImageBounds(line.ct_line, scratch)
@@ -90,8 +95,8 @@ raster_geometry :: proc(
 	}
 
 	// Device pixel box, padded by one pixel on every side.
-	fx0 := math.floor(min_x * scale.x) - 1
-	fx1 := math.ceil(max_x * scale.x) + 1
+	fx0 := math.floor(min_x * scale.x + phase_x) - 1
+	fx1 := math.ceil(max_x * scale.x + phase_x) + 1
 	fy0 := math.floor(-max_y * scale.y) - 1
 	fy1 := math.ceil(-min_y * scale.y) + 1
 	LIMIT :: 1.0e7
@@ -115,6 +120,8 @@ raster_geometry :: proc(
 // point and must be finite and positive. `bm` must be a zero record.
 // byte_limit bounds the padded bitmap payload. Empty runs need no payload.
 // The package-wide dimension and byte limits always apply.
+// phase_x is a physical-pixel offset in the closed range [-0.5, 0.5];
+// it defaults to zero and invalid values return .Bad_Input.
 rasterize :: proc(
 	bm: ^Bitmap,
 	line: ^Line,
@@ -130,11 +137,14 @@ rasterize :: proc(
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil || byte_limit < 0 || !(abs(phase_x) <= 0.5) {
+	if line == nil || byte_limit < 0 {
 		return .Bad_Input
 	}
 	if !line.ready {
 		return .Not_Ready
+	}
+	if !(abs(phase_x) <= 0.5) {
+		return .Bad_Input
 	}
 	for c in rgba {
 		if !(c >= 0 && c <= 1) {
@@ -159,7 +169,7 @@ rasterize :: proc(
 	}
 	defer CG.ColorSpaceRelease(space)
 
-	x0, y0, width, height, gerr := raster_geometry(line, space, scale)
+	x0, y0, width, height, gerr := raster_geometry(line, space, scale, phase_x)
 	if gerr != .None {
 		return gerr
 	}
@@ -194,6 +204,10 @@ rasterize :: proc(
 	// Grayscale antialiasing: no LCD smoothing.
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
+	CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
 	CG.ContextSetRGBFillColor(ctx, CG.Float(rgba[0]), CG.Float(rgba[1]), CG.Float(rgba[2]), 1)
 	// Default context is y up with the origin at the bottom left. The baseline pen must
 	// land at row -top from the top, i.e. y = height + top from the bottom.

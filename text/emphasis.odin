@@ -498,6 +498,7 @@ emph_box :: proc(
 	advance, ascent, descent: f64,
 	h, d: f64,
 	scale: [2]f64,
+	phase_x: f64 = 0,
 ) -> (
 	x0, y0, width, height, stride, nbytes: int,
 	err: Error,
@@ -516,8 +517,8 @@ emph_box :: proc(
 	}
 	lo := l + min(0, h * b)
 	hi := r + max(0, h * t) + d
-	fx0 := math.floor(lo * scale.x) - 1
-	fx1 := math.ceil(hi * scale.x) + 1
+	fx0 := math.floor(lo * scale.x + phase_x) - 1
+	fx1 := math.ceil(hi * scale.x + phase_x) + 1
 	fy0 := math.floor(-t * scale.y) - 1
 	fy1 := math.ceil(-b * scale.y) + 1
 	if !(abs(fx0) < EMPH_EDGE_LIMIT) || !(abs(fx1) < EMPH_EDGE_LIMIT) || !(abs(fy0) < EMPH_EDGE_LIMIT) || !(abs(fy1) < EMPH_EDGE_LIMIT) {
@@ -641,6 +642,8 @@ emph_group_abort :: proc(g: ^Emph_Group) {
 // bold, so mixed-opacity bold fringes are lighter than common-opacity ones. `bm` must be a
 // zero or destroyed record, `line` and `runs` are only borrowed for the call and the
 // bitmap, allocated with `allocator`, is independent of both.
+// phase_x is a physical-pixel offset in the closed range [-0.5, 0.5];
+// it defaults to zero and invalid values return .Bad_Input.
 rasterize_emphasized :: proc(
 	bm: ^Bitmap,
 	line: ^Line,
@@ -691,11 +694,14 @@ emph_core :: proc(
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil || !(abs(phase_x) <= 0.5) {
+	if line == nil {
 		return .Bad_Input
 	}
 	if !line.ready {
 		return .Not_Ready
+	}
+	if !(abs(phase_x) <= 0.5) {
+		return .Bad_Input
 	}
 	if verr := emph_validate(line, rgba, runs, scale); verr != .None {
 		return verr
@@ -758,7 +764,7 @@ emph_core :: proc(
 	shear := EMPH_SHEAR if .Oblique in plan.flags else 0.0
 	bold := emph_bold_offset(line.size) if .Bold in plan.flags else 0.0
 	metrics := line.metrics
-	x0, y0, width, height, stride, nbytes, gerr := emph_box(l, r, b, t, metrics.advance, metrics.ascent, metrics.descent, shear, bold, scale)
+	x0, y0, width, height, stride, nbytes, gerr := emph_box(l, r, b, t, metrics.advance, metrics.ascent, metrics.descent, shear, bold, scale, phase_x)
 	if gerr != .None {
 		emph_fail(probe, .Geometry)
 		return gerr
@@ -804,6 +810,10 @@ emph_core :: proc(
 	CG.ContextSetShouldAntialias(ctx, true)
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
+	CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
 	CG.ContextTranslateCTM(ctx, CG.Float(f64(-x0) + phase_x), CG.Float(height + y0))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 
@@ -853,6 +863,10 @@ emph_measure :: proc(line: ^Line, space: CG.ColorSpaceRef, probe: ^Emph_Probe) -
 	emph_event(probe, .Acquire, .Measure_Ctx)
 	CG.ContextSetAllowsFontSmoothing(scratch, false)
 	CG.ContextSetShouldSmoothFonts(scratch, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(scratch, true)
+	CG.ContextSetShouldSubpixelPositionFonts(scratch, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(scratch, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(scratch, false)
 	CG.ContextSetTextMatrix(scratch, CG.AffineTransform{1, 0, 0, 1, 0, 0})
 	CG.ContextSetTextPosition(scratch, 0, 0)
 	ink := CT.LineGetImageBounds(line.ct_line, scratch)

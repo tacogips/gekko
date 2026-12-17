@@ -82,3 +82,8 @@ odin check text -no-entry-point -vet
 odin test text -out:.raven/text-test
 .raven/raven lean prove text/Index.lean
 ```
+
+Rasterization accepts an optional `phase_x` in physical pixels, in the closed
+range [-0.5, 0.5]. It defaults to zero; non-finite or out-of-range values
+return `.Bad_Input`. The horizontal padded bounds include this phase, while
+the baseline and vertical bounds remain unchanged.
