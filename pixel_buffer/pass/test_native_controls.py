@@ -12,8 +12,8 @@ class NativeControls(unittest.TestCase):
     device = 'VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer hardware=Apple M4\n'
     diagnostics = ''.join(f'2026-12-17 06:52:05.163 pass[35881:11659319] Metal {kind} Validation Enabled\n'
                           for kind in ('API', 'GPU'))
-    baseline = (device + 'matrix scenes=128 pixels=59840 video=256 host=384 max_error=1\n'
-                'balanced fixture commands=134 setup=128 readback=132 importer=262 hot_allocations=0\n'
+    baseline = (device + 'matrix scenes=256 pixels=119680 video=512 host=768 overlap=3840 max_error=1\n'
+                'balanced fixture commands=262 setup=256 readback=260 importer=518 hot_allocations=0\n'
                 'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands\n')
 
     def test_audit_saved_requires_complete_clean_streams(self):
@@ -38,9 +38,9 @@ class NativeControls(unittest.TestCase):
 
     def test_requires_inventory_validation_and_balanced_resources(self):
         controls.audit(0, self.baseline, self.diagnostics)
-        for token in ('MTLDebugDevice', 'MTLDebugCommandBuffer', 'Apple M4', 'scenes=128',
-                      '59840', 'video=256', '384', 'commands=134', 'hot_allocations=0',
-                      'readback=132', 'importer=262', '2 discarded'):
+        for token in ('MTLDebugDevice', 'MTLDebugCommandBuffer', 'Apple M4', 'scenes=256',
+                      '119680', 'video=512', 'host=768', 'overlap=3840', 'commands=262', 'hot_allocations=0',
+                      'readback=260', 'importer=518', '2 discarded'):
             with self.subTest(token=token), self.assertRaises(ValueError):
                 controls.audit(0, self.baseline.replace(token, ''), self.diagnostics)
         for out in (self.baseline.replace('max_error=1', 'max_error=3'), self.baseline * 2):
@@ -51,14 +51,15 @@ class NativeControls(unittest.TestCase):
                 controls.audit(0, self.baseline, err)
 
     def test_only_one_exact_designated_mismatch(self):
-        for case, mismatch in [('restore', 'MISMATCH scene=0 x=8 y=3 channel=2 actual=74 expected=204'),
+        for case, mismatch in [('overlap', 'MISMATCH scene=128 x=6 y=1 channel=0 actual=45 expected=68'),
+                               ('restore', 'MISMATCH scene=0 x=8 y=3 channel=2 actual=74 expected=204'),
                                ('order', 'MISMATCH scene=0 x=8 y=3 channel=0 actual=0 expected=49')]:
             err = self.diagnostics + mismatch + '\n'
             controls.audit(1, self.device, err, case)
             for status in (0, -6, 2, 124, 137):
                 with self.assertRaises(ValueError):
                     controls.audit(status, self.device, err, case)
-            for bad in (err + 'panic\n', err + mismatch, err.replace('x=8', 'x=7'),
+            for bad in (err + 'panic\n', err + mismatch, err.replace('x=', 'x=7'),
                         err.replace('actual=', 'actual=1'), err.replace('channel=', 'channel=3'),
                         self.diagnostics, err.replace('Validation', 'Fault')):
                 with self.assertRaises(ValueError):

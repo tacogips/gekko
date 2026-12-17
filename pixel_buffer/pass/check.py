@@ -447,7 +447,8 @@ def run_mutations(evidence):
           r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
         (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/native_controls.py',
           'controls', str(evidence / 'pixel-controls')],
-         [r'^restore exact mismatch and restored pixels verified$',
+         [r'^overlap exact mismatch and restored pixels verified$',
+          r'^restore exact mismatch and restored pixels verified$',
           r'^order exact mismatch and restored pixels verified$'])])
 
 

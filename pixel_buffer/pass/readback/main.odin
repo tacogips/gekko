@@ -145,10 +145,10 @@ main :: proc() {
 	require(n.buffers_made == n.buffers_released && n.descriptors_made == n.descriptors_freed)
 	require(n.encoders_opened == n.encoders_ended && n.blits_opened == n.blits_ended)
 	if !ok {os.exit(1)}
-	require(n.commands_made == 134 && n.encoders_opened == 128 && n.blits_opened == 132)
-	require(n.submits == 132 && n.waits == 132)
-	require(c.encoder_begins == 262 && c.encoder_ends == 262)
-	fmt.println("balanced fixture commands=134 setup=128 readback=132 importer=262 hot_allocations=0")
+	require(n.commands_made == 262 && n.encoders_opened == 256 && n.blits_opened == 260)
+	require(n.submits == 260 && n.waits == 260)
+	require(c.encoder_begins == 518 && c.encoder_ends == 518)
+	fmt.println("balanced fixture commands=262 setup=256 readback=260 importer=518 hot_allocations=0")
 	fmt.println("scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands")
 }
 

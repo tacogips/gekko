@@ -68,7 +68,7 @@ Scene :: struct {
 	tickets: [2]pb.Ticket,
 	regions: [2]pb.Region,
 	alpha: pb.Alpha,
-	scale, hosts: int,
+	scale, hosts, overlap: int,
 	stats: gpu.Encode_Stats,
 }
 
@@ -130,6 +130,9 @@ check_scene :: proc(s: ^Scene, o: pb.Pass_Options, src: ^[2]Source, bytes: []u8,
 						want, filtered = {0, 0, 255, 255}, false
 					}
 					if !inside(r.destination, x, y) || !inside(r.clip, x, y) {continue}
+					// A red stripe between draws or the final blue stripe
+					// obscures one or both video contributions.
+					if filtered && y/s.scale != 7 {s.overlap += 1}
 					value := sample(&src[i], r, x, y)
 					a := value[3]/255
 					for c in 0 ..< 4 {
@@ -174,8 +177,12 @@ acquire_frame :: proc(pool: ^pb.Pool, src: ^Source, size: [2]int, seed: int, a: 
 	return img.ticket
 }
 
-render_scene :: proc(f: ^gt.Fixture, pool: ^pb.Pool, ordinal: int, heap, temp: ^Requests, seen: ^[128]bool) -> int {
-	scale := 1 + ordinal/64
+Totals :: struct {
+	pixels, video, host, overlap: int,
+}
+
+render_scene :: proc(f: ^gt.Fixture, pool: ^pb.Pool, ordinal: int, heap, temp: ^Requests, seen: ^[256]bool, totals: ^Totals) -> int {
+	scale := 1 + ordinal/64%2
 	load := pb.Pass_Load.Load if ordinal%2 == 1 else pb.Pass_Load.Clear
 	a := pb.Alpha.Straight if ordinal/2%2 == 0 else pb.Alpha.Premultiplied
 	direct := ordinal/4%2 == 0
@@ -213,6 +220,9 @@ render_scene :: proc(f: ^gt.Fixture, pool: ^pb.Pool, ordinal: int, heap, temp: ^
 		t = acquire_frame(pool, &src[i], {7, 5}, ordinal%7+i, a, path)
 		d := pb.Pixel_Rect{-2*z, -z, 21*z, 13*z}
 		clip := pb.Pixel_Rect{0, 0, 8*z, 11*z} if i == 0 else pb.Pixel_Rect{8*z, 2*z, 7*z, 7*z}
+		// Repeat every path, load and orientation pairing with a second
+		// layer crossing the seam and the right edge of the parent.
+		if ordinal >= 128 && i == 1 {clip = {6*z, 0, 11*z, 11*z}}
 		s.regions[i] = pb.Region{destination = d, clip = clip, orientation = orientation}
 	}
 	// Key from actual inputs, independent of enumeration order. A repeated
@@ -220,6 +230,7 @@ render_scene :: proc(f: ^gt.Fixture, pool: ^pb.Pool, ordinal: int, heap, temp: ^
 	require(src[0].path != src[1].path && s.regions[0].orientation == s.regions[1].orientation)
 	key := int(s.regions[0].orientation) + 8*int(s.alpha == .Straight) + 16*int(o.load == .Load) +
 	       32*int(src[0].path == .Copy) + 64*int(o.pixels == [2]int{34, 22})
+	key += 128*int(s.regions[1].clip.x < s.regions[0].clip.width)
 	require(!seen[key])
 	seen[key] = true
 	allocs := heap.allocs + heap.resizes + temp.allocs + temp.resizes
@@ -248,6 +259,14 @@ render_scene :: proc(f: ^gt.Fixture, pool: ^pb.Pool, ordinal: int, heap, temp: ^
 	defer delete(data)
 	require(gt.close(&k) == .Ok)
 	err := check_scene(&s, o, &src, data, ordinal)
+	if err >= 0 {
+		expected := 12*scale*scale if ordinal >= 128 else 0
+		require(s.overlap == expected)
+		totals.pixels += len(data)/4
+		totals.video += int(end.draw_calls-start.draw_calls)
+		totals.host += s.hosts
+		totals.overlap += s.overlap
+	}
 	for &image in src {require(release(&image))}
 	require(release(&bg))
 	return err
@@ -266,13 +285,16 @@ run_matrix :: proc(f: ^gt.Fixture) -> bool {
 	require(pb.init(&pool, gt.renderer(f), 3) == .Ok)
 	defer require(pb.destroy(&pool) == .Ok)
 	worst := 0
-	seen: [128]bool
+	seen: [256]bool
+	totals: Totals
 	for ordinal in 0 ..< len(seen) {
-		err := render_scene(f, &pool, ordinal, &heap, &temp, &seen)
+		err := render_scene(f, &pool, ordinal, &heap, &temp, &seen, &totals)
 		if err < 0 {return false}
 		worst = max(worst, err)
 	}
 	for visited in seen {require(visited)}
-	fmt.printfln("matrix scenes=128 pixels=59840 video=256 host=384 max_error=%d", worst)
+	require(totals == Totals{119680, 512, 768, 3840})
+	fmt.printfln("matrix scenes=%d pixels=%d video=%d host=%d overlap=%d max_error=%d",
+	             len(seen), totals.pixels, totals.video, totals.host, totals.overlap, worst)
 	return true
 }

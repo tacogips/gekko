@@ -469,9 +469,10 @@ class StageTests(unittest.TestCase):
                         check.run_mutations(Path(tmp))
                 self.assertIn(f'exit: {code}', (Path(tmp) / 'mutations.log').read_text())
         restored = (b'restore exact mismatch and restored pixels verified\n'
-                    b'order exact mismatch and restored pixels verified\n')
+                    b'order exact mismatch and restored pixels verified\n'
+                    b'overlap exact mismatch and restored pixels verified\n')
         for code, output in ((0, restored), (1, restored), (0, restored.splitlines()[0]),
-                             (0, restored.splitlines()[1])):
+                             (0, restored.splitlines()[1]), (0, restored.rsplit(b'overlap', 1)[0])):
             with tempfile.TemporaryDirectory() as tmp:
                 results = [subprocess.CompletedProcess([], 0, good),
                            subprocess.CompletedProcess([], code, output)]

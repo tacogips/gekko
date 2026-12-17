@@ -12,6 +12,10 @@ ENTRY = 'pixel_buffer/pass/readback'
 FLAGS = ['-vet', '-strict-style', '-warnings-as-errors', '-define:PIXEL_BUFFER_COUNTERS=true']
 VALIDATION = {'MTL_DEBUG_LAYER': '1', 'MTL_SHADER_VALIDATION': '1'}
 CASES = {
+    'overlap': (ENTRY + '/matrix.odin',
+                'region := s.regions[i]',
+                'region := s.regions[i]\n\t\tif i == 1 {region.clip.x = i64(8*s.scale)}',
+                'MISMATCH scene=128 x=6 y=1 channel=0 actual=45 expected=68'),
     'restore': ('pixel_buffer/scoped_pass.odin',
                 '\t\tpass_restore()\n\t}\n\tres, issued', '\t}\n\tres, issued',
                 'MISMATCH scene=0 x=8 y=3 channel=2 actual=74 expected=204'),
@@ -45,8 +49,8 @@ def audit(code, stdout, stderr, case=None):
         if len(lines) != 1:
             raise ValueError('unexpected mutant output')
     elif (len(lines) != 4 or not re.fullmatch(
-            r'matrix scenes=128 pixels=59840 video=256 host=384 max_error=[012]', lines[1])
-            or lines[2] != 'balanced fixture commands=134 setup=128 readback=132 importer=262 hot_allocations=0'
+            r'matrix scenes=256 pixels=119680 video=512 host=768 overlap=3840 max_error=[012]', lines[1])
+            or lines[2] != 'balanced fixture commands=262 setup=256 readback=260 importer=518 hot_allocations=0'
             or lines[3] != 'scoped pass: 6 scopes, 192 pixels, paint/video/paint, 2 discarded commands'):
         raise ValueError('incomplete or unexpected native output')
     return lines[0]
