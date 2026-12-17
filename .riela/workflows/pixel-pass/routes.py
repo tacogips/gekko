@@ -10,6 +10,10 @@ args = [name, "--workflow-definition-dir", ".riela/workflows", "--output", "json
 def run(action, *extra):
     return subprocess.run([*cli, action, *args, *extra], capture_output=True, text=True)
 
+graph = json.loads(Path(__file__).with_name("workflow.json").read_text())
+verify = next(step for step in graph["steps"] if step["id"] == "verify")
+# Build, feature checks and parent regression run sequentially.
+assert 3 * 8200 * 1000 < verify["timeoutMs"] < graph["loop"]["budget"]["maxWallClockMs"]
 assert json.loads(run("validate").stdout)["valid"]
 steps = ["design", "design-review", "implement", "test", "verify", "review", "accepted"]
 inspection = json.loads(run("inspect").stdout)

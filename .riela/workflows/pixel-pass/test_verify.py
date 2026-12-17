@@ -22,7 +22,11 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
+            for case in ("valid", "external_root", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
+                if case == "external_root":
+                    target = root / "external builds"
+                    (root / ".raven").rename(target)
+                    (root / ".raven").symlink_to(target, target_is_directory=True)
                 calls = []
 
                 def run(command, *, env, **kwargs):
@@ -64,8 +68,8 @@ def main():
                     runpy.run_path(str(verify), run_name="__main__")
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/check.py'], ['mise', 'run', 'verify:pixel-buffer']]
-                limit = 1 if case == "build" else 3 if case in ("valid", "regression") else 2
-                if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
+                limit = 1 if case == "build" else 3 if case in ("valid", "external_root", "regression") else 2
+                if gate["passed"] is not (case in ("valid", "external_root")) or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

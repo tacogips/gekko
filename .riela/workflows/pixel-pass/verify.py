@@ -19,7 +19,7 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
+base = (root / ".raven").resolve()
 base.mkdir(exist_ok=True)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/check.py']]
