@@ -147,6 +147,15 @@ eval_row :: proc(line: string) -> bool {
 	}
 	res_ptr := dec.finish_batch_ptr(&s_ptr, &req_ptr, dec.Draw_Fail(ef_u))
 	if res_ptr != res || s_ptr != s {return false}
+	s_into := before
+	res_into_buf := [1]dec.Batch_Result{{
+		status  = .Overflow,
+		encoded = 77,
+		visible = {0 = true, 1 = true, 15 = true},
+		fx      = {cmd_acq = 77, flush = 7},
+	}}
+	dec.finish_batch_into(&res_into_buf[0], &s_into, &req_ptr, dec.Draw_Fail(ef_u))
+	if res_into_buf[0] != res || s_into != s {return false}
 
 	b: strings.Builder
 	strings.builder_init(&b, 0, 512, context.temp_allocator)

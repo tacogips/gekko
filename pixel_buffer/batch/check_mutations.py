@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import shutil
 
-from check_traces import ROOT, require, run, audit_control_mismatch
+from check_traces import ROOT, require, run, audit_control_mismatch, audit_replay_output
 from check_vectors import make_slots, fmt_key, v_layer, h_layer, py_eval_line, parse_output, compare_outputs
 from check_native import build_consumer, check_validation
 
@@ -168,8 +168,7 @@ def run_replay_mutation(evidence, work, log):
                   "-collection:gekko=.", f"-out:{exe}"], cwd=tree)
         if phase in ("pristine", "restored"):
             out = run(log, [exe, happy_trace], cwd=tree, expected=0)
-            require("Replayed 1 traces (pixel-buffer-batch) leaks=0 bad_frees=0" in out
-                    and "COVERAGE traces=1 steps=15" in out, f"{name} {phase} incomplete")
+            audit_replay_output(out, 1, 15, f"{name}-{phase}")
         else:
             out = run(log, [exe, happy_trace], cwd=tree, expected=1)
             audit_control_mismatch(out, 6, "draw_batch", [
@@ -190,7 +189,7 @@ def run_replay_mutation(evidence, work, log):
     # Pristine
     print(f"MUTATION name=batch-itf-falsified phase=pristine sha256={pristine_trace_sha}", file=log, flush=True)
     out = run(log, [exe, trace_copy], cwd=tree, expected=0)
-    require("COVERAGE traces=1 steps=15" in out, "batch-itf-falsified pristine failed")
+    audit_replay_output(out, 1, 15, "batch-itf-falsified-pristine")
 
     # Failing variants
     for variant in ("falsified-binds", "extra-field", "empty-trace", "init-only"):
@@ -221,7 +220,7 @@ def run_replay_mutation(evidence, work, log):
     require(sha(trace_copy) == pristine_trace_sha, "batch-itf-falsified restored hash mismatch")
     print(f"MUTATION name=batch-itf-falsified phase=restored sha256={sha(trace_copy)}", file=log, flush=True)
     out = run(log, [exe, trace_copy], cwd=tree, expected=0)
-    require("COVERAGE traces=1 steps=15" in out, "batch-itf-falsified restored failed")
+    audit_replay_output(out, 1, 15, "batch-itf-falsified-restored")
 
 
 def run_gpu_mutations(work, log):

@@ -13,6 +13,14 @@ import MTL "vendor:darwin/Metal"
 import "../gpu"
 import dec "decisions"
 
+foreign import objc_runtime_lib "system:objc"
+
+@(default_calling_convention = "c", private = "file")
+foreign objc_runtime_lib {
+	objc_autoreleasePoolPush :: proc() -> rawptr ---
+	objc_autoreleasePoolPop  :: proc(pool: rawptr) ---
+}
+
 @(private)
 Staging_Res :: struct {
 	buffer:  ^MTL.Buffer,
@@ -898,7 +906,8 @@ draw_layers :: proc(
 	st, n := enter(p)
 	if st != .Ok {return st, {}}
 	defer leave(p)
-	NS.scoped_autoreleasepool()
+	ap := objc_autoreleasePoolPush()
+	defer objc_autoreleasePoolPop(ap)
 
 	if len(layers) == 0 || len(layers) > n.ledger.capacity || len(layers) > dec.MAX_SLOTS {
 		return .Input, {}
@@ -912,7 +921,7 @@ draw_layers :: proc(
 		ta := make_target_alias(target)
 		seen_mask: u32
 		check_geo_early := faults.layer_source_device > 0
-		for layer, i in layers {
+		for &layer, i in layers {
 			inputs[i] = dec.Batch_Layer_Input {
 				ticket      = to_dec_ticket(layer.ticket),
 				alpha       = u8(layer.alpha),
@@ -938,21 +947,23 @@ draw_layers :: proc(
 		}
 	}
 
-	req: dec.Batch_Request = ---
-	dec.prepare_batch_into(&req, &n.ledger, frame_fail, size[0], size[1], inputs[:len(layers)])
+	req_buf: [1]dec.Batch_Request = ---
+	req := &req_buf[0]
+	dec.prepare_batch_into(req, &n.ledger, frame_fail, size[0], size[1], inputs[:len(layers)])
 	enc_fail: dec.Draw_Fail
 	if req.status == .Ok && req.visible_count > 0 {
 		bump(&totals.draw_requests, u64(req.visible_count))
-		enc_fail = encode_batch(n, r, cmd, target, &req)
+		enc_fail = encode_batch(n, r, cmd, target, req)
 	}
-	res := dec.finish_batch_ptr(&n.ledger, &req, enc_fail)
+	res_buf: [1]dec.Batch_Result = ---
+	res := &res_buf[0]
+	dec.finish_batch_into(res, &n.ledger, req, enc_fail)
 	if res.status != .Ok {
 		return status_of(res.status), {}
 	}
-	out: Batch_Result
-	out.encoded = int(res.encoded)
+	result.encoded = int(res.encoded)
 	if res.encoded > 0 {
-		out.visible = res.visible
+		result.visible = res.visible
 		for i in u32(0) ..< req.count {
 			if res.visible[i] {
 				cmd->retain()
@@ -961,7 +972,7 @@ draw_layers :: proc(
 		}
 		bump(&totals.command_retained, u64(res.encoded))
 	}
-	return .Ok, out
+	return .Ok, result
 }
 
 @(private)

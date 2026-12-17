@@ -384,15 +384,34 @@ def compare_outputs(expected, actual, label="actual"):
         require(len(exp) == len(got), f"{label} {key[:60]}: width expected {len(exp)} actual {len(got)}")
 
 
+def audit_lean_source(src_text, label="Batch.lean"):
+    require(not re.search(r"\b(sorry|admit|axiom|native_decide|unsafe)\b", src_text),
+            f"forbidden proof construct in {label}")
+    require(not re.search(r"\bset_option\s+(?:linter\.|warningAsError\b)", src_text),
+            f"linter or warning suppression in {label}")
+
+
+def audit_lean_axioms(out):
+    for name in THEOREMS:
+        full = f"Gekko.PixelBuffer.Batch.{name}"
+        matches = list(re.finditer(
+            rf"'{re.escape(full)}'\s+(?:does not depend on any axioms|depends on axioms:\s*\[([^\]]*)\])",
+            out,
+        ))
+        require(len(matches) == 1, f"expected 1 axiom report for {full}, got {len(matches)}")
+        m = matches[0]
+        axioms = {tok.strip() for tok in re.split(r",\s*", m[1].strip()) if tok.strip()} if m[1] else set()
+        require(axioms <= {"propext", "Classical.choice", "Quot.sound"},
+                f"unapproved axioms for {full}: {axioms}")
+
+
 def prove_lean(work, log):
     lean = run(log, ["mise", "where", "github:leanprover/lean4"]).strip() + "/bin/lean"
     ver = run(log, [lean, "--version"])
     require("version 4." in ver, f"unexpected Lean version: {ver}")
     lean_file = (BATCH / "Batch.lean").relative_to(ROOT)
     src_text = (ROOT / lean_file).read_text()
-    require(not re.search(r"\b(sorry|admit|axiom|native_decide|unsafe)\b", src_text),
-            f"forbidden proof construct in {lean_file}")
-    require("set_option linter." not in src_text, f"linter suppression in {lean_file}")
+    audit_lean_source(src_text, lean_file)
     lean_sha = sha256((ROOT / lean_file).read_bytes()).hexdigest()
     print(f"source={lean_file} sha256={lean_sha}", file=log)
 
@@ -407,12 +426,7 @@ def prove_lean(work, log):
     )
     cmd = ["env", f"LEAN_PATH={work}", lean, "-DwarningAsError=true"]
     out = run(log, [*cmd, audit_file])
-    for name in THEOREMS:
-        full = f"Gekko.PixelBuffer.Batch.{name}"
-        m = re.search(rf"'{re.escape(full)}'\s+(?:does not depend on any axioms|depends on axioms:\s*\[([^\]]*)\])", out)
-        axioms = {tok.strip() for tok in re.split(r",\s*", m[1].strip()) if tok.strip()} if (m and m[1]) else set()
-        require(m is not None and axioms <= {"propext", "Classical.choice", "Quot.sound"},
-                f"missing or unapproved axioms for {full}: {axioms}")
+    audit_lean_axioms(out)
     print(f"audited {len(THEOREMS)} named theorems", file=log, flush=True)
     return lean, lean_sha
 

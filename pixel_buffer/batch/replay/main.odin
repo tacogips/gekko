@@ -429,6 +429,15 @@ apply_step :: proc(s: ^Sut, a: Action) -> bool {
 		}
 		bres_ptr := dec.finish_batch_ptr(&s_ptr, &req_ptr, enc_fail)
 		if bres_ptr != bres || s_ptr != s.state {return false}
+		s_into := before
+		bres_into_buf := [1]dec.Batch_Result{{
+			status  = .Overflow,
+			encoded = 77,
+			visible = {0 = true, 1 = true, 15 = true},
+			fx      = {cmd_acq = 77, flush = 7},
+		}}
+		dec.finish_batch_into(&bres_into_buf[0], &s_into, &req_ptr, enc_fail)
+		if bres_into_buf[0] != bres || s_into != s.state {return false}
 		s.status = i64(bres.status)
 		s.fx = bres.fx
 		if bres.encoded > 0 {

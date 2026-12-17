@@ -43,6 +43,8 @@ REQUIRED_NATIVE_BATCH_TESTS = (
 )
 
 BATCH_PRIVATE_NAMES = (
+    "objc_autoreleasePoolPush",
+    "objc_autoreleasePoolPop",
     "Target_Alias",
     "make_target_alias",
     "lease_aliases_target",
@@ -56,8 +58,26 @@ BATCH_PRIVATE_NAMES = (
 )
 
 
+PROBE_VALIDATION_LINE = "VALIDATION device_class=MTLDebugDevice command_class=none"
+
+
+def probe_verdict(out, nocounters=False):
+    lines = out.splitlines()
+    val_lines = [line for line in lines if line == "VALIDATION" or line.startswith("VALIDATION ")]
+    require(val_lines == [PROBE_VALIDATION_LINE] and not DIAGNOSTIC.search(out),
+            f"batch probe failed Metal validation: {val_lines}")
+    probe_lines = [line for line in lines if line == "BATCH_PROBE" or line.startswith("BATCH_PROBE ")]
+    pattern = (
+        r"BATCH_PROBE ok=true max_layers=16 cache_made=0 pipeline_binds=0"
+        if nocounters else
+        r"BATCH_PROBE ok=true max_layers=16 cache_made=\d+ pipeline_binds=\d+"
+    )
+    require(len(probe_lines) == 1 and re.fullmatch(pattern, probe_lines[0]) is not None,
+            f"batch probe verdict invalid (nocounters={nocounters}): {probe_lines}")
+
+
 def validate_evidence(value):
-    require(bool(value), "RIELA_VIDEO_EVIDENCE must be set")
+    require(isinstance(value, str) and bool(value), "RIELA_VIDEO_EVIDENCE must be set")
     path = Path(value)
     if not path.is_absolute() or path.is_symlink() or not path.is_dir() or any(path.iterdir()):
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute non-symlink directory")
@@ -69,14 +89,15 @@ def validate_evidence(value):
 
 
 def publish_manifest(evidence, stages):
-    require(set(stages.keys()) == set(STAGES),
-            f"manifest stage set mismatch: got {sorted(stages.keys())} want {sorted(STAGES)}")
+    require(isinstance(stages, dict) and set(stages.keys()) == set(STAGES),
+            f"manifest stage set mismatch: got {sorted(stages.keys()) if isinstance(stages, dict) else type(stages).__name__} want {sorted(STAGES)}")
+    evidence_root = evidence.resolve()
     seen_inodes = set()
     for stage, rel in stages.items():
         require(isinstance(rel, str) and not Path(rel).is_absolute(),
                 f"stage {stage} path must be relative: {rel!r}")
         p = evidence / rel
-        require(p.resolve().is_relative_to(evidence) and p.is_file() and not p.is_symlink(),
+        require(p.resolve().is_relative_to(evidence_root) and p.is_file() and not p.is_symlink(),
                 f"stage {stage} invalid log file: {p}")
         st = p.stat()
         require(st.st_size > 0 and st.st_ino not in seen_inodes,
@@ -161,10 +182,7 @@ def check_deps(evidence):
                     ])
                     _, out, _ = parent.run_cmd(ctx, f"run-batch-probe-{mode}",
                                                ["env", "MTL_DEBUG_LAYER=1", exe])
-                    require("VALIDATION device_class=MTLDebugDevice command_class=none" in out
-                            and "BATCH_PROBE ok=true max_layers=16 " in out
-                            and not DIAGNOSTIC.search(out),
-                            f"batch probe {mode} failed validation or verdict:\n{out}")
+                    probe_verdict(out, nocounters=False)
                 else:
                     exe = evidence / rel_prog.format(mode)
                 parent.otool_check(ctx, name, mode, exe)
@@ -183,10 +201,7 @@ def check_deps(evidence):
         ])
         _, out_nc, _ = parent.run_cmd(ctx, "run-batch-probe-nocounters",
                                       ["env", "MTL_DEBUG_LAYER=1", probe_nc])
-        require("VALIDATION device_class=MTLDebugDevice command_class=none" in out_nc
-                and "BATCH_PROBE ok=true max_layers=16 cache_made=0 pipeline_binds=0" in out_nc
-                and not DIAGNOSTIC.search(out_nc),
-                f"batch probe nocounters failed:\n{out_nc}")
+        probe_verdict(out_nc, nocounters=True)
         consumer_nc = probe_dir / "consumer-nocounters"
         parent.run_cmd(ctx, "build-batch-consumer-nocounters", [
             "mise", "exec", "--", "odin", "build", "pixel_buffer/batch/consumer",

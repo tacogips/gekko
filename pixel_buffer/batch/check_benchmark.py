@@ -47,13 +47,34 @@ def _parse_hardware(line):
     return dict(zip(keys, m.groups()))
 
 
-def _parse_kv(line):
+PARITY_KEYS = frozenset(("path", "layers", "bytes", "mismatches"))
+AUDIT_KEYS = frozenset((
+    "path", "layers", "round", "arm", "frames", "encoders", "pipeline_binds",
+    "draw_requests", "draws", "commands", "submits_observed", "gpu_commits",
+    "upload_calls", "upload_bytes", "heap", "temp", "resizes",
+))
+BALANCE_KEYS = frozenset(("path", "layers", "balanced", "outstanding", "bad_frees"))
+MEMORY_KEYS = frozenset((
+    "path", "layers", "stage", "device_valid", "device_allocated",
+    "resident_valid", "resident", "resident_max_valid", "resident_max",
+))
+SAMPLE_KEYS = frozenset(("path", "layers", "round", "arm", "encode_ns", "commit_wait_ns", "total_ns", "gpu_ns", "gpu_valid"))
+
+
+def _tagged_lines(lines, tag):
+    prefix = tag + " "
+    return [line for line in lines if line == tag or line.startswith(prefix)]
+
+
+def _parse_kv(line, expected_keys=None):
     out = {}
     for tok in line.split()[1:]:
         k, sep, v = tok.partition("=")
-        require(sep == "=", f"malformed kv token {tok!r} in {line!r}")
+        require(sep == "=" and bool(k) and bool(v), f"malformed kv token {tok!r} in {line!r}")
         require(k not in out, f"duplicate kv key {k!r} in {line!r}")
         out[k] = v
+    if expected_keys is not None:
+        require(set(out.keys()) == expected_keys, f"unexpected kv keys {sorted(out.keys())} in {line!r}")
     return out
 
 
@@ -62,39 +83,38 @@ def parse_counts_output(text):
             "bench-counts: missing single passing test summary")
     require(not re.search(r"leaked|bad free|incorrect free|FAILED", text, re.I),
             "bench-counts: leak, bad free, or failure reported")
-    val_lines = [line for line in text.splitlines() if line.startswith("VALIDATION ")]
+    val_lines = [line for line in text.splitlines() if line.startswith("VALIDATION")]
     require(val_lines == [VALIDATION_LINE] and not DIAGNOSTIC.search(text),
             f"bench-counts: missing or failed Metal validation: {val_lines}")
 
     lines = text.splitlines()
-    hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
+    hw_lines = _tagged_lines(lines, "BATCH_HARDWARE")
     require(len(hw_lines) == 1, f"bench-counts: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
     hw = _parse_hardware(hw_lines[0])
     require(hw["counters"] == "true" and hw["validation"] == "metal_validation_on"
+            and hw["flags"] == "speed_counters_true"
             and int(hw["pitch"]) >= 1280 * 4
             and hw["warmup"] == "12" and hw["rounds"] == str(ROUNDS)
             and hw["pairs_per_round"] == str(PAIRS_PER_ROUND),
             f"bench-counts: invalid hardware header {hw}")
 
     parity = {}
-    for line in lines:
-        if line.startswith("BATCH_PARITY "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]))
-            require(key not in parity, f"bench-counts: duplicate parity {key}")
-            require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
-                    f"bench-counts: parity failed {kv}")
-            parity[key] = kv
+    for line in _tagged_lines(lines, "BATCH_PARITY"):
+        kv = _parse_kv(line, PARITY_KEYS)
+        key = (kv["path"], int(kv["layers"]))
+        require(key not in parity, f"bench-counts: duplicate parity {key}")
+        require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
+                f"bench-counts: parity failed {kv}")
+        parity[key] = kv
     expected_keys = {(p, n) for p in PATHS for n in LAYER_COUNTS}
     require(set(parity.keys()) == expected_keys, "bench-counts: missing parity configs")
 
     audits = {}
-    for line in lines:
-        if line.startswith("BATCH_AUDIT "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
-            require(key not in audits, f"bench-counts: duplicate audit {key}")
-            audits[key] = {k: int(v) for k, v in kv.items() if k not in ("path", "arm")}
+    for line in _tagged_lines(lines, "BATCH_AUDIT"):
+        kv = _parse_kv(line, AUDIT_KEYS)
+        key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
+        require(key not in audits, f"bench-counts: duplicate audit {key}")
+        audits[key] = {k: int(v) for k, v in kv.items() if k not in ("path", "arm")}
     require(len(audits) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
             f"bench-counts: unexpected audit row count {len(audits)}")
 
@@ -134,18 +154,18 @@ def parse_counts_output(text):
                 require(bat["upload_calls"] - seq["upload_calls"] == 0, "delta upload_calls mismatch")
                 require(bat["upload_bytes"] - seq["upload_bytes"] == 0, "delta upload_bytes mismatch")
 
-    alloc_lines = [line for line in lines if line.startswith("ALLOC ")]
+    alloc_lines = _tagged_lines(lines, "ALLOC")
     require(alloc_lines == ["ALLOC allocations=0 frees=0 bytes_allocated=0 bytes_freed=0 peak=0 outstanding=0"] * 8,
             f"bench-counts: unexpected ALLOC lines: {alloc_lines}")
 
     balances = {}
-    for line in lines:
-        if line.startswith("BATCH_BALANCE "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]))
-            require(kv["balanced"] == "true" and kv["outstanding"] == "0" and kv["bad_frees"] == "0",
-                    f"bench-counts: unbalanced counters {kv}")
-            balances[key] = kv
+    for line in _tagged_lines(lines, "BATCH_BALANCE"):
+        kv = _parse_kv(line, BALANCE_KEYS)
+        key = (kv["path"], int(kv["layers"]))
+        require(key not in balances, f"bench-counts: duplicate balance {key}")
+        require(kv["balanced"] == "true" and kv["outstanding"] == "0" and kv["bad_frees"] == "0",
+                f"bench-counts: unbalanced counters {kv}")
+        balances[key] = kv
     require(set(balances.keys()) == expected_keys, "bench-counts: missing BATCH_BALANCE configs")
     return hw
 
@@ -153,11 +173,14 @@ def parse_counts_output(text):
 def parse_speed_output(text):
     require(len(re.findall(r"Finished 1 test\b.*The test was successful", text)) == 1,
             "bench-speed: missing single passing test summary")
-    require(not re.search(r"leaked|bad free|incorrect free|FAILED|Metal API Validation Enabled", text, re.I),
+    require(not re.search(r"leaked|bad free|incorrect free|FAILED|Metal API Validation Enabled", text, re.I)
+            and not DIAGNOSTIC.search(text),
             "bench-speed: unexpected diagnostic or validation enabled in speed run")
 
     lines = text.splitlines()
-    hw_lines = [line for line in lines if line.startswith("BATCH_HARDWARE ")]
+    require(not any(line.startswith(("VALIDATION", "BATCH_AUDIT", "BATCH_BALANCE", "ALLOC")) for line in lines),
+            "bench-speed: unexpected accounting or validation lines in uninstrumented speed run")
+    hw_lines = _tagged_lines(lines, "BATCH_HARDWARE")
     require(len(hw_lines) == 1, f"bench-speed: expected 1 BATCH_HARDWARE line, got {len(hw_lines)}")
     hw = _parse_hardware(hw_lines[0])
     require(hw["counters"] == "false" and hw["validation"] == "metal_validation_off"
@@ -168,32 +191,35 @@ def parse_speed_output(text):
 
     expected_keys = {(p, n) for p in PATHS for n in LAYER_COUNTS}
     parity = {}
-    for line in lines:
-        if line.startswith("BATCH_PARITY "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]))
-            require(key not in parity, f"bench-speed: duplicate parity {key}")
-            require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
-                    f"bench-speed: parity failed {kv}")
-            parity[key] = kv
+    for line in _tagged_lines(lines, "BATCH_PARITY"):
+        kv = _parse_kv(line, PARITY_KEYS)
+        key = (kv["path"], int(kv["layers"]))
+        require(key not in parity, f"bench-speed: duplicate parity {key}")
+        require(int(kv["bytes"]) == 1920 * 1080 * 4 and int(kv["mismatches"]) == 0,
+                f"bench-speed: parity failed {kv}")
+        parity[key] = kv
     require(set(parity.keys()) == expected_keys, "bench-speed: missing parity configs")
 
     memory = {}
-    for line in lines:
-        if line.startswith("MEMORY "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]))
-            stage = kv["stage"]
-            require(stage in MEMORY_STAGES, f"bench-speed: unknown memory stage {stage}")
-            cfg = memory.setdefault(key, {})
-            require(stage not in cfg, f"bench-speed: duplicate memory stage {key} {stage}")
-            require(kv["device_valid"] == "true" and kv["resident_valid"] == "true" and kv["resident_max_valid"] == "true",
-                    f"bench-speed: invalid memory sample {kv}")
-            cfg[stage] = {
-                "device_allocated": int(kv["device_allocated"]),
-                "resident": int(kv["resident"]),
-                "resident_max": int(kv["resident_max"]),
-            }
+    for line in _tagged_lines(lines, "MEMORY"):
+        kv = _parse_kv(line, MEMORY_KEYS)
+        key = (kv["path"], int(kv["layers"]))
+        stage = kv["stage"]
+        require(stage in MEMORY_STAGES, f"bench-speed: unknown memory stage {stage}")
+        cfg = memory.setdefault(key, {})
+        require(stage not in cfg, f"bench-speed: duplicate memory stage {key} {stage}")
+        require(kv["device_valid"] == "true" and kv["resident_valid"] == "true" and kv["resident_max_valid"] == "true",
+                f"bench-speed: invalid memory sample {kv}")
+        dev_alloc = int(kv["device_allocated"])
+        res = int(kv["resident"])
+        res_max = int(kv["resident_max"])
+        require(dev_alloc >= 0 and res >= 0 and res_max >= res,
+                f"bench-speed: invalid memory counters {kv}")
+        cfg[stage] = {
+            "device_allocated": dev_alloc,
+            "resident": res,
+            "resident_max": res_max,
+        }
     require(set(memory.keys()) == expected_keys,
             f"bench-speed: unexpected memory config keys {sorted(memory.keys())}")
     for key in expected_keys:
@@ -201,31 +227,32 @@ def parse_speed_output(text):
                 f"bench-speed: incomplete memory stages for {key}")
 
     samples = {}
-    for line in lines:
-        if line.startswith("BATCH_SAMPLES "):
-            kv = _parse_kv(line)
-            key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
-            require(key not in samples, f"bench-speed: duplicate sample row {key}")
-            enc = [int(x) for x in kv["encode_ns"].split(",")]
-            cw = [int(x) for x in kv["commit_wait_ns"].split(",")]
-            tot = [int(x) for x in kv["total_ns"].split(",")]
-            gpu = [int(x) for x in kv["gpu_ns"].split(",")]
-            gv = [int(x) for x in kv["gpu_valid"].split(",")]
-            require(len(enc) == PAIRS_PER_ROUND and len(cw) == PAIRS_PER_ROUND
-                    and len(tot) == PAIRS_PER_ROUND and len(gpu) == PAIRS_PER_ROUND
-                    and len(gv) == PAIRS_PER_ROUND,
-                    f"bench-speed: wrong sample count for {key}")
-            require(min(enc) > 0 and min(cw) > 0 and min(tot) > 0,
-                    f"bench-speed: non-positive timing in {key}")
-            require(all(v in (0, 1) for v in gv) and all(g >= 0 for g, v in zip(gpu, gv) if v == 1),
-                    f"bench-speed: invalid gpu timing fields in {key}")
-            samples[key] = {
-                "encode_ns": enc,
-                "commit_wait_ns": cw,
-                "total_ns": tot,
-                "gpu_ns": gpu,
-                "gpu_valid": gv,
-            }
+    for line in _tagged_lines(lines, "BATCH_SAMPLES"):
+        kv = _parse_kv(line, SAMPLE_KEYS)
+        key = (kv["path"], int(kv["layers"]), int(kv["round"]), kv["arm"])
+        require(key not in samples, f"bench-speed: duplicate sample row {key}")
+        enc = [int(x) for x in kv["encode_ns"].split(",")]
+        cw = [int(x) for x in kv["commit_wait_ns"].split(",")]
+        tot = [int(x) for x in kv["total_ns"].split(",")]
+        gpu = [int(x) for x in kv["gpu_ns"].split(",")]
+        gv = [int(x) for x in kv["gpu_valid"].split(",")]
+        require(len(enc) == PAIRS_PER_ROUND and len(cw) == PAIRS_PER_ROUND
+                and len(tot) == PAIRS_PER_ROUND and len(gpu) == PAIRS_PER_ROUND
+                and len(gv) == PAIRS_PER_ROUND,
+                f"bench-speed: wrong sample count for {key}")
+        require(min(enc) > 0 and min(cw) > 0 and min(tot) > 0,
+                f"bench-speed: non-positive timing in {key}")
+        require(all(t >= e + c for e, c, t in zip(enc, cw, tot)),
+                f"bench-speed: total_ns < encode_ns + commit_wait_ns in {key}")
+        require(all(v in (0, 1) for v in gv) and all((g >= 0 if v == 1 else g == 0) for g, v in zip(gpu, gv)),
+                f"bench-speed: invalid gpu timing fields in {key}")
+        samples[key] = {
+            "encode_ns": enc,
+            "commit_wait_ns": cw,
+            "total_ns": tot,
+            "gpu_ns": gpu,
+            "gpu_valid": gv,
+        }
     require(len(samples) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
             f"bench-speed: unexpected sample row count {len(samples)}")
     for path in PATHS:
@@ -238,6 +265,10 @@ def parse_speed_output(text):
 
 
 def summarize_interval(seq_rounds, bat_rounds):
+    require(len(seq_rounds) == len(bat_rounds) and len(seq_rounds) > 0,
+            "mismatched or empty paired round counts")
+    for sr, br in zip(seq_rounds, bat_rounds):
+        require(len(sr) == len(br) and len(sr) > 0, "mismatched or empty paired sample lengths")
     seq_all = [v for r in seq_rounds for v in r]
     bat_all = [v for r in bat_rounds for v in r]
     paired_deltas = [b - s for s, b in zip(seq_all, bat_all)]
@@ -254,8 +285,11 @@ def summarize_interval(seq_rounds, bat_rounds):
     bat_p95 = percentile(bat_all, 0.95)
     bat_iqr = bat_p75 - bat_p25
 
+    require(seq_med > 0 and bat_med > 0, "non-positive interval median")
+
     paired_med = percentile(paired_deltas, 0.50)
     paired_p95 = percentile(paired_deltas, 0.95)
+    rev_paired_p95 = percentile([-d for d in paired_deltas], 0.95)
     rel_change = (bat_med - seq_med) / seq_med
     paired_rel = paired_med / seq_med
 
@@ -284,6 +318,7 @@ def summarize_interval(seq_rounds, bat_rounds):
         "bat_tail_ratio": bat_p95 / bat_med,
         "paired_med": paired_med,
         "paired_p95": paired_p95,
+        "rev_paired_p95": rev_paired_p95,
         "paired_round_p95_med": paired_round_p95_med,
         "round_seq_p95_med": round_seq_p95_med,
         "round_bat_p95_med": round_bat_p95_med,
@@ -299,6 +334,20 @@ def summarize_interval(seq_rounds, bat_rounds):
     }
 
 
+def _is_strict_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def validate_hardware_pair(hw_speed, hw_counts):
+    require(isinstance(hw_speed, dict) and isinstance(hw_counts, dict),
+            "bench-speed/counts: hardware context must be dicts")
+    require(hw_speed.get("flags") == "speed_counters_false",
+            f"bench-speed: unexpected flags {hw_speed.get('flags')!r}")
+    for field in ("device", "unified", "os", "arch", "odin", "os_version", "sdk", "pitch"):
+        require(field in hw_speed and field in hw_counts and hw_speed[field] == hw_counts[field],
+                f"hardware field {field!r} changed between speed and counts runs: {hw_speed} vs {hw_counts}")
+
+
 def evaluate_adoption(memory, samples):
     """Evaluate all fail-closed adoption criteria from design.md §7.3.
     Returns (verdict, report_dict) where verdict in {'ADOPT', 'INCONCLUSIVE', 'REGRESSION'}."""
@@ -307,16 +356,46 @@ def evaluate_adoption(memory, samples):
     round_issues = []
     summary = {}
 
-    require(len(samples) == len(PATHS) * len(LAYER_COUNTS) * ROUNDS * 2,
-            f"bench-speed: unexpected sample row count {len(samples)}")
+    expected_cfgs = {(p, n) for p in PATHS for n in LAYER_COUNTS}
+    require(set(memory.keys()) == expected_cfgs,
+            f"bench-speed: unexpected memory config keys {sorted(memory.keys())}")
+    for cfg in expected_cfgs:
+        require(isinstance(memory[cfg], dict) and set(memory[cfg].keys()) == set(MEMORY_STAGES),
+                f"bench-speed: incomplete memory stages for {cfg}")
+        for stage in MEMORY_STAGES:
+            ms = memory[cfg][stage]
+            require(isinstance(ms, dict)
+                    and {"device_allocated", "resident", "resident_max"} <= set(ms.keys()),
+                    f"bench-speed: malformed memory stage {cfg} {stage}")
+            dev_alloc = ms["device_allocated"]
+            res = ms["resident"]
+            res_max = ms["resident_max"]
+            require(isinstance(dev_alloc, int) and not isinstance(dev_alloc, bool)
+                    and isinstance(res, int) and not isinstance(res, bool)
+                    and isinstance(res_max, int) and not isinstance(res_max, bool)
+                    and dev_alloc >= 0 and res >= 0 and res_max >= res,
+                    f"bench-speed: invalid memory counters in {cfg} {stage}")
+    expected_sample_keys = {
+        (p, n, r, arm) for p in PATHS for n in LAYER_COUNTS for r in range(ROUNDS) for arm in ("seq", "batch")
+    }
+    require(set(samples.keys()) == expected_sample_keys,
+            f"bench-speed: unexpected sample keys (got {len(samples)} want {len(expected_sample_keys)})")
     for path in PATHS:
         for n in LAYER_COUNTS:
             cfg_key = f"{path}_{n}"
             cfg_report = {}
 
             for interval in ("encode_ns", "commit_wait_ns", "total_ns"):
-                seq_r = [samples[(path, n, r, "seq")][interval] for r in range(ROUNDS)]
-                bat_r = [samples[(path, n, r, "batch")][interval] for r in range(ROUNDS)]
+                seq_r = []
+                bat_r = []
+                for r in range(ROUNDS):
+                    for arm, dest in (("seq", seq_r), ("batch", bat_r)):
+                        row = samples[(path, n, r, arm)]
+                        vals = row.get(interval) if isinstance(row, dict) else None
+                        require(isinstance(vals, list)
+                                and all(_is_strict_int(v) and v > 0 for v in vals),
+                                f"bench-speed: missing or invalid {interval} list in {(path, n, r, arm)}")
+                        dest.append(vals)
                 st = summarize_interval(seq_r, bat_r)
                 cfg_report[interval] = st
 
@@ -375,8 +454,18 @@ def evaluate_adoption(memory, samples):
                         regressions.append(f"{cfg_key} total_ns paired p95 regressed ({st['paired_p95']:.0f} > {0.15*st['seq_p95']:.0f})")
 
             # Supplementary Metal GPU interval (never conflated with CPU commit_wait_ns)
-            gpu_seq = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "seq")]["gpu_ns"], samples[(path, n, r, "seq")]["gpu_valid"]) if v == 1]
-            gpu_bat = [g for r in range(ROUNDS) for g, v in zip(samples[(path, n, r, "batch")]["gpu_ns"], samples[(path, n, r, "batch")]["gpu_valid"]) if v == 1]
+            gpu_seq = []
+            gpu_bat = []
+            for r in range(ROUNDS):
+                for arm, dest in (("seq", gpu_seq), ("batch", gpu_bat)):
+                    row = samples[(path, n, r, arm)]
+                    gs = row.get("gpu_ns")
+                    gv = row.get("gpu_valid")
+                    require(isinstance(gs, list) and isinstance(gv, list) and len(gs) == len(gv)
+                            and all(_is_strict_int(v) and v in (0, 1) for v in gv)
+                            and all(_is_strict_int(g) and (g >= 0 if v == 1 else g == 0) for g, v in zip(gs, gv)),
+                            f"bench-speed: invalid gpu timing fields in {(path, n, r, arm)}")
+                    dest.extend(g for g, v in zip(gs, gv) if v == 1)
             gpu_seq_med = percentile(gpu_seq, 0.50) if gpu_seq else 0.0
             gpu_bat_med = percentile(gpu_bat, 0.50) if gpu_bat else 0.0
             cfg_report["gpu_ns_diagnostic"] = {
@@ -479,8 +568,7 @@ def check_benchmark(evidence):
 
         hw_speed, memory, samples = parse_speed_output(speed_text)
         hw_counts = parse_counts_output(counts_text)
-        require(hw_speed["device"] == hw_counts["device"] and hw_speed["pitch"] == hw_counts["pitch"],
-                f"hardware or pitch changed between speed and counts runs: {hw_speed} vs {hw_counts}")
+        validate_hardware_pair(hw_speed, hw_counts)
 
         verdict, report = evaluate_adoption(memory, samples)
         (work / "summary.json").write_text(json.dumps(report, indent=2, sort_keys=True))
@@ -493,8 +581,8 @@ def check_benchmark(evidence):
             print(
                 f"SUMMARY {cfg_key}: "
                 f"encode seq={enc['seq_med']:.0f}ns bat={enc['bat_med']:.0f}ns ({enc['rel_change']*100:+.1f}%, paired={enc['paired_rel']*100:+.1f}%, p95 {enc['seq_p95']:.0f}->{enc['bat_p95']:.0f}, round_p95_diff={enc['paired_round_p95_med']:+.0f}ns, frame_p95_diff={enc['paired_p95']:+.0f}ns, iqr/med={enc['seq_var']:.2f}/{enc['bat_var']:.2f}, p95/med={enc['seq_tail_ratio']:.2f}/{enc['bat_tail_ratio']:.2f}, rounds={enc['rounds_improved']}/6) | "
-                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%, p95 {cw['seq_p95']:.0f}->{cw['bat_p95']:.0f}, round_p95_diff={cw['paired_round_p95_med']:+.0f}ns, frame_p95_diff={cw['paired_p95']:+.0f}ns, iqr/med={cw['seq_var']:.2f}/{cw['bat_var']:.2f}, p95/med={cw['seq_tail_ratio']:.2f}/{cw['bat_tail_ratio']:.2f}) | "
-                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%, p95 {tot['seq_p95']:.0f}->{tot['bat_p95']:.0f}, round_p95_diff={tot['paired_round_p95_med']:+.0f}ns, frame_p95_diff={tot['paired_p95']:+.0f}ns, iqr/med={tot['seq_var']:.2f}/{tot['bat_var']:.2f}, p95/med={tot['seq_tail_ratio']:.2f}/{tot['bat_tail_ratio']:.2f}) | "
+                f"commit_wait seq={cw['seq_med']:.0f}ns bat={cw['bat_med']:.0f}ns ({cw['rel_change']*100:+.1f}%, paired={cw['paired_rel']*100:+.1f}%, p95 {cw['seq_p95']:.0f}->{cw['bat_p95']:.0f}, round_p95_diff={cw['paired_round_p95_med']:+.0f}ns, frame_p95_diff={cw['paired_p95']:+.0f}ns, iqr/med={cw['seq_var']:.2f}/{cw['bat_var']:.2f}, p95/med={cw['seq_tail_ratio']:.2f}/{cw['bat_tail_ratio']:.2f}) | "
+                f"total seq={tot['seq_med']:.0f}ns bat={tot['bat_med']:.0f}ns ({tot['rel_change']*100:+.1f}%, paired={tot['paired_rel']*100:+.1f}%, p95 {tot['seq_p95']:.0f}->{tot['bat_p95']:.0f}, round_p95_diff={tot['paired_round_p95_med']:+.0f}ns, frame_p95_diff={tot['paired_p95']:+.0f}ns, iqr/med={tot['seq_var']:.2f}/{tot['bat_var']:.2f}, p95/med={tot['seq_tail_ratio']:.2f}/{tot['bat_tail_ratio']:.2f}) | "
                 f"gpu_diag seq={cfg['gpu_ns_diagnostic']['seq_med']:.0f}ns bat={cfg['gpu_ns_diagnostic']['bat_med']:.0f}ns | "
                 f"mem round_delta={mem['round_growth_bytes']}B destroy_delta={mem['destroy_delta_bytes']}B",
                 file=log,
@@ -504,6 +592,8 @@ def check_benchmark(evidence):
                     iv = cfg[iv_name]
                     print(
                         f"ROUNDS {cfg_key} {iv_name} "
+                        f"frame_p95_fwd={iv['paired_p95']:+.0f}ns "
+                        f"frame_p95_rev={iv['rev_paired_p95']:+.0f}ns "
                         f"seq_med={[round(x) for x in iv['round_seq_meds']]} "
                         f"bat_med={[round(x) for x in iv['round_bat_meds']]} "
                         f"seq_p95={[round(x) for x in iv['round_seq_p95s']]} "

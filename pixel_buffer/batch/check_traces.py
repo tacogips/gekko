@@ -84,13 +84,18 @@ def parse_bigint(value, path=""):
 
 
 def inspect_trace(path, steps, counts, random_counts=None):
+    require(isinstance(steps, int) and not isinstance(steps, bool) and steps > 0,
+            f"invalid expected step count {steps!r} for {path}")
     raw = path.read_bytes()
     itf = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
-    require(itf["#meta"]["status"] == "ok", f"failed trace {path}")
-    states = itf["states"]
-    require(len(states) == steps + 1, f"wrong trace length {path}: got {len(states)} want {steps + 1}")
-    require(states[0]["act"]["op"] == "init", f"missing initialization {path}")
-    require(states[0]["legal"] is True, f"illegal initialization {path}")
+    require(isinstance(itf, dict) and isinstance(itf.get("#meta"), dict) and itf["#meta"].get("status") == "ok",
+            f"failed trace {path}")
+    states = itf.get("states")
+    require(isinstance(states, list) and len(states) == steps + 1,
+            f"wrong trace length {path}: got {len(states) if isinstance(states, list) else type(states).__name__} want {steps + 1}")
+    require(isinstance(states[0], dict) and isinstance(states[0].get("act"), dict)
+            and states[0]["act"].get("op") == "init", f"missing initialization {path}")
+    require(states[0].get("legal") is True, f"illegal initialization {path}")
 
     def bump(key):
         counts[key] += 1
@@ -98,22 +103,35 @@ def inspect_trace(path, steps, counts, random_counts=None):
             random_counts[key] += 1
 
     for prev, state in zip(states, states[1:]):
-        require(state["legal"] is True, f"illegal transition {path}")
+        require(isinstance(state, dict) and isinstance(state.get("act"), dict),
+                f"malformed state entry {path}")
+        require(state.get("legal") is True, f"illegal transition {path}")
         act = state["act"]
-        op = act["op"]
-        require(op != "init", f"repeated initialization {path}")
-        st = parse_bigint(state["status"], path)
-        enc = parse_bigint(state["batch_encoded"], path)
-        binds = parse_bigint(state["batch_binds"], path)
-        prev_disp = [parse_bigint(v, path) for v in prev["disp"]]
-        cur_disp = [parse_bigint(v, path) for v in state["disp"]]
-        prev_slots = prev["st"]["sl"]
-        cur_slots = state["st"]["sl"]
+        op = act.get("op")
+        require(isinstance(op, str) and op != "init", f"repeated or invalid initialization {path}")
+        st = parse_bigint(state.get("status"), path)
+        enc = parse_bigint(state.get("batch_encoded"), path)
+        binds = parse_bigint(state.get("batch_binds"), path)
+        raw_prev_disp = prev.get("disp")
+        raw_cur_disp = state.get("disp")
+        require(isinstance(raw_prev_disp, list) and isinstance(raw_cur_disp, list),
+                f"malformed disp array in {path}")
+        prev_disp = [parse_bigint(v, path) for v in raw_prev_disp]
+        cur_disp = [parse_bigint(v, path) for v in raw_cur_disp]
+        prev_st = prev.get("st")
+        cur_st = state.get("st")
+        require(isinstance(prev_st, dict) and isinstance(prev_st.get("sl"), list)
+                and isinstance(cur_st, dict) and isinstance(cur_st.get("sl"), list),
+                f"malformed slot state in {path}")
+        prev_slots = prev_st["sl"]
+        cur_slots = cur_st["sl"]
 
         bump(f"{op}/{st}")
 
         if op == "draw_batch" and st == 0:
-            n_layers = len(act["layers"])
+            layers = act.get("layers")
+            require(isinstance(layers, list), f"malformed layers list in {path}")
+            n_layers = len(layers)
             if enc >= 2:
                 bump("multi_layer_visible")
             if 0 < enc < n_layers:
@@ -126,23 +144,35 @@ def inspect_trace(path, steps, counts, random_counts=None):
         if op == "cancel" and st == 0:
             if 4 in cur_disp and 4 not in prev_disp:
                 bump("precommit_discard")
-            reg_idx = parse_bigint(act["reg"], path)
-            tk = prev["regs"][reg_idx]
-            slot = parse_bigint(tk["s"], path)
+            reg_idx = parse_bigint(act.get("reg"), path)
+            prev_regs = prev.get("regs")
+            require(isinstance(prev_regs, list) and 0 <= reg_idx < len(prev_regs)
+                    and isinstance(prev_regs[reg_idx], dict),
+                    f"malformed regs or reg index in {path}")
+            tk = prev_regs[reg_idx]
+            slot = parse_bigint(tk.get("s"), path)
             if 0 <= slot < 4:
-                bcmd = parse_bigint(prev["binding"][slot], path)
-                if bcmd > 0 and prev_disp[bcmd - 1] == 4:
-                    bump("sibling_cancel_disp4")
+                prev_binding = prev.get("binding")
+                require(isinstance(prev_binding, list) and slot < len(prev_binding),
+                        f"malformed binding array in {path}")
+                bcmd = parse_bigint(prev_binding[slot], path)
+                if bcmd > 0:
+                    require(bcmd <= len(prev_disp), f"binding command index out of range in {path}")
+                    if prev_disp[bcmd - 1] == 4:
+                        bump("sibling_cancel_disp4")
 
         if op in ("draw_batch", "draw_single") and st == 18:
-            cslot = parse_bigint(act["cmd_slot"], path)
+            cslot = parse_bigint(act.get("cmd_slot"), path)
+            require(0 <= cslot < len(prev_disp), f"cmd_slot out of range in {path}")
             if prev_disp[cslot] == 4:
                 bump("redraw_phase_disp4")
 
         if op == "acquire" and st == 0:
+            require(len(prev_slots) == len(cur_slots), f"mismatched slot array lengths in {path}")
             for psl, csl in zip(prev_slots, cur_slots):
-                if parse_bigint(psl["ph"], path) == 0 and parse_bigint(csl["ph"], path) == 1:
-                    if parse_bigint(csl["gen"], path) >= 2:
+                require(isinstance(psl, dict) and isinstance(csl, dict), f"malformed slot entry in {path}")
+                if parse_bigint(psl.get("ph"), path) == 0 and parse_bigint(csl.get("ph"), path) == 1:
+                    if parse_bigint(csl.get("gen"), path) >= 2:
                         bump("slot_reuse")
 
     return hashlib.sha256(raw).hexdigest()
@@ -169,8 +199,9 @@ def generate(work, log):
     names = re.findall(r"^\s*run\s+(\w+)\s*=", SPEC.read_text(), re.M)
     require(sorted(names) == sorted(DIRECTED), f"directed trace inventory drift: {names}")
     print(f"spec={SPEC} sha256={hashlib.sha256(SPEC.read_bytes()).hexdigest()}", file=log)
-    run(log, [RAVEN, "quint", "check", SPEC])
     quint = ["mise", "exec", "--", "quint"]
+    run(log, [*quint, "--version"])
+    run(log, [RAVEN, "quint", "check", SPEC])
     directed_files = {}
     for name, length in DIRECTED.items():
         pattern = name + ".{}.itf.json"
@@ -278,8 +309,10 @@ def run_negative_controls(work, exe, happy_trace, log):
     # Run .raven/raven quint shrink on the deterministic failing trace.
     shrunk = work / f"{exe.name}-falsified-binds.min.json"
     run(log, [RAVEN, "quint", "shrink", p_binds, shrunk, "--runner", exe])
-    shrunk_data = json.loads(shrunk.read_bytes())
-    require(len(shrunk_data["states"]) == 7, f"wrong shrunk prefix length: {len(shrunk_data['states'])}")
+    shrunk_data = json.loads(shrunk.read_bytes(), object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    require(isinstance(shrunk_data, dict) and isinstance(shrunk_data.get("states"), list)
+            and len(shrunk_data["states"]) == 7,
+            f"wrong shrunk prefix length: {len(shrunk_data['states']) if isinstance(shrunk_data, dict) and isinstance(shrunk_data.get('states'), list) else type(shrunk_data).__name__}")
     out_min = run(log, [exe, shrunk], expected=1)
     audit_control_mismatch(out_min, 6, "draw_batch", ["field batch_binds: expected 9 actual 2"])
 

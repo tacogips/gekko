@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-from check_traces import ROOT, require, run
+from check_traces import ROOT, require, run, _unique_object, _invalid_constant
 
 DIAGNOSTIC = re.compile(
     r"failed assertion|validation (?:error|failure|warning)|\[MTLDebug\w+ [A-Za-z:]+\]|"
@@ -57,7 +57,7 @@ def check_validation(text):
 def consumer_verdict(text, mode):
     check_validation(text)
     lines = text.splitlines()
-    case_lines = [line for line in lines if line.startswith("CASE ")]
+    case_lines = [line for line in lines if line == "CASE" or line.startswith("CASE ")]
     names = []
     for line in case_lines:
         m = re.match(r"^CASE (\w+) PASS ", line)
@@ -65,7 +65,7 @@ def consumer_verdict(text, mode):
         names.append(m.group(1))
     require(tuple(names) == EXPECTED_CONSUMER_CASES,
             f"{mode} consumer case mismatch: got {names} want {list(EXPECTED_CONSUMER_CASES)}")
-    summary = [line for line in lines if line.startswith("BATCH_CONSUMER ")]
+    summary = [line for line in lines if line == "BATCH_CONSUMER" or line.startswith("BATCH_CONSUMER ")]
     require(len(summary) == 1
             and re.fullmatch(
                 rf"BATCH_CONSUMER cases={len(EXPECTED_CONSUMER_CASES)} draws=\d+ encoders=\d+ binds=\d+ leaks=0 bad_frees=0",
@@ -79,7 +79,12 @@ def validate_nested_region_manifest(region_evidence):
     manifest_path = region_evidence / "manifest.json"
     require(manifest_path.is_file() and not manifest_path.is_symlink(),
             f"missing nested region manifest: {manifest_path}")
-    data = json.loads(manifest_path.read_text())
+    data = json.loads(
+        manifest_path.read_text(),
+        object_pairs_hook=_unique_object,
+        parse_constant=_invalid_constant,
+    )
+    require(isinstance(data, dict), f"nested region manifest must be JSON object: {manifest_path}")
     require(data.get("complete") is True, "nested region manifest complete != true")
     require(data.get("failures") == [], f"nested region manifest failures: {data.get('failures')}")
     require(data.get("skipped") == [], f"nested region manifest skipped: {data.get('skipped')}")
