@@ -4,6 +4,7 @@ import hashlib
 import os
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,9 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location('pass_check', Path(__file__).with_name('check.py'))
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+bounds_spec = importlib.util.spec_from_file_location('pass_boundaries', Path(__file__).with_name('boundaries.py'))
+boundaries = importlib.util.module_from_spec(bounds_spec)
+bounds_spec.loader.exec_module(boundaries)
 
 
 class StageTests(unittest.TestCase):
@@ -693,6 +697,38 @@ class StageTests(unittest.TestCase):
                 self.assertEqual(check.run_lean(evidence), 'lean.log')
                 self.assertEqual(os.environ.get('RAVEN_TOOL_LEAN'), str(lean_dir / 'bin' / 'lean'))
             self.assertEqual((evidence / 'lean.log').read_text().count('exit: 0'), 4)
+
+
+    def test_readback_native_imports_stay_in_source_fixture(self):
+        # Regression for the deps failure in pixel-pass.p46pfyv0: mode 6 put a
+        # direct vendor:darwin/Metal import in the public consumer main.odin.
+        boundaries.check_imports()
+        here = Path(__file__).resolve().parent
+        pattern = r'(?mi)^\s*(?:foreign\b|import .*?(?:metal|darwin|objc))'
+        for rel in ('probe/main.odin', 'benchmark/main.odin', 'readback/main.odin',
+                    'readback/matrix.odin'):
+            self.assertIsNone(re.search(pattern, (here / rel).read_text(encoding='utf-8')), rel)
+        fixture = (here / 'readback/source.odin').read_text(encoding='utf-8')
+        self.assertIn('import MTL "vendor:darwin/Metal"', fixture)
+        self.assertIn('bad_target :: proc(r: ^gpu.Renderer, kind: int)', fixture)
+        self.assertIn('bad_target_view :: proc(r: ^gpu.Renderer)', fixture)
+        consumer = (here / 'readback/main.odin').read_text(encoding='utf-8')
+        self.assertIn('for kind in 0 ..< 5', consumer)
+        self.assertIn('bad_target(p.r, kind)', consumer)
+        self.assertIn('bad_target_view(p.r)', consumer)
+        self.assertNotIn('newTextureWithDescriptor', consumer)
+        self.assertNotIn('newTextureViewWithPixelFormat', consumer)
+        # The gate must not be vacuous: a native import in a consumer file fails.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ('probe', 'benchmark', 'readback'):
+                (root / rel).mkdir()
+                (root / rel / 'main.odin').write_text('package main\n')
+            (root / 'readback' / 'main.odin').write_text(
+                'package main\nimport MTL "vendor:darwin/Metal"\n')
+            with mock.patch.object(boundaries, 'HERE', root):
+                with self.assertRaisesRegex(ValueError, 'native import outside source fixture'):
+                    boundaries.check_imports()
 
 
 if __name__ == '__main__':

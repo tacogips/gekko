@@ -459,11 +459,11 @@ def run_mode(evidence, mode, flag):
 
 
 def run_python_tests(evidence):
-    """Execute the verdict-parser and evidence-audit unit suites (110 tests)."""
+    """Execute the verdict-parser and evidence-audit unit suites (111 tests)."""
     return run_stage(evidence, 'python', [
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass', '-p', 'test_*.py'],
-         [r'^Ran 86 tests in [0-9.]+s$', r'^OK$']),
+         [r'^Ran 87 tests in [0-9.]+s$', r'^OK$']),
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass/lifetime', '-p', 'test_*.py'],
          [r'^Ran 24 tests in [0-9.]+s$', r'^OK$'])])
