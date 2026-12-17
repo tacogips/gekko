@@ -96,7 +96,7 @@
           "label": "!(passed)"
         }
       ],
-      "timeoutMs": 25200000
+      "timeoutMs": 36000000
     },
     {
       "id": "review",

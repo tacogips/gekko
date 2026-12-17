@@ -270,7 +270,7 @@ class StageTests(unittest.TestCase):
                     self.assertIn('rust', command)
                     self.assertIn(f'exit: {code}', (Path(tmp) / 'scoped-edges.log').read_text())
 
-    def test_main_runs_speed_and_still_fails_closed(self):
+    def test_main_rejects_parent_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)
             stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_immediate', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay',
@@ -282,12 +282,11 @@ class StageTests(unittest.TestCase):
                      mock.patch.object(check, 'audit_source_snapshot'), \
                      mock.patch.object(check, 'validate_runner_log', side_effect=lambda evidence, name, value, started: name + '.log'), \
                      mock.patch.object(check, 'validate_stage_logs'):
-                    self.assertEqual(check.main(), 1)
-                    for name, runner in runners.items():
-                        if name == 'run_parent':
-                            runner.assert_not_called()
-                        else:
-                            runner.assert_called_once_with(evidence)
+                    runners['run_parent'].side_effect = ValueError('parent failed')
+                    with mock.patch.object(check, 'audit_render_results'):
+                        self.assertEqual(check.main(), 1)
+                    for runner in runners.values():
+                        runner.assert_called_once_with(evidence)
             self.assertTrue((evidence / 'incomplete.log').is_file())
             self.assertFalse((evidence / 'manifest.json').exists())
 
@@ -453,7 +452,9 @@ class StageTests(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 1 if defect == 'exit' else 0, b'parent output\n')
                 with mock.patch.object(check, 'ROOT', root), mock.patch.object(check.subprocess, 'run', side_effect=execute):
                     if defect == 'none':
-                        self.assertEqual(check.run_parent(evidence), 'parent.log')
+                        with mock.patch.object(check, 'audit_parent_results') as audit:
+                            self.assertEqual(check.run_parent(evidence), 'parent.log')
+                            audit.assert_called_once()
                     else:
                         with self.assertRaises(ValueError):
                             check.run_parent(evidence)

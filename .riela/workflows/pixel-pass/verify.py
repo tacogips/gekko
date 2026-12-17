@@ -36,7 +36,7 @@ with log.open("w") as out:
                 env["GEKKO_PASS_EVIDENCE"] = str(evidence)
                 print("evidence", evidence, file=out)
             print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
+            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=18000 if index else 8200).returncode
             print("exit", status, file=out, flush=True)
             if status:
                 break

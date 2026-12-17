@@ -1,4 +1,4 @@
-"""Negative controls for the incomplete pass verification entry point."""
+"""Negative controls for the pass verification entry point."""
 import importlib.util
 import os
 from pathlib import Path
@@ -60,7 +60,7 @@ class PublicationTests(unittest.TestCase):
 
 
 class DependencyRunnerTests(unittest.TestCase):
-    def test_main_runs_deps_and_stays_incomplete(self):
+    def test_main_publishes_after_parent_and_render_audits(self):
         from unittest.mock import patch
         from contextlib import redirect_stderr
         import io
@@ -77,14 +77,14 @@ class DependencyRunnerTests(unittest.TestCase):
                 stack.enter_context(patch.object(check, 'validate_stage_logs'))
                 stack.enter_context(patch.dict(os.environ, GEKKO_PASS_EVIDENCE=tmp))
                 stack.enter_context(redirect_stderr(io.StringIO()))
-                self.assertEqual(check.main(), 1)
-            for name, runner in zip(names, mocks):
-                if name == 'run_parent':
-                    runner.assert_not_called()
-                else:
-                    runner.assert_called_once_with(Path(tmp))
-            self.assertFalse((Path(tmp) / 'manifest.json').exists())
-            self.assertTrue((Path(tmp) / 'incomplete.log').is_file())
+                audit = stack.enter_context(patch.object(check, 'audit_render_results'))
+                self.assertEqual(check.main(), 0)
+            for runner in mocks:
+                runner.assert_called_once_with(Path(tmp))
+            self.assertEqual(audit.call_count, 2)
+            manifest = check.json.loads((Path(tmp) / 'manifest.json').read_text())
+            self.assertEqual(set(manifest['stages']), set(check.STAGES))
+            self.assertTrue(manifest['complete'])
 
     def test_closures_and_failure_controls(self):
         from unittest.mock import patch

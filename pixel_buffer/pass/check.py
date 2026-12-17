@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed entry point for scoped-pass verification (coverage incomplete)."""
+"""Fail-closed entry point for scoped-pass verification."""
 import hashlib
 import importlib.util
 import json
@@ -174,7 +174,7 @@ def run_vectors(evidence):
 
 
 def run_quint(evidence):
-    """Run the currently available directed models; full coverage remains incomplete."""
+    """Run directed models before the extended witness and random checks."""
     commands = []
     models = {
         'scope': ('failureTest', 'borrowTest', 'rendererDamageTest', 'cellDamageTest'),
@@ -504,6 +504,29 @@ def run_benchmark(evidence):
     return log
 
 
+def audit_parent_results(stages, read_record):
+    import region_evidence
+    for stage, path in stages.items():
+        region_evidence.audit(stage, read_record(path))
+
+
+def audit_render_results(evidence, started):
+    import native_controls
+    native = evidence / 'native-artifacts'
+    controls = evidence / 'pixel-controls'
+    for folder in (native, controls):
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            raise ValueError('invalid native artifact directory')
+    device = native_controls.audit_saved(native, 'debug')
+    if native_controls.audit_saved(native, 'speed') != device:
+        raise ValueError('native devices differ')
+    for case in native_controls.CASES:
+        for suffix in ('-before', '', '-restored'):
+            if native_controls.audit_saved(controls, case + suffix, None if suffix else case) != device:
+                raise ValueError('pixel control device differs')
+    audit_benchmark(evidence / 'benchmark-artifacts', started)
+
+
 def run_parent(evidence):
     """Run the unchanged region verifier and independently audit its evidence."""
     parent_evidence = evidence / 'parent-region'
@@ -558,7 +581,8 @@ def run_parent(evidence):
                       if p.suffix in {'.odin', '.lean', '.qnt', '.metal', '.py'}}
             if recorded != actual:
                 raise ValueError('parent source inventory mismatch')
-        except (OSError, ValueError, TypeError) as exc:
+            audit_parent_results(manifest['stages'], read_record)
+        except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
             stream.write('audit failed: ' + str(exc) + '\n')
             raise ValueError(f'parent evidence audit failed: {exc}') from exc
         stream.write('parent manifest, stage logs and source inventory audited\n')
@@ -631,10 +655,11 @@ def main():
         for name, runner in runners:
             if name == 'parent':
                 audit_source_snapshot(evidence)
-                raise ValueError('coverage incomplete: native and benchmark contract require verification')
+                audit_render_results(evidence, started)
             print(f'pass verification: running {name}', file=sys.stderr, flush=True)
             result = runner(evidence)
             stages[name] = validate_runner_log(evidence, name, result, started)
+        audit_render_results(evidence, started)
         publish_manifest(evidence, {name: stages[name] for name in STAGES},
                          started, time.time_ns())
         return 0
