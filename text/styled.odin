@@ -220,6 +220,8 @@ styled_plan :: proc(line: ^Line, rgba: [4]f32, runs: []Color_Run) -> (p: Styled_
 // the color at its first byte; a run covering only a combining mark has no effect.
 // Empty `runs` is exactly `rasterize`. `bm` must be a zero record; `line` and `runs`
 // are only borrowed for the call, and the bitmap is independent of both.
+// phase_x is a physical-pixel offset in the closed range [-0.5, 0.5];
+// it defaults to zero and invalid values return .Bad_Input.
 rasterize_styled :: proc(
 	bm: ^Bitmap,
 	line: ^Line,
@@ -252,11 +254,14 @@ rasterize_styled_impl :: proc(
 		return .Bad_Input
 	}
 	bm^ = {}
-	if line == nil || !(abs(phase_x) <= 0.5) {
+	if line == nil {
 		return .Bad_Input
 	}
 	if !line.ready {
 		return .Not_Ready
+	}
+	if !(abs(phase_x) <= 0.5) {
+		return .Bad_Input
 	}
 	if verr := styled_validate(line, rgba, runs); verr != .None {
 		return verr
@@ -288,7 +293,7 @@ rasterize_styled_impl :: proc(
 	}
 	defer CG.ColorSpaceRelease(space)
 
-	x0, y0, width, height, gerr := raster_geometry(line, space, scale)
+	x0, y0, width, height, gerr := raster_geometry(line, space, scale, phase_x)
 	if gerr != .None {
 		return gerr
 	}
@@ -315,6 +320,10 @@ rasterize_styled_impl :: proc(
 	CG.ContextSetShouldAntialias(ctx, true)
 	CG.ContextSetAllowsFontSmoothing(ctx, false)
 	CG.ContextSetShouldSmoothFonts(ctx, false)
+	CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
+	CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
+	CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
+	CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
 	CG.ContextTranslateCTM(ctx, CG.Float(f64(-x0) + phase_x), CG.Float(height + y0))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 
