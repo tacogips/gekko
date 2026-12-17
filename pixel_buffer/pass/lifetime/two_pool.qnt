@@ -130,4 +130,20 @@ module two_pool {
     .then(apply(1,p::destroyA)).expect(safe and result.st == 0)
     .then(apply(0,p::destroyA)).expect(safe and result.st == 0)
 
+  // Import failures in one pool must roll back without touching the peer's
+  // already bound command, including both partial wrapper outcomes.
+  run peerImportRollbackTest = init.expect(safe)
+    .then(apply(0,p::initA(2))).then(apply(1,p::initA(1))).expect(safe)
+    .then(apply(1,p::acq(1))).then(apply(1,p::drw(2,1,0))).expect(safe and result.fx.ca == 1)
+    .then(apply(0,{ ...p::acq(1), srcNil: true })).expect(safe and result.st == 4 and result.fx == p::noFx)
+    .then(apply(0,{ ...p::acq(1), layStatus: 7 })).expect(safe and result.st == 7 and result.fx == p::noFx)
+    .then(apply(0,{ ...p::acq(1), afail: 1, part: false })).expect(safe and result.st == 12 and result.fx.ma == 0)
+    .then(apply(0,{ ...p::acq(1), afail: 2, part: true })).expect(safe and result.st == 13 and result.fx.ma == 1 and result.fx.mr == 1)
+    .then(apply(0,{ ...p::acq(2), afail: 3, part: true })).expect(safe and result.st == 14 and result.fx.fl == 0)
+    .then(apply(0,{ ...p::acq(2), afail: 4, part: false })).expect(safe and result.st == 7)
+    .then(apply(0,{ ...p::acq(2), afail: 5, part: true })).expect(safe and result.st == 15 and pools.nth(1).sl.nth(0).ph == 2)
+    .then(apply(0,p::acq(2))).expect(safe and result.tk == {o: 1,g: 1,s: 0})
+    .then(apply(0,p::can(1,1,0,0))).then(apply(0,p::destroyA)).expect(safe)
+    .then(apply(1,p::pol(2,1,0,2))).then(apply(1,p::destroyA)).expect(safe)
+
 }

@@ -94,8 +94,17 @@ def run_stage(evidence, name, commands):
             try:
                 result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, timeout=1200)
-            except (OSError, subprocess.TimeoutExpired) as exc:
+            except subprocess.TimeoutExpired as exc:
+                output = exc.output or b''
+                if isinstance(output, bytes):
+                    output = output.decode('utf-8', errors='replace')
+                stream.write(output + ('\n' if output and not output.endswith('\n') else ''))
+                stream.write('exit: timeout (process terminated)\n')
+                stream.flush()
+                raise ValueError(f'{name} command timed out: {exc}') from exc
+            except OSError as exc:
                 stream.write('execution failed: ' + str(exc) + '\n')
+                stream.write('exit: not started\n')
                 raise ValueError(f'{name} command failed: {exc}') from exc
             output = result.stdout.decode('utf-8', errors='replace')
             stream.write(output + ('\n' if not output.endswith('\n') else ''))
@@ -109,6 +118,32 @@ def run_stage(evidence, name, commands):
                 if not re.search(pattern, output, re.MULTILINE):
                     raise ValueError(f'{name} missing audited output: {pattern}')
     return log.name
+
+
+def run_provenance(evidence):
+    """Record tool versions and source fingerprints for this invocation."""
+    log = run_stage(evidence, 'provenance', [
+        (['mise', 'exec', '--', 'odin', 'version'], [r'\bodin\b']),
+        (['mise', 'exec', '--', 'quint', '--version'], [r'\d+\.\d+']),
+        (['mise', 'exec', '--', '.raven/raven', '--version'], [r'\S']),
+    ])
+    inventories = {name: fingerprint_tree(ROOT / name)
+                   for name in ('gpu', 'pixel_buffer', 'gputest', 'vendor/raven')}
+    (evidence / 'sources.json').write_text(json.dumps(inventories, sort_keys=True, indent=2) + '\n')
+    return log
+
+
+def audit_source_snapshot(evidence):
+    """Reject altered, missing, or malformed source inventories."""
+    path = evidence / 'sources.json'
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError('invalid source inventory file')
+    recorded = json.loads(path.read_text(encoding='utf-8'))
+    actual = {name: fingerprint_tree(ROOT / name)
+              for name in ('gpu', 'pixel_buffer', 'gputest', 'vendor/raven')}
+    if recorded != actual:
+        raise ValueError('source inventory changed')
 
 
 def run_lean(evidence):
@@ -138,7 +173,11 @@ def run_quint(evidence):
                  'importFailuresTest', 'epochExhaustionTest', 'generationExhaustionTest',
                  'identityReentryTest', 'foreignTicketTest', 'foreignRetirementTest',
                  'siblingFailureTest'),
-        'two_pool': ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest'),
+        'two_pool': ('crossPoolTest', 'independentRetirementTest', 'peerInitRollbackTest',
+                     'peerImportRollbackTest'),
+        'scoped_two_pool': ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest',
+                            'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest',
+                            'commandReuseTest', 'submittedDrawTest'),
         'scoped_pool': ('composedTest', 'poolEdgesTest', 'emptyInvalidTest',
                         'encodingFailureTest', 'sharedCommandTest'),
     }
@@ -211,6 +250,66 @@ def run_scoped_shared(evidence):
           r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
 
 
+def run_scoped_peer(evidence):
+    """Independently audit the cross-pool encoding-failure scenario."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-peer', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^encodingPeerTest$', '--max-samples', '1'],
+         [r'^\s*ok encodingPeerTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_pressure(evidence):
+    """Audit capacity, epoch and stale-ticket behavior with the Rust model."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-pressure', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^pressureEpochTest$', '--max-samples', '1'],
+         [r'^\s*ok pressureEpochTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_discard(evidence):
+    """Audit definite discard and reverse retirement in the Rust model."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-discard', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^discardScopeTest$', '--max-samples', '1'],
+         [r'^\s*ok discardScopeTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_rollback(evidence):
+    """Audit peer-held initialization and import rollback on the Rust model."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-rollback', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^scopedRollbackTest$', '--max-samples', '1'],
+         [r'^\s*ok scopedRollbackTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_reuse(evidence):
+    """Audit command reuse after retirement in the Rust model."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-reuse', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^commandReuseTest$', '--max-samples', '1'],
+         [r'^\s*ok commandReuseTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_submitted(evidence):
+    """Audit visible and clipped draws after shared-command submission."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-submitted', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^submittedDrawTest$', '--max-samples', '1'],
+         [r'^\s*ok submittedDrawTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
 def run_scoped_random(evidence):
     """Check scoped/pool invariants over reproducible randomized interleavings.
 
@@ -229,12 +328,24 @@ def run_scoped_random(evidence):
     return run_stage(evidence, 'scoped-random', commands)
 
 
+def run_scoped_two_pool_random(evidence):
+    """Check the composed two-pool safety invariant on both replay seeds."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-two-pool-random', [
+        (['mise', 'exec', '--', 'quint', 'run', path, '--backend', 'rust',
+          '--init', 'init', '--step', 'step', '--invariant', 'safe', '--seed', seed,
+          '--max-samples', '100', '--max-steps', '50'],
+         [r'^\[ok\] No violation found \(', r'^Checked invariants: safe$',
+          r'^Trace length statistics: max=51, min=51, average=51\.00$'])
+        for seed in ('41', '73')])
+
+
 def run_two_pool_random(evidence):
     """Replay the named witness and both random seeds on production decisions."""
     return run_stage(evidence, 'two-pool-random', [
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_dual.py'],
-         [r'^two-pool production replay passed 203 traces and 10047 transitions in debug and speed$'])])
+         [r'^two-pool production replay passed 204 traces and 10063 transitions in debug and speed$'])])
 
 
 def run_replay(evidence):
@@ -248,7 +359,10 @@ def run_replay(evidence):
          [r'^pool replay passed in debug and speed$']),
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_scoped.py'],
-         [r'^scoped pool replay passed in debug and speed$'])])
+         [r'^scoped pool replay passed in debug and speed$']),
+        (['mise', 'exec', '--', 'python', '-B',
+          'pixel_buffer/pass/lifetime/verify_scoped_dual.py'],
+         [r'^scoped two-pool replay passed in debug and speed$'])])
 
 
 def private_output(output):
@@ -391,25 +505,84 @@ def run_parent(evidence):
     return log.name
 
 
+def validate_runner_log(evidence, name, value, started_ns):
+    """Reject absent, stale, aliased, or misnamed runner output immediately."""
+    if value != name + '.log':
+        raise ValueError(f'{name} returned an invalid log path')
+    path = evidence / value
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            info.st_size == 0 or info.st_mtime_ns < started_ns):
+        raise ValueError(f'{name} returned an invalid or stale log')
+    if not path.read_text(encoding='utf-8').strip():
+        raise ValueError(f'{name} returned an empty log')
+    return value
+
+
+def publish_manifest(evidence, stages, started_ns, ended_ns):
+    """Publish only audited, fresh evidence, without replacing an existing file."""
+    validate_stage_logs(evidence, stages, started_ns, ended_ns)
+    audit_source_snapshot(evidence)
+    partial = evidence / 'manifest.partial'
+    manifest = evidence / 'manifest.json'
+    payload = {'complete': True, 'failures': [], 'skipped': [], 'stages': stages}
+    created = False
+    try:
+        with partial.open('x', encoding='utf-8') as stream:
+            created = True
+            json.dump(payload, stream, sort_keys=True, indent=2)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        # A hard link publishes atomically and refuses to overwrite an existing
+        # manifest, including a symlink. Both names reside in the same directory.
+        os.link(partial, manifest)
+    finally:
+        if created:
+            partial.unlink()
+
+
 def main():
+    evidence = None
     try:
         evidence = validate_evidence(os.environ.get('GEKKO_PASS_EVIDENCE'))
-        failures = []
-        for stage in (run_lean, run_vectors, run_quint, run_two_pool_witness, run_scoped_pool_witness, run_scoped_empty, run_scoped_edges, run_scoped_shared, run_scoped_random, run_two_pool_random, run_replay, run_debug, run_speed, run_deps, run_native, run_mutations, run_benchmark, run_parent):
-            try:
-                stage(evidence)
-            except (OSError, ValueError) as exc:
-                failures.append(str(exc))
-        message = ('FAIL: scoped-pass verification is incomplete: full Quint coverage, pool replay, '
-                   'dependencies, native consumer, mutation controls, benchmark '
-                   'and parent regression are not implemented or audited')
-        if failures:
-            message += '\nStage failures: ' + '; '.join(failures)
-        (evidence / 'incomplete.log').write_text(message + '\n', encoding='utf-8')
-        print(message, file=sys.stderr)
+        started = time.time_ns()
+        print('pass verification: running provenance', file=sys.stderr, flush=True)
+        validate_runner_log(evidence, 'provenance', run_provenance(evidence), started)
+        audit_source_snapshot(evidence)
+        runners = (('lean', run_lean), ('vectors', run_vectors), ('quint', run_quint),
+                   ('two-pool-witness', run_two_pool_witness),
+                   ('scoped-pool-witness', run_scoped_pool_witness),
+                   ('scoped-empty', run_scoped_empty), ('scoped-edges', run_scoped_edges),
+                   ('scoped-shared', run_scoped_shared), ('scoped-peer', run_scoped_peer),
+                   ('scoped-pressure', run_scoped_pressure),
+                   ('scoped-discard', run_scoped_discard),
+                   ('scoped-rollback', run_scoped_rollback),
+                   ('scoped-reuse', run_scoped_reuse),
+                   ('scoped-submitted', run_scoped_submitted),
+                   ('scoped-random', run_scoped_random),
+                   ('scoped-two-pool-random', run_scoped_two_pool_random),
+                   ('two-pool-random', run_two_pool_random), ('replay', run_replay),
+                   ('debug', run_debug), ('speed', run_speed), ('deps', run_deps),
+                   ('native', run_native), ('mutations', run_mutations),
+                   ('benchmark', run_benchmark), ('parent', run_parent))
+        stages = {}
+        for name, runner in runners:
+            if name == 'parent':
+                audit_source_snapshot(evidence)
+                raise ValueError('coverage incomplete: native and benchmark contract require verification')
+            print(f'pass verification: running {name}', file=sys.stderr, flush=True)
+            result = runner(evidence)
+            stages[name] = validate_runner_log(evidence, name, result, started)
+        publish_manifest(evidence, {name: stages[name] for name in STAGES},
+                         started, time.time_ns())
+        return 0
     except (OSError, ValueError) as exc:
-        print(f'pass verification: FAIL: {exc}', file=sys.stderr)
-    return 1
+        message = f'pass verification: FAIL: {exc}'
+        if evidence is not None:
+            (evidence / 'incomplete.log').write_text(message + '\n', encoding='utf-8')
+        print(message, file=sys.stderr, flush=True)
+        return 1
 
 
 if __name__ == '__main__':

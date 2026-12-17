@@ -31,6 +31,21 @@ def audit_replay(output, count, steps):
             'incomplete scoped replay')
 
 
+def audit_random_coverage(paths):
+    """Require each seed to exercise shared command and retirement requests."""
+    observed = set()
+    for path in paths:
+        for state in json.loads(path.read_bytes())['states']:
+            request = state['request']
+            if request['kind'] == 'command':
+                observed.add(('command', request['poolInput']['cmd']['#bigint']))
+            elif request['kind'] == 'sharedPool':
+                observed.add(('sharedPool', request['poolInput']['op']))
+    required = {('command', '1'), ('command', '2'), ('command', '3'),
+                ('sharedPool', 'poll'), ('sharedPool', 'cancel')}
+    require(required <= observed, f'missing scoped random coverage: {sorted(required - observed)}')
+
+
 def check(work, log):
     source = SPEC.read_text()
     matches = list(re.finditer(r'^  run (\w+) =', source, re.M))
@@ -57,6 +72,7 @@ def check(work, log):
         audit_quint_output(output)
         paths = sorted(folder.glob('*.itf.json'))
         require(len(paths) == 100, f'incomplete scoped seed {seed}')
+        audit_random_coverage(paths)
         files.update(dict.fromkeys(paths, 50))
     seen = set()
     for path, length in files.items():

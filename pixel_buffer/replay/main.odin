@@ -416,6 +416,9 @@ main :: proc() {
 		fmt.eprintfln("usage: %s TRACE...", os.args[0])
 		os.exit(2)
 	}
+	when #config(GEKKO_SCOPED_TWO_POOL, false) {
+		os.exit(run_scoped_dual())
+	}
 	when #config(GEKKO_SCOPED_POOL, false) {
 		os.exit(run_scoped())
 	}

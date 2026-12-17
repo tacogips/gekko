@@ -13,7 +13,8 @@ SPEC = Path(__file__).with_name('two_pool.qnt').resolve()
 
 def generate(work, log):
     run(log, [ROOT / '.raven/raven', 'quint', 'check', SPEC])
-    directed = {'crossPoolTest': 18, 'independentRetirementTest': 14, 'peerInitRollbackTest': 15}
+    directed = {'crossPoolTest': 18, 'independentRetirementTest': 14, 'peerInitRollbackTest': 15,
+                'peerImportRollbackTest': 16}
     files = []
     for name in directed:
         output = run(log, ['quint', 'test', SPEC, '--backend', 'rust', '--seed', '41',
@@ -85,7 +86,7 @@ def audit(output, count, steps, expected):
 
 
 def check(work, log):
-    (named, retirement, rollback, *random), (directed_hist, retirement_hist, rollback_hist, random_hist) = generate(work, log)
+    (named, retirement, rollback, imports, *random), (directed_hist, retirement_hist, rollback_hist, imports_hist, random_hist) = generate(work, log)
     bad = work / 'peer.invalid.json'
     trace = json.loads(named.read_bytes())
     trace['states'][1]['pools'][1]['owner']['#bigint'] = '9'
@@ -101,6 +102,7 @@ def check(work, log):
         audit(clean, 1, 18, directed_hist)
         audit(run(log, [exe, retirement]), 1, 14, retirement_hist)
         audit(run(log, [exe, rollback]), 1, 15, rollback_hist)
+        audit(run(log, [exe, imports]), 1, 16, imports_hist)
         failure = run(log, [exe, bad], expected=1)
         require('step 1 action init kind STATE_MISMATCH' in failure and
                 re.findall(r'^  field (\w+):', failure, re.M) == ['pool1'],
@@ -117,4 +119,4 @@ if __name__ == '__main__':
     print(work, flush=True)
     with (work / 'check.log').open('x') as log:
         check(work, log)
-    print('two-pool production replay passed 203 traces and 10047 transitions in debug and speed')
+    print('two-pool production replay passed 204 traces and 10063 transitions in debug and speed')

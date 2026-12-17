@@ -74,7 +74,7 @@ module scoped_pool {
   // State-directed generation keeps traces moving through reservation, child
   // entry, teardown and pool reuse while still injecting invalid capabilities.
   action step = {
-    nondet k = 0.to(19).oneOf()
+    nondet k = 0.to(21).oneOf()
     nondet i = 0.to(1).oneOf()
     nondet path = 1.to(2).oneOf()
     nondet who = 0.to(7).oneOf()
@@ -99,7 +99,7 @@ module scoped_pool {
         else if (perturb == 8) { ...base, tOwner: base.tOwner + 1 }
         else if (perturb == 9) { ...base, tGen: 0 }
         else base
-      poolOp(a)
+      if (a.op == "poll" or a.op == "cancel") sharedPoolOp(a) else poolOp(a)
     } else if (k < 13) {
       val a = if (pass.ph == 0) c::begin
         else if (pass.ph == 1) c::openOK
@@ -107,7 +107,8 @@ module scoped_pool {
         else if (pass.ph < 5) c::simple("return")
         else if (pass.opened > pass.ended) c::take else c::finish
       scopeOp(a)
-    } else drawFault(if (k < 18) 0 else who, visible, i,
+    } else if (k >= 20) commandOp(if (command == 0) 1 else if (perturb % 2 == 0) 2 else 3)
+    else drawFault(if (k < 18) 0 else who, visible, i,
       if (k == 19) pool.owner + 1 else pool.owner,
       if (k == 18) x.gen + 1 else x.gen, perturb == 10)
   }

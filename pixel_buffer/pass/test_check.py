@@ -14,23 +14,75 @@ check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
 
+class PublicationTests(unittest.TestCase):
+    def test_publication_requires_fresh_complete_distinct_logs(self):
+        from unittest.mock import patch
+        import json
+        with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+            evidence = Path(tmp)
+            started = time.time_ns()
+            stages = {name: name + '.log' for name in check.STAGES}
+            for value in stages.values():
+                (evidence / value).write_text('exit: 0\n')
+            with patch.object(check, 'audit_source_snapshot'):
+                with self.assertRaises(ValueError):
+                    check.publish_manifest(evidence, dict(list(stages.items())[1:]), started, time.time_ns())
+                stale = evidence / stages['lean']
+                os.utime(stale, ns=(started - 1, started - 1))
+                with self.assertRaises(ValueError):
+                    check.publish_manifest(evidence, stages, started, time.time_ns())
+                stale.write_text('exit: 0\n')
+                check.publish_manifest(evidence, stages, started, time.time_ns())
+                self.assertEqual(json.loads((evidence / 'manifest.json').read_text()),
+                                 {'complete': True, 'failures': [], 'skipped': [], 'stages': stages})
+                with self.assertRaises(FileExistsError):
+                    check.publish_manifest(evidence, stages, started, time.time_ns())
+                self.assertFalse((evidence / 'manifest.partial').exists())
+
+    def test_publication_preserves_existing_partial_and_rejects_changed_sources(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+            evidence = Path(tmp)
+            started = time.time_ns()
+            stages = {name: name + '.log' for name in check.STAGES}
+            for value in stages.values():
+                (evidence / value).write_text('exit: 0\n')
+            with patch.object(check, 'audit_source_snapshot', side_effect=ValueError('changed')):
+                with self.assertRaises(ValueError):
+                    check.publish_manifest(evidence, stages, started, time.time_ns())
+            partial = evidence / 'manifest.partial'
+            partial.write_text('existing')
+            with patch.object(check, 'audit_source_snapshot'):
+                with self.assertRaises(FileExistsError):
+                    check.publish_manifest(evidence, stages, started, time.time_ns())
+            self.assertEqual(partial.read_text(), 'existing')
+            self.assertFalse((evidence / 'manifest.json').exists())
+
+
 class DependencyRunnerTests(unittest.TestCase):
     def test_main_runs_deps_and_stays_incomplete(self):
         from unittest.mock import patch
         from contextlib import redirect_stderr
         import io
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
-            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_random', 'run_two_pool_random', 'run_replay',
+            names = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay',
                      'run_debug', 'run_speed', 'run_deps', 'run_native',
                      'run_mutations', 'run_benchmark', 'run_parent')
             from contextlib import ExitStack
             with ExitStack() as stack:
                 mocks = [stack.enter_context(patch.object(check, name)) for name in names]
+                stack.enter_context(patch.object(check, 'run_provenance'))
+                stack.enter_context(patch.object(check, 'audit_source_snapshot'))
+                stack.enter_context(patch.object(check, 'validate_runner_log', side_effect=lambda evidence, name, value, started: name + '.log'))
+                stack.enter_context(patch.object(check, 'validate_stage_logs'))
                 stack.enter_context(patch.dict(os.environ, GEKKO_PASS_EVIDENCE=tmp))
                 stack.enter_context(redirect_stderr(io.StringIO()))
                 self.assertEqual(check.main(), 1)
-            for mock in mocks:
-                mock.assert_called_once_with(Path(tmp))
+            for name, runner in zip(names, mocks):
+                if name == 'run_parent':
+                    runner.assert_not_called()
+                else:
+                    runner.assert_called_once_with(Path(tmp))
             self.assertFalse((Path(tmp) / 'manifest.json').exists())
             self.assertTrue((Path(tmp) / 'incomplete.log').is_file())
 
@@ -531,6 +583,9 @@ class EvidenceTests(unittest.TestCase):
 s = importlib.util.spec_from_file_location("pass_check", sys.argv[1])
 m = importlib.util.module_from_spec(s)
 s.loader.exec_module(m)
+m.run_provenance = lambda evidence: "provenance.log"
+m.audit_source_snapshot = lambda evidence: None
+m.validate_runner_log = lambda evidence, name, value, started: value if name == "provenance" else (_ for _ in ()).throw(ValueError(name + " returned an invalid log path"))
 for name in ("run_lean", "run_vectors", "run_quint", "run_two_pool_witness",
              "run_scoped_pool_witness", "run_scoped_empty", "run_scoped_edges", "run_scoped_random",
              "run_two_pool_random", "run_replay", "run_debug", "run_speed",
@@ -541,14 +596,13 @@ sys.exit(m.main())'''
                                     cwd=cwd, env=env, capture_output=True, text=True,
                                     check=False)
             self.assertEqual(result.returncode, 1)
-            self.assertIn('verification is incomplete', result.stderr)
+            self.assertIn('lean returned an invalid log path', result.stderr)
             self.assertNotIn('Stage failures:', result.stderr)
             self.assertFalse((evidence / 'manifest.json').exists())
             self.assertEqual(result.stdout, '')
             self.assertEqual(list(cwd.iterdir()), [])
             self.assertEqual({p.name for p in evidence.iterdir()}, {'incomplete.log'})
-            self.assertEqual((evidence / 'incomplete.log').read_text(encoding='utf-8'),
-                             result.stderr)
+            self.assertIn((evidence / 'incomplete.log').read_text(encoding='utf-8'), result.stderr)
             # Retry the exact same incomplete directory, without another expensive
             # first run. Reject before writing or launching any verification stage.
             before = {p.name: p.stat().st_mtime_ns for p in evidence.iterdir()}
@@ -556,8 +610,7 @@ sys.exit(m.main())'''
                                     env=env, capture_output=True, text=True, check=False)
             self.assertEqual(second.returncode, 1)
             self.assertIn('existing empty directory', second.stderr)
-            self.assertEqual((evidence / 'incomplete.log').read_text(encoding='utf-8'),
-                             result.stderr)
+            self.assertIn((evidence / 'incomplete.log').read_text(encoding='utf-8'), result.stderr)
             self.assertEqual(before, {p.name: p.stat().st_mtime_ns for p in evidence.iterdir()})
 
 

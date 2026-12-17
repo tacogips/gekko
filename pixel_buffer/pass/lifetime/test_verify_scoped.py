@@ -7,6 +7,23 @@ import verify_scoped as scoped
 
 
 class ScopedAuditTests(unittest.TestCase):
+    def test_random_coverage_rejects_each_missing_request(self):
+        requests = ([{'kind': 'command', 'poolInput': {'cmd': {'#bigint': str(n)}}}
+                     for n in (1, 2, 3)] +
+                    [{'kind': 'sharedPool', 'poolInput': {'op': op}}
+                     for op in ('poll', 'cancel')])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'trace.json'
+            def write(items):
+                path.write_text(json.dumps({'states': [{'request': item} for item in items]}))
+            write(requests)
+            scoped.audit_random_coverage([path])
+            for index in range(len(requests)):
+                with self.subTest(index=index):
+                    write(requests[:index] + requests[index + 1:])
+                    with self.assertRaisesRegex(ValueError, 'missing scoped random coverage'):
+                        scoped.audit_random_coverage([path])
+
     def test_replay_requires_exact_counts_and_clean_memory(self):
         good = 'Replayed 2 traces (scoped-pool) leaks=0 bad_frees=0\nCOVERAGE traces=2 steps=3\n'
         scoped.audit_replay(good, 2, 3)

@@ -47,3 +47,12 @@ Each build must link only libSystem and reproduce the operation and status
 counts derived from the Quint traces. See the emitted directory under
 `.raven/pass-dual.*` for both executables, all input traces and check.log.
 These checks do not issue GPU commands.
+
+The scoped two-pool replay additionally rejects child draws after the shared
+host command is submitted, including clipped draws, and after completion until
+the host retires the old obligations and starts a fresh command.
+
+The peer import rollback scenario exercises all five acquisition failure
+classes and both partial-wrapper outcomes while the other pool holds a bound
+ticket, then retries and retires both pools. Public replay checks both ledgers
+and cumulative effects at each transition.
