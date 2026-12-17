@@ -4,6 +4,7 @@ package main
 // through public Gekko handles and has no access to the importer's ledger.
 import CF "core:sys/darwin/CoreFoundation"
 import ObjC "core:sys/darwin/ObjectiveC"
+import MTL "vendor:darwin/Metal"
 import pb "../../"
 import gpu "../../../gpu"
 
@@ -133,6 +134,44 @@ release :: proc(s: ^Source) -> bool {
 	}
 	delete(s.data)
 	return ok
+}
+
+// Incompatible diagnostic targets for the public consumer. Native texture
+// construction stays in this source fixture; the consumer only passes the
+// resulting Gekko target handle to with_pass.
+// kind 0 wrong format, 1 missing RenderTarget, 2 Memoryless, 3 multisample,
+// 4 2D-array, 5 plain valid texture (used as a view parent).
+bad_target :: proc(r: ^gpu.Renderer, kind: int) -> ^gpu.Target {
+	format := MTL.PixelFormat.BGRA8Unorm
+	usage := MTL.TextureUsage{.RenderTarget}
+	storage := MTL.StorageMode.Shared
+	switch kind {
+	case 0: format = .RGBA8Unorm
+	// Empty usage may include RenderTarget on the device.
+	case 1: usage = {.ShaderRead}
+	case 2: storage = .Memoryless
+	}
+	d := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, 8, 6, false)
+	require(d != nil)
+	switch kind {
+	case 3:
+		storage = .Private
+		d->setTextureType(._2DMultisample)
+		d->setSampleCount(4)
+	case 4: d->setTextureType(._2DArray); d->setArrayLength(2)
+	}
+	d->setUsage(usage)
+	d->setStorageMode(storage)
+	tex := r.device->newTextureWithDescriptor(d)
+	require(tex != nil)
+	return tex
+}
+
+bad_target_view :: proc(r: ^gpu.Renderer) -> (view, parent: ^gpu.Target) {
+	parent = bad_target(r, 5)
+	view = parent->newTextureViewWithPixelFormat_(.BGRA8Unorm)
+	require(view != nil && view->parentTexture() != nil)
+	return view, parent
 }
 
 // Deliberately hostile painter state. The next painter binds only quad data.

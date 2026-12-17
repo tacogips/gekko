@@ -5,7 +5,6 @@ import "core:os"
 import "core:mem"
 import "base:runtime"
 import "core:thread"
-import MTL "vendor:darwin/Metal"
 import gpu "../../../gpu"
 import gt "../../../gputest"
 import pb "../.."
@@ -164,18 +163,6 @@ body :: proc(cell: ^pb.Pass_Cell, id: pb.Pass_ID, user: rawptr) -> pb.Status {
 	return pb.paint_in_pass(cell, id, p.r, paint, user)
 }
 
-bad_target :: proc(p: ^Probe, format: MTL.PixelFormat, usage: MTL.TextureUsage, storage: MTL.StorageMode, msaa, array: bool) -> ^gpu.Target {
-	d := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, 8, 6, false)
-	require(d != nil)
-	if msaa {d->setTextureType(._2DMultisample); d->setSampleCount(4)}
-	if array {d->setTextureType(._2DArray); d->setArrayLength(2)}
-	d->setUsage(usage)
-	d->setStorageMode(storage)
-	tex := p.r.device->newTextureWithDescriptor(d)
-	require(tex != nil)
-	return tex
-}
-
 run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 	p.mode, p.calls = mode, 0
 	c: gt.Color
@@ -218,27 +205,16 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 	}
 	if mode == 6 {
 		require(pb.with_pass(p.foreign_r, gt.handle(&k), gt.target(&c), o, body, p) == .Device)
-		bad := bad_target(p, .RGBA8Unorm, {.RenderTarget}, .Shared, false, false)
-		require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
-		gpu.release_texture(&bad)
-		bad = bad_target(p, .BGRA8Unorm, {}, .Shared, false, false)
-		require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
-		gpu.release_texture(&bad)
-		bad = bad_target(p, .BGRA8Unorm, {.RenderTarget}, .Memoryless, false, false)
-		require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
-		gpu.release_texture(&bad)
-		bad = bad_target(p, .BGRA8Unorm, {.RenderTarget}, .Shared, true, false)
-		require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
-		gpu.release_texture(&bad)
-		bad = bad_target(p, .BGRA8Unorm, {.RenderTarget}, .Shared, false, true)
-		require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
-		gpu.release_texture(&bad)
-		bad = bad_target(p, .BGRA8Unorm, {.RenderTarget}, .Shared, false, false)
-		view := bad->newTextureViewWithPixelFormat_(.BGRA8Unorm)
-		require(view != nil && view->parentTexture() != nil)
+		for kind in 0 ..< 5 {
+			bad := bad_target(p.r, kind)
+			require(pb.with_pass(p.r, gt.handle(&k), bad, o, body, p) == .Target)
+			gpu.release_texture(&bad)
+		}
+		view, view_parent := bad_target_view(p.r)
+		require(view != nil && view_parent != nil)
 		require(pb.with_pass(p.r, gt.handle(&k), view, o, body, p) == .Target)
 		gpu.release_texture(&view)
-		gpu.release_texture(&bad)
+		gpu.release_texture(&view_parent)
 		bad_opts := o
 		bad_opts.pixels = {4, 6}
 		require(pb.with_pass(p.r, gt.handle(&k), gt.target(&c), bad_opts, body, p) == .Target)
