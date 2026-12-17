@@ -96,7 +96,7 @@ prepare_batch_into :: #force_inline proc "contextless" (
 	visible_count: u32
 	pipeline_binds: u32
 
-	for layer, i in layers {
+	for &layer, i in layers {
 		idx, gate := ticket_gate(s, layer.ticket)
 		if gate != .Ok {
 			fail_batch_request(req, gate)
@@ -157,36 +157,42 @@ prepare_batch :: #force_inline proc "contextless" (
 	return
 }
 
-// Pointer-based atomic commit shared with finish_batch so hot callers avoid copying
-// the 1.2 KiB Batch_Request by value. Never partially mutates `s` on rejection,
-// all-hidden no-op, encoder failure, or malformed request.
-finish_batch_ptr :: #force_inline proc "contextless" (
+@(private = "file")
+fail_batch_result :: proc "contextless" (res: ^Batch_Result, st: Status) {
+	res^ = {status = st}
+}
+
+// Pointer-based atomic commit writing into caller-owned storage so hot callers
+// avoid zeroing and copying the 136-byte Batch_Result by value on the happy path.
+// On any rejection or all-hidden no-op, zeroes `res^` and sets `res.status`.
+finish_batch_into :: #force_inline proc "contextless" (
+	res: ^Batch_Result,
 	s: ^State,
 	req: ^Batch_Request,
 	enc_fail: Draw_Fail,
-) -> (res: Batch_Result) {
+) {
 	if req.status != .Ok {
-		res.status = req.status
+		fail_batch_result(res, req.status)
 		return
 	}
 	if req.visible_count == 0 {
-		res.status = .Ok
+		fail_batch_result(res, .Ok)
 		return
 	}
 	if enc_fail != .None {
-		res.status = draw_fail_status(enc_fail)
+		fail_batch_result(res, draw_fail_status(enc_fail))
 		return
 	}
 	if s.active_owner == 0 {
-		res.status = .Closed
+		fail_batch_result(res, .Closed)
 		return
 	}
 	if s.capacity < 1 || s.capacity > MAX_SLOTS {
-		res.status = .Input
+		fail_batch_result(res, .Input)
 		return
 	}
 	if req.count < 1 || u64(req.count) > u64(s.capacity) {
-		res.status = .Input
+		fail_batch_result(res, .Input)
 		return
 	}
 
@@ -196,35 +202,50 @@ finish_batch_ptr :: #force_inline proc "contextless" (
 		if !req.plans[i].visible {continue}
 		slot := req.slots[i]
 		if u64(slot) >= u64(s.capacity) {
-			res.status = .Stale
+			fail_batch_result(res, .Stale)
 			return
 		}
 		bit := u32(1) << slot
 		if (seen & bit) != 0 {
-			res.status = .Duplicate
+			fail_batch_result(res, .Duplicate)
 			return
 		}
 		if s.slots[slot].phase != .Ready {
-			res.status = .Phase
+			fail_batch_result(res, .Phase)
 			return
 		}
 		seen |= bit
 		vis_count += 1
 	}
 	if vis_count != req.visible_count {
-		res.status = .Input
+		fail_batch_result(res, .Input)
 		return
 	}
 
+	res.visible = {}
+	res.fx = {}
+	encoded: u32
 	for i in u32(0) ..< req.count {
 		if !req.plans[i].visible {continue}
 		slot := req.slots[i]
 		s.slots[slot].phase = .Bound
 		res.visible[i] = true
-		res.encoded += 1
+		encoded += 1
 	}
 	res.status = .Ok
+	res.encoded = encoded
 	res.fx.cmd_acq = u64(res.encoded)
+}
+
+// Pointer-based atomic commit shared with finish_batch so hot callers avoid copying
+// the 1.2 KiB Batch_Request by value. Never partially mutates `s` on rejection,
+// all-hidden no-op, encoder failure, or malformed request.
+finish_batch_ptr :: #force_inline proc "contextless" (
+	s: ^State,
+	req: ^Batch_Request,
+	enc_fail: Draw_Fail,
+) -> (res: Batch_Result) {
+	finish_batch_into(&res, s, req, enc_fail)
 	return
 }
 

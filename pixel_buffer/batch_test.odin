@@ -753,30 +753,32 @@ test_batch_zero_allocations_and_balanced_lifecycle :: proc(t: ^testing.T) {
 		{ticket = i2.ticket, alpha = .Straight, region = full_region(rig.size, .CW180)},
 		{ticket = i3.ticket, alpha = .Straight, region = full_region(rig.size, .Mirror)},
 	}
+	mixed_copy := mixed
 	before := counters()
 	st: Status
 	res: Batch_Result
 	{
 		context.allocator = {probe_alloc_proc, &p_heap}
 		context.temp_allocator = {probe_alloc_proc, &p_temp}
-		// Rejected batch (duplicate) -> zero allocations
-		st_dup, _ := draw_layers(&pool, r, cmd, target, []Layer{mixed[0], mixed[0]})
-		testing.expect_value(t, st_dup, Status.Duplicate)
-		// All-hidden batch -> zero allocations
+		// Rejected batch (duplicate) -> zero allocations, zeroed result
+		st_dup, res_dup := draw_layers(&pool, r, cmd, target, []Layer{mixed[0], mixed[0]})
+		testing.expect(t, st_dup == .Duplicate && res_dup == Batch_Result{})
+		// All-hidden batch -> zero allocations, full zeroed Batch_Result
 		st_hid, res_hid := draw_layers(&pool, r, cmd, target, []Layer{mixed[1]})
-		testing.expect(t, st_hid == .Ok && res_hid.encoded == 0)
+		testing.expect(t, st_hid == .Ok && res_hid == Batch_Result{})
 		// Main mixed batch -> zero allocations
 		st, res = draw_layers(&pool, r, cmd, target, mixed[:])
 	}
 	after := counters()
 
+	testing.expect(t, mixed == mixed_copy)
 	testing.expect(t, p_heap.allocations == 0 && p_heap.resizes == 0 && p_heap.bytes == 0)
 	testing.expect(t, p_temp.allocations == 0 && p_temp.resizes == 0 && p_temp.bytes == 0)
 	testing.expect(t, len(track_heap.allocation_map) == 0 && len(track_heap.bad_free_array) == 0)
 	testing.expect(t, len(track_temp.allocation_map) == 0 && len(track_temp.bad_free_array) == 0)
 
 	testing.expect(t, st == .Ok && res.encoded == 3)
-	testing.expect(t, res.visible[0] && !res.visible[1] && res.visible[2] && res.visible[3] && !res.visible[4])
+	testing.expect(t, res.visible == ([MAX_LAYERS]bool{0 = true, 2 = true, 3 = true}))
 	testing.expect_value(t, after.encoder_begins - before.encoder_begins, u64(1))
 	testing.expect_value(t, after.encoder_ends - before.encoder_ends, u64(1))
 	testing.expect_value(t, after.pipeline_binds - before.pipeline_binds, u64(1))
@@ -796,6 +798,43 @@ test_batch_zero_allocations_and_balanced_lifecycle :: proc(t: ^testing.T) {
 	// Hidden slot i1 is still Ready -> destroy still .Busy!
 	testing.expect_value(t, destroy(&pool), Status.Busy)
 	testing.expect_value(t, cancel(&pool, i1.ticket), Status.Ok)
+
+	// Re-acquire into reused slots (advancing generation) and verify stale gen-1 ticket
+	// is rejected with .Stale (zero encoders/allocations) before committing the fresh batch.
+	s_reuse := make_surface_buffer(8, 8)
+	if !testing.expect(t, s_reuse != nil) {return}
+	i_fresh, st_fresh := acquire(&pool, Buffer(s_reuse))
+	CFRelease(s_reuse)
+	testing.expect(t, st_fresh == .Ok && i_fresh.ticket.slot == 0 && i_fresh.ticket.generation > i0.ticket.generation)
+
+	if !testing.expect(t, batch_rig_frame(&rig)) {return}
+	cmd2 := gt.handle(&rig.k)
+	before_reuse := counters()
+	{
+		context.allocator = {probe_alloc_proc, &p_heap}
+		context.temp_allocator = {probe_alloc_proc, &p_temp}
+		stale_pair := [2]Layer{
+			{ticket = i_fresh.ticket, alpha = .Straight, region = full_region(rig.size)},
+			{ticket = i0.ticket, alpha = .Straight, region = full_region(rig.size)},
+		}
+		st_stale, res_stale := draw_layers(&pool, r, cmd2, target, stale_pair[:])
+		testing.expect(t, st_stale == .Stale && res_stale == Batch_Result{})
+
+		fresh_one := [1]Layer{{ticket = i_fresh.ticket, alpha = .Premultiplied, region = full_region(rig.size)}}
+		st_ok, res_ok := draw_layers(&pool, r, cmd2, target, fresh_one[:])
+		testing.expect(t, st_ok == .Ok && res_ok.encoded == 1 && res_ok.visible == ([MAX_LAYERS]bool{0 = true}))
+	}
+	after_reuse := counters()
+	testing.expect(t, p_heap.allocations == 0 && p_heap.resizes == 0 && p_heap.bytes == 0)
+	testing.expect(t, p_temp.allocations == 0 && p_temp.resizes == 0 && p_temp.bytes == 0)
+	testing.expect_value(t, after_reuse.encoder_begins - before_reuse.encoder_begins, u64(1))
+	testing.expect_value(t, after_reuse.encoder_ends - before_reuse.encoder_ends, u64(1))
+	testing.expect_value(t, after_reuse.pipeline_binds - before_reuse.pipeline_binds, u64(1))
+	testing.expect_value(t, after_reuse.draw_calls - before_reuse.draw_calls, u64(1))
+	testing.expect_value(t, after_reuse.command_retained - before_reuse.command_retained, u64(1))
+
+	testing.expect(t, batch_rig_submit(&rig))
+	testing.expect_value(t, poll(&pool, i_fresh.ticket), Status.Ok)
 	testing.expect_value(t, destroy(&pool), Status.Ok)
 	batch_balanced(t, counters())
 }

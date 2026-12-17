@@ -367,45 +367,139 @@ test_batch_commit_rollback_and_defensive_finish :: proc(t: ^testing.T) {
 
 	s2, t2 := make_ready_pool(4)
 	s2_val := s2
-	ptr_layers := []Batch_Layer_Input{vis_layer(t2[0], 0), hid_layer(t2[1], 1), vis_layer(t2[2], 0)}
-	poison := make_poison()
-	// Rejection on poisoned buffer must zero the entire request except status, and finish_batch_ptr propagates it.
-	bad_layers := []Batch_Layer_Input{vis_layer(t2[0], 0), vis_layer(t2[0], 0)}
-	prepare_batch_into(&poison, &s2, .None, 8, 8, bad_layers)
-	testing.expect(t, poison == Batch_Request{status = .Duplicate})
-	testing.expect(t, finish_batch_ptr(&s2, &poison, .None) == Batch_Result{status = .Duplicate} && s2 == s2_val)
+	ptr_layers := [3]Batch_Layer_Input{vis_layer(t2[0], 0), hid_layer(t2[1], 1), vis_layer(t2[2], 0)}
+	ptr_layers_copy := ptr_layers
+	poison_buf := [1]Batch_Request{make_poison()}
+	poison := &poison_buf[0]
+	// Rejection on poisoned [1]Batch_Request buffer must zero the entire request except status,
+	// leave caller layers untouched, and finish_batch_ptr propagates the rejection.
+	bad_layers := [2]Batch_Layer_Input{vis_layer(t2[0], 0), vis_layer(t2[0], 0)}
+	bad_layers_copy := bad_layers
+	prepare_batch_into(poison, &s2, .None, 8, 8, bad_layers[:])
+	testing.expect(t, bad_layers == bad_layers_copy)
+	testing.expect(t, poison^ == Batch_Request{status = .Duplicate})
+	testing.expect(t, finish_batch_ptr(&s2, poison, .None) == Batch_Result{status = .Duplicate} && s2 == s2_val)
 
 	// All-hidden batch on poisoned buffer ignores enc_fail and preserves state.
-	poison = make_poison()
-	hid_only := []Batch_Layer_Input{hid_layer(t2[0], 0), hid_layer(t2[1], 1)}
-	prepare_batch_into(&poison, &s2, .None, 8, 8, hid_only)
+	poison^ = make_poison()
+	hid_only := [2]Batch_Layer_Input{hid_layer(t2[0], 0), hid_layer(t2[1], 1)}
+	prepare_batch_into(poison, &s2, .None, 8, 8, hid_only[:])
 	testing.expect(t, poison.status == .Ok && poison.count == 2 && poison.visible_count == 0 && poison.pipeline_binds == 0)
-	testing.expect(t, finish_batch_ptr(&s2, &poison, .Encoding) == Batch_Result{status = .Ok} && s2 == s2_val)
+	testing.expect(t, finish_batch_ptr(&s2, poison, .Encoding) == Batch_Result{status = .Ok} && s2 == s2_val)
 
-	// Success on poisoned buffer must overwrite all active header and 0..<count entries, roll back cleanly on enc_fail,
-	// reject malformed pointers defensively, and commit identically to value wrappers.
-	poison = make_poison()
-	prepare_batch_into(&poison, &s2, .None, 8, 8, ptr_layers)
-	val_req := prepare_batch(&s2_val, .None, 8, 8, ptr_layers)
+	// Success on poisoned buffer must overwrite all active header and 0..<count entries, leave caller
+	// layers untouched, roll back cleanly on enc_fail, reject malformed pointers defensively, and commit identically to value wrappers.
+	poison^ = make_poison()
+	prepare_batch_into(poison, &s2, .None, 8, 8, ptr_layers[:])
+	testing.expect(t, ptr_layers == ptr_layers_copy)
+	val_req := prepare_batch(&s2_val, .None, 8, 8, ptr_layers[:])
 	testing.expect(t, poison.status == val_req.status && poison.count == val_req.count &&
 		poison.visible_count == val_req.visible_count && poison.pipeline_binds == val_req.pipeline_binds)
 	for i in u32(0) ..< val_req.count {
 		testing.expect(t, poison.slots[i] == val_req.slots[i] && poison.alphas[i] == val_req.alphas[i] &&
 			poison.plans[i] == val_req.plans[i])
 	}
-	testing.expect(t, finish_batch_ptr(&s2, &poison, .Encoding) == Batch_Result{status = .Encoding} && s2 == s2_val)
-	testing.expect(t, finish_batch_ptr(&s2, &poison, .Device) == Batch_Result{status = .Device} && s2 == s2_val)
+	testing.expect(t, finish_batch_ptr(&s2, poison, .Encoding) == Batch_Result{status = .Encoding} && s2 == s2_val)
+	testing.expect(t, finish_batch_ptr(&s2, poison, .Device) == Batch_Result{status = .Device} && s2 == s2_val)
 
-	bad_ptr := poison
+	bad_ptr := poison^
 	bad_ptr.slots[2] = bad_ptr.slots[0]
 	testing.expect(t, finish_batch_ptr(&s2, &bad_ptr, .None) == Batch_Result{status = .Duplicate} && s2 == s2_val)
-	bad_ptr = poison
+	bad_ptr = poison^
 	bad_ptr.visible_count = 1
 	testing.expect(t, finish_batch_ptr(&s2, &bad_ptr, .None) == Batch_Result{status = .Input} && s2 == s2_val)
 
-	res_ptr := finish_batch_ptr(&s2, &poison, .None)
+	res_ptr := finish_batch_ptr(&s2, poison, .None)
 	res_val := finish_batch(&s2_val, val_req, .None)
 	testing.expect(t, res_ptr == res_val && s2 == s2_val)
+
+	// finish_batch_into must overwrite poisoned [1]Batch_Result storage on rejections,
+	// all-hidden no-ops, encoder failures, defensive failures, and commits.
+	make_poison_res :: proc() -> (r: Batch_Result) {
+		r.status = .Overflow
+		r.encoded = 99
+		for i in 0 ..< MAX_SLOTS {r.visible[i] = true}
+		r.fx = Effects{pool_acq = 9, cmd_acq = 9, flush = 9}
+		return
+	}
+	s3, t3 := make_ready_pool(4)
+	s3_before := s3
+	res_buf := [1]Batch_Result{make_poison_res()}
+	req_bad := prepare_batch(&s3, .Device, 8, 8, ptr_layers[:])
+	finish_batch_into(&res_buf[0], &s3, &req_bad, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Device} && s3 == s3_before)
+
+	res_buf[0] = make_poison_res()
+	hid3 := [2]Batch_Layer_Input{hid_layer(t3[0], 0), hid_layer(t3[1], 1)}
+	req_hid := prepare_batch(&s3, .None, 8, 8, hid3[:])
+	finish_batch_into(&res_buf[0], &s3, &req_hid, .Encoding)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Ok} && s3 == s3_before)
+
+	res_buf[0] = make_poison_res()
+	mix3 := [3]Batch_Layer_Input{vis_layer(t3[0], 0), hid_layer(t3[1], 1), vis_layer(t3[2], 0)}
+	req_ok_buf := [1]Batch_Request{make_poison()}
+	prepare_batch_into(&req_ok_buf[0], &s3, .None, 8, 8, mix3[:])
+	req_ok := &req_ok_buf[0]
+	finish_batch_into(&res_buf[0], &s3, req_ok, .Device)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Device} && s3 == s3_before)
+
+	// Defensive failures on poisoned [1]Batch_Result must zero res^ and preserve state.
+	s3_closed := s3
+	s3_closed.active_owner = 0
+	s3_closed_before := s3_closed
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3_closed, req_ok, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Closed} && s3_closed == s3_closed_before)
+
+	for bad_cap in ([2]int{0, MAX_SLOTS + 1}) {
+		s3_cap := s3
+		s3_cap.capacity = bad_cap
+		s3_cap_before := s3_cap
+		res_buf[0] = make_poison_res()
+		finish_batch_into(&res_buf[0], &s3_cap, req_ok, .None)
+		testing.expect(t, res_buf[0] == Batch_Result{status = .Input} && s3_cap == s3_cap_before)
+	}
+
+	for bad_cnt in ([2]u32{0, u32(s3.capacity + 1)}) {
+		req_cnt := req_ok^
+		req_cnt.count = bad_cnt
+		res_buf[0] = make_poison_res()
+		finish_batch_into(&res_buf[0], &s3, &req_cnt, .None)
+		testing.expect(t, res_buf[0] == Batch_Result{status = .Input} && s3 == s3_before)
+	}
+
+	req_stale := req_ok^
+	req_stale.slots[2] = u32(s3.capacity)
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3, &req_stale, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Stale} && s3 == s3_before)
+
+	req_dup := req_ok^
+	req_dup.slots[2] = req_dup.slots[0]
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3, &req_dup, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Duplicate} && s3 == s3_before)
+
+	s3_phase := s3
+	s3_phase.slots[req_ok.slots[2]].phase = .Bound
+	s3_phase_before := s3_phase
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3_phase, req_ok, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Phase} && s3_phase == s3_phase_before)
+
+	req_vis := req_ok^
+	req_vis.visible_count = 1
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3, &req_vis, .None)
+	testing.expect(t, res_buf[0] == Batch_Result{status = .Input} && s3 == s3_before)
+
+	// Commit from poisoned [1]Batch_Request (with poisoned trailing plans[3..15].visible=true)
+	// into poisoned [1]Batch_Result must clear all trailing visible bits and emit exact effects.
+	res_buf[0] = make_poison_res()
+	finish_batch_into(&res_buf[0], &s3, req_ok, .None)
+	testing.expect(t, res_buf[0].status == .Ok && res_buf[0].encoded == 2 && res_buf[0].fx == Effects{cmd_acq = 2})
+	testing.expect(t, res_buf[0].visible == ([MAX_SLOTS]bool{0 = true, 2 = true}))
+	testing.expect(t, s3.slots[0].phase == .Bound && s3.slots[1].phase == .Ready && s3.slots[2].phase == .Bound)
 }
 
 @(private = "file")
@@ -508,6 +602,16 @@ test_batch_seeded_property_walk :: proc(t: ^testing.T) {
 				}
 				res_ptr := finish_batch_ptr(&s_ptr, &req_ptr, ef)
 				testing.expect(t, res_ptr == res && s_ptr == s)
+				// Also verify finish_batch_into on poisoned [1]Batch_Result storage.
+				s_into := before
+				res_into_buf := [1]Batch_Result{{
+					status  = .Overflow,
+					encoded = 77,
+					visible = {0 = true, 1 = true, 15 = true},
+					fx      = {cmd_acq = 77, flush = 7},
+				}}
+				finish_batch_into(&res_into_buf[0], &s_into, &req_ptr, ef)
+				testing.expect(t, res_into_buf[0] == res && s_into == s)
 				effects_add(&tot, res.fx)
 				if res.status != .Ok || res.encoded == 0 {
 					testing.expect(t, s == before && res.fx == (Effects{}))

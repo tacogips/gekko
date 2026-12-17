@@ -2,9 +2,10 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 
-from check_traces import ROOT, require, run, audit_control_mismatch
+from check_traces import ROOT, require, run, audit_control_mismatch, audit_replay_output
 from check_vectors import make_slots, fmt_key, v_layer, h_layer, py_eval_line, parse_output, compare_outputs
 from check_native import build_consumer, check_validation
 
@@ -73,6 +74,7 @@ def sha(path):
 
 
 def verify_vector_mutation_verdict(name, phase, actual_text, expected_parsed, expected_diag):
+    require(phase in ("pristine", "failing", "restored"), f"{name}: unknown phase {phase!r}")
     inputs_set = set(expected_parsed.keys())
     actual_parsed = parse_output(actual_text, inputs_set)
     if phase in ("pristine", "restored"):
@@ -88,13 +90,22 @@ def verify_vector_mutation_verdict(name, phase, actual_text, expected_parsed, ex
 
 
 def verify_gpu_mutation_verdict(name, phase, code, text, spec):
+    require(phase in ("pristine", "failing", "restored"), f"{name}: unknown phase {phase!r}")
     _, _, _, case_name, pristine_marker, mutant_readback, mutant_mismatch = spec
     check_validation(text)
     if phase in ("pristine", "restored"):
-        require(code == 0 and pristine_marker in text and "MISMATCH" not in text and "FAIL" not in text,
+        summary = [line for line in text.splitlines() if line == "BATCH_CONSUMER" or line.startswith("BATCH_CONSUMER ")]
+        require(code == 0 and pristine_marker in text and "MISMATCH" not in text and "FAIL" not in text
+                and not re.search(r"leaked|bad free|incorrect free", text, re.I)
+                and len(summary) == 1
+                and re.fullmatch(
+                    r"BATCH_CONSUMER cases=[1-9]\d* draws=\d+ encoders=\d+ binds=\d+ leaks=0 bad_frees=0",
+                    summary[0],
+                ) is not None,
                 f"{name} {phase} failed unexpectedly:\n{text}")
         return
     require(code == 1, f"{name} mutant survived with exit {code}")
+    require(pristine_marker not in text, f"{name} mutant unexpectedly emitted pristine marker {pristine_marker!r}:\n{text}")
     if mutant_readback is not None:
         require(mutant_readback in text, f"{name} mutant missing predicted readback {mutant_readback!r}:\n{text}")
     require(mutant_mismatch in text, f"{name} mutant missing predicted mismatch {mutant_mismatch!r}:\n{text}")
@@ -137,7 +148,7 @@ def run_vector_mutations(work, log):
 
 
 def run_replay_mutation(evidence, work, log):
-    happy_list = list((evidence / "traces").glob("batchHappyAndReverseRetireTest*.itf.json"))
+    happy_list = list((evidence / "traces").glob("batchHappyAndReverseRetireTest.*.itf.json"))
     require(len(happy_list) == 1, "missing batchHappyAndReverseRetireTest trace")
     happy_trace = happy_list[0]
 
@@ -168,8 +179,7 @@ def run_replay_mutation(evidence, work, log):
                   "-collection:gekko=.", f"-out:{exe}"], cwd=tree)
         if phase in ("pristine", "restored"):
             out = run(log, [exe, happy_trace], cwd=tree, expected=0)
-            require("Replayed 1 traces (pixel-buffer-batch) leaks=0 bad_frees=0" in out
-                    and "COVERAGE traces=1 steps=15" in out, f"{name} {phase} incomplete")
+            audit_replay_output(out, 1, 15, f"{name}-{phase}")
         else:
             out = run(log, [exe, happy_trace], cwd=tree, expected=1)
             audit_control_mismatch(out, 6, "draw_batch", [
@@ -190,7 +200,7 @@ def run_replay_mutation(evidence, work, log):
     # Pristine
     print(f"MUTATION name=batch-itf-falsified phase=pristine sha256={pristine_trace_sha}", file=log, flush=True)
     out = run(log, [exe, trace_copy], cwd=tree, expected=0)
-    require("COVERAGE traces=1 steps=15" in out, "batch-itf-falsified pristine failed")
+    audit_replay_output(out, 1, 15, "batch-itf-falsified-pristine")
 
     # Failing variants
     for variant in ("falsified-binds", "extra-field", "empty-trace", "init-only"):
@@ -221,7 +231,7 @@ def run_replay_mutation(evidence, work, log):
     require(sha(trace_copy) == pristine_trace_sha, "batch-itf-falsified restored hash mismatch")
     print(f"MUTATION name=batch-itf-falsified phase=restored sha256={sha(trace_copy)}", file=log, flush=True)
     out = run(log, [exe, trace_copy], cwd=tree, expected=0)
-    require("COVERAGE traces=1 steps=15" in out, "batch-itf-falsified restored failed")
+    audit_replay_output(out, 1, 15, "batch-itf-falsified-restored")
 
 
 def run_gpu_mutations(work, log):
