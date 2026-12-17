@@ -187,7 +187,7 @@ def run_quint(evidence):
                      'peerImportRollbackTest'),
         'scoped_two_pool': ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest',
                             'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest',
-                            'commandReuseTest', 'submittedDrawTest'),
+                            'commandReuseTest', 'submittedDrawTest', 'immediateTerminalTest'),
         'scoped_pool': ('composedTest', 'poolEdgesTest', 'emptyInvalidTest',
                         'encodingFailureTest', 'sharedCommandTest'),
     }
@@ -317,6 +317,16 @@ def run_scoped_submitted(evidence):
         (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
           '--seed', '41', '--match', '^submittedDrawTest$', '--max-samples', '1'],
          [r'^\s*ok submittedDrawTest passed 1 test\(s\)\s*$',
+          r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
+
+
+def run_scoped_immediate(evidence):
+    """Audit commands first observed terminal and reverse sibling retirement."""
+    path = 'pixel_buffer/pass/lifetime/scoped_two_pool.qnt'
+    return run_stage(evidence, 'scoped-immediate', [
+        (['mise', 'exec', '--', 'quint', 'test', path, '--backend', 'rust',
+          '--seed', '41', '--match', '^immediateTerminalTest$', '--max-samples', '1'],
+         [r'^\s*ok immediateTerminalTest passed 1 test\(s\)\s*$',
           r'^\s*1 passing \([0-9]+(?:ms|s)\)\s*$'])])
 
 
@@ -610,6 +620,7 @@ def main():
                    ('scoped-rollback', run_scoped_rollback),
                    ('scoped-reuse', run_scoped_reuse),
                    ('scoped-submitted', run_scoped_submitted),
+                   ('scoped-immediate', run_scoped_immediate),
                    ('scoped-random', run_scoped_random),
                    ('scoped-two-pool-random', run_scoped_two_pool_random),
                    ('two-pool-random', run_two_pool_random), ('replay', run_replay),

@@ -77,6 +77,27 @@ class StageTests(unittest.TestCase):
             self.assertEqual(sum('^submittedDrawTest$' in command and bool(required)
                                  for command, required in stage.call_args.args[2]), 1)
 
+    def test_scoped_immediate_runner(self):
+        good = b'  ok immediateTerminalTest passed 1 test(s)\n  1 passing (191ms)\n'
+        for code, output, valid in ((0, good, True), (1, good, False),
+                                    (0, good.replace(b'immediateTerminalTest', b'submittedDrawTest'), False),
+                                    (0, good.replace(b'1 passing', b'0 passing'), False),
+                                    (0, b'', False)):
+            with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
+                with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], code, output)) as run:
+                    if valid:
+                        self.assertEqual(check.run_scoped_immediate(Path(tmp)), 'scoped-immediate.log')
+                    else:
+                        with self.assertRaises(ValueError):
+                            check.run_scoped_immediate(Path(tmp))
+                    self.assertIn('^immediateTerminalTest$', run.call_args.args[0])
+                    self.assertIn('rust', run.call_args.args[0])
+                    self.assertIn(f'exit: {code}', (Path(tmp) / 'scoped-immediate.log').read_text())
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check, 'run_stage', return_value='quint.log') as stage:
+            check.run_quint(Path(tmp))
+            self.assertEqual(sum('^immediateTerminalTest$' in command and bool(required)
+                                 for command, required in stage.call_args.args[2]), 1)
+
     def test_scoped_rollback_runner(self):
         good = b'  ok scopedRollbackTest passed 1 test(s)\n  1 passing (191ms)\n'
         for code, output, valid in ((0, good, True), (1, good, False),
@@ -252,7 +273,7 @@ class StageTests(unittest.TestCase):
     def test_main_runs_speed_and_still_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             evidence = Path(tmp)
-            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay',
+            stages = ('run_lean', 'run_vectors', 'run_quint', 'run_two_pool_witness', 'run_scoped_pool_witness', 'run_scoped_empty', 'run_scoped_edges', 'run_scoped_shared', 'run_scoped_peer', 'run_scoped_pressure', 'run_scoped_discard', 'run_scoped_rollback', 'run_scoped_reuse', 'run_scoped_submitted', 'run_scoped_immediate', 'run_scoped_random', 'run_scoped_two_pool_random', 'run_two_pool_random', 'run_replay',
                       'run_debug', 'run_speed', 'run_deps', 'run_native', 'run_mutations',
                       'run_benchmark', 'run_parent')
             with mock.patch.object(check, 'validate_evidence', return_value=evidence):

@@ -32,7 +32,7 @@ class ScopedDualAuditTests(unittest.TestCase):
         source = scoped.SPEC.read_text()
         self.assertEqual(scoped.NAMES, ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest',
                                         'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest',
-                                        'commandReuseTest', 'submittedDrawTest'))
+                                        'commandReuseTest', 'submittedDrawTest', 'immediateTerminalTest'))
         self.assertTrue(all('run ' + name + ' =' in source for name in scoped.NAMES))
 
     def test_unabandoned_cancel_control(self):

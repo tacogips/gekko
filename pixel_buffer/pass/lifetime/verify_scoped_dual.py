@@ -11,7 +11,7 @@ import tempfile
 from verify_pool import ROOT, audit_quint_output, require, run
 
 SPEC = Path(__file__).with_name('scoped_two_pool.qnt').resolve()
-NAMES = ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest', 'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest', 'commandReuseTest', 'submittedDrawTest')
+NAMES = ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest', 'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest', 'commandReuseTest', 'submittedDrawTest', 'immediateTerminalTest')
 
 
 def audit_trace(path, length, seen):

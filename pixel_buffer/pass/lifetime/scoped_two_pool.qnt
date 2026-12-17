@@ -47,7 +47,7 @@ module scoped_two_pool {
   action draw(i: int, a: p::A, visible: bool): bool = drawFault(i,a,visible,0,false)
   action commandOp(after: int): bool = {
     val retired = 0.to(1).forall(i => totals.nth(i).ca == totals.nth(i).cr)
-    val valid = (command == 0 and (after == 1 or after == 4)) or (command == 1 and (after == 2 or after == 3)) or
+    val valid = (command == 0 and Set(1,2,3,4).contains(after)) or (command == 1 and (after == 2 or after == 3)) or
       (after == 0 and command >= 2 and pass.ph == 0 and retired)
     all { request' = { ...initial, kind: "command", input: { ...p::startA, cmd: after } }, pools' = pools, totals' = totals, epoch' = epoch, pass' = pass, command' = if (valid) after else command, status' = if (valid) 0 else 18, issued' = issued, occupancy' = occupancy }
   }
@@ -98,7 +98,7 @@ module scoped_two_pool {
         else if (pass.ph < 5) c::simple("return")
         else if (pass.opened > pass.ended) c::take else c::finish
       scopeOp(a)
-    } else if (k >= 18) commandOp(if (command == 0) (if (fault == 0) 4 else 1) else if (command >= 2 and fault == 0) 0 else if (fault % 2 == 0) 2 else 3)
+    } else if (k >= 18) commandOp(if (command == 0) (if (fault == 0) 4 else if (fault == 1) 2 else if (fault == 2) 3 else 1) else if (command >= 2 and fault == 0) 0 else if (fault % 2 == 0) 2 else 3)
     else drawFault(i,ticket,visible,if (fault == 6) 3 else 0,fault == 7)
   }
   run sharedScopeTest = init.expect(safe)
@@ -221,5 +221,22 @@ module scoped_two_pool {
     .then(scopeOp(c::leave)).then(scopeOp(c::take)).then(scopeOp(c::finish))
     .then(poolOp(0,p::pol(1,1,0,0))).then(poolOp(1,p::can(2,1,0,0)))
     .then(poolOp(0,p::destroyA)).then(poolOp(1,p::destroyA)).expect(safe)
+
+  // The first observation after host submission may already be terminal.
+  run immediateTerminalTest = init.expect(safe)
+    .then(poolOp(0,p::initA(2))).then(poolOp(0,p::acq(1))).then(poolOp(0,p::acq(2)))
+    .then(scopeOp(c::begin)).then(scopeOp(c::openOK))
+    .then(draw(0,p::drw(1,1,0),true)).then(draw(0,p::drw(1,1,1),true))
+    .then(scopeOp(c::leave)).then(scopeOp(c::take)).then(scopeOp(c::finish))
+    .then(commandOp(2)).then(poolOp(0,p::pol(1,1,1,0)))
+    .expect(safe and status == 0 and totals.nth(0).sub == 1 and totals.nth(0).cr == 1)
+    .then(poolOp(0,p::pol(1,1,0,0))).expect(safe and totals.nth(0).sub == 2)
+    .then(commandOp(0)).then(poolOp(0,p::acq(2)))
+    .then(scopeOp(c::begin)).then(scopeOp(c::openOK))
+    .then(draw(0,p::drw(1,2,0),true))
+    .then(scopeOp(c::leave)).then(scopeOp(c::take)).then(scopeOp(c::finish))
+    .then(commandOp(3)).then(poolOp(0,p::pol(1,2,0,0)))
+    .expect(safe and status == 22 and totals.nth(0).sub == 3 and totals.nth(0).cr == 3)
+    .then(poolOp(0,p::destroyA)).expect(safe)
 
 }

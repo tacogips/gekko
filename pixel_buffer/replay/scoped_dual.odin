@@ -99,7 +99,7 @@ scoped_dual_step :: proc(s: ^Scoped_Dual_Sut, a: Scoped_Dual_Action) -> bool {
   next := u8(a.pool.step.cmd)
   retired := s.totals[0].cmd_acq == s.totals[0].cmd_rel && s.totals[1].cmd_acq == s.totals[1].cmd_rel
   if (next == 0 && s.command >= 2 && p.phase == .Idle && retired) ||
-     (s.command == 0 && (next == 1 || next == 4)) ||
+     (s.command == 0 && (next == 1 || next == 2 || next == 3 || next == 4)) ||
      (s.command == 1 && (next == 2 || next == 3)) {
    s.command = next
    s.status = .Ok
