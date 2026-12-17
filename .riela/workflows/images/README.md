@@ -11,5 +11,5 @@ python3 -B ../emaki/scripts/riela_terra.py images
 ```
 
 Astra designs. Neon reviews the design and the final implementation.
-The implementation and test steps use GPT 6.1 Terra. Check the latest
+The implementation and test steps use Muse Ember 1.1. Check the latest
 command output in `.raven/images-check.log` and the final approval.

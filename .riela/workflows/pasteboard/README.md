@@ -1,7 +1,7 @@
 # AppKit plain text pasteboard interface for Odin
 
 Run from this checkout with sibling Emaki and Bukko repositories.
-Build Raven first. Astra designs, Neon reviews both gates, GPT 6.1 Terra implements
+Build Raven first. Astra designs, Neon reviews both gates, Muse Ember 1.1 implements
 and tests.
 
 ```sh
