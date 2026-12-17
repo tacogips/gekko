@@ -66,3 +66,9 @@ for the additional Lean end-obligation control. It checks an unchanged copy
 before and after mutating only takeEnd. The modified proof must exit 1 with
 unsolved goals in exactly no_double_end and balanced. The command stores
 the exact Lean diagnostics and source digests under the printed evidence path.
+
+The mutation command also rebuilds an isolated Odin consumer for each of
+three faults. It distinguishes missing parent intersection, rebasing UVs
+at the clipped origin and an unbalanced command release after a skipped
+draw followed by a visible retry. Each case checks the complete output and
+exit status, including a fresh build after restoring the production file.

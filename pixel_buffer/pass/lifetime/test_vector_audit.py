@@ -11,6 +11,19 @@ spec.loader.exec_module(module)
 
 
 class VectorAuditTest(unittest.TestCase):
+    def test_clip_controls_require_exact_diagnostic_and_exit(self):
+        baseline = b"scoped parent-window source-origin visible-retry balanced\n"
+        module.audit_clip_result(CompletedProcess([], 0, baseline, b""))
+        for name, (_, _, _, message) in module.CLIP_CASES.items():
+            module.audit_clip_result(CompletedProcess([], 1, b"", message), message)
+            for code, out, err in ((0, b"", message), (1, baseline, message), (-9, b"", message),
+                                   (124, b"", b""), (1, b"", message + b"error"),
+                                   (1, b"", message[:-2] + bytes([message[-2] ^ 1]) + b"\n"), (2, b"", b"")):
+                with self.subTest(case=name, code=code), self.assertRaises(ValueError):
+                    module.audit_clip_result(CompletedProcess([], code, out, err), message)
+            with self.assertRaises(ValueError):
+                module.audit_clip_result(CompletedProcess([], 1, b"", message))
+
     def test_lean_end_control_requires_two_designated_failures(self):
         source = module.MODEL.read_bytes()
         lines = source.decode().splitlines()

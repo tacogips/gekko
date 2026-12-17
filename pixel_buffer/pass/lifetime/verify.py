@@ -107,6 +107,61 @@ def lean_end_control(out, lean):
     print("Lean takeEnd: no_double_end and balanced rejected, restored proof passed", flush=True)
 
 
+CLIP_CASES = {
+    "parent-window": ("pass.odin", b"left := max(i64(plan.x), parent.left)",
+                      b"left := i64(plan.x)", b"parent-window rect=1,2,6,4\n"),
+    "source-origin": ("pass.odin", b"plan_region(tw, th, destination, {left, top,",
+                      b"plan_region(tw, th, {left, top, destination.width, destination.height}, {left, top,",
+                      b"source-origin u=1,0,12 v=2,0,9\n"),
+    "visible-retry": ("decisions.odin", b"path = sl.path, fx = {cmd_acq = 1}",
+                      b"path = sl.path, fx = {cmd_acq = 0}",
+                      b"visible-retry issued=false retains=0 releases=1\n"),
+}
+
+
+def audit_clip_result(result, failure=None):
+    expected = (1, b"", failure) if failure else (
+        0, b"scoped parent-window source-origin visible-retry balanced\n", b"")
+    if (result.returncode, result.stdout, result.stderr) != expected:
+        raise ValueError("unexpected scoped clip control result")
+
+
+def clip_controls(out):
+    probe = out / "pass/lifetime/clip_control"
+    shutil.copytree(HERE / "clip_control", probe)
+    for case, (name, anchor, replacement, failure) in CLIP_CASES.items():
+        target = out / "decisions" / name
+        original = (HERE.parents[1] / "decisions" / name).read_bytes()
+        if original.count(anchor) != 1:
+            raise ValueError("missing or ambiguous guard: " + case)
+        for stage in ("clean", "mutant", "restored"):
+            exe = out / (case + "-" + stage)
+            mutant = stage == "mutant"
+            source = original.replace(anchor, replacement) if mutant else original
+            if mutant:
+                target.write_bytes(source)
+            try:
+                if target.read_bytes() != source:
+                    raise ValueError("scoped clip source drift")
+                commands = [["odin", "build", str(probe), "-vet", "-strict-style",
+                             "-warnings-as-errors", "-out:" + str(exe)], [str(exe)]]
+                for idx, command in enumerate(commands):
+                    result = subprocess.run(command, cwd=ROOT, timeout=240, capture_output=True)
+                    record = dict(command=command, exit=result.returncode,
+                                  sha256=hashlib.sha256(source).hexdigest(),
+                                  stdout=result.stdout.decode(), stderr=result.stderr.decode())
+                    (out / f"{exe.name}-{idx}.json").write_text(json.dumps(record))
+                    if idx == 0:
+                        if result.returncode or result.stdout or result.stderr:
+                            raise ValueError("unclean clip build " + exe.name)
+                    else:
+                        audit_clip_result(result, failure if mutant else None)
+            finally:
+                if mutant:
+                    target.write_bytes(original)
+        print(case + " exact mismatch and restored baseline verified", flush=True)
+
+
 def verify(out, mutations_only=False):
     def run(*args, env=None):
         return subprocess.run(args, check=True, cwd=ROOT, env=env, timeout=240,
@@ -173,6 +228,8 @@ def verify(out, mutations_only=False):
                     raise ValueError(f"wrong end mutation field at {k}")
         elif diffs or path.read_bytes() != original:
             raise ValueError(f"invalid {stage} baseline")
+    if mutations_only:
+        clip_controls(out)
     print("23 retained end obligations detected and restored", hashlib.sha256(data).hexdigest())
 
 

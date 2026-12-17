@@ -453,9 +453,13 @@ class StageTests(unittest.TestCase):
 
     def test_mutations_require_success_and_precise_restored_summary(self):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean ok\n'
+                b'parent-window exact mismatch and restored baseline verified\n'
+                b'source-origin exact mismatch and restored baseline verified\n'
+                b'visible-retry exact mismatch and restored baseline verified\n'
                 b'Lean takeEnd: no_double_end and balanced rejected, restored proof passed\n'
                 b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n')
         for code, output in ((1, good), (0, good.replace(b'23 retained', b'22 retained')),
+                             (0, good.replace(b'visible-retry', b'unrelated')),
                              (0, good.replace(b'no_double_end', b'unrelated')),
                              (0, good.replace(b'restored', b'failed')),
                              (0, good.splitlines(keepends=True)[1])):

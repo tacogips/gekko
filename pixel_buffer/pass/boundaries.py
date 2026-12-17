@@ -18,6 +18,7 @@ NATIVE = DEC | {"pixel_buffer", "gpu", "metal"}
 FIXTURE = NATIVE | {"gputest", "gputest/lifecycle"}
 PACKAGES = {
     "lifetime": DEC,
+    "lifetime/clip_control": DEC,
     "lifetime/replay": DEC | {"vendor/raven/quint-odin"},
     "lifetime/pool_replay": DEC | {"vendor/raven/quint-odin"},
     "lifetime/two_pool_consumer": DEC,
