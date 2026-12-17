@@ -6,7 +6,15 @@ scratch=$(mktemp -d "$root/run.XXXXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 unset MTL_DEBUG_LAYER MTL_SHADER_VALIDATION METAL_DEVICE_WRAPPER_TYPE
-d=$(mktemp -d "$PWD/.raven/pass-benchmark.XXXXXXXX")
+if [ "$#" -eq 0 ]; then
+    d=$(mktemp -d "$PWD/.raven/pass-benchmark.XXXXXXXX")
+else
+    d=$1
+    test "$#" -eq 1
+    test "$(cd "$(dirname "$d")" && pwd -P)/benchmark-artifacts" = "$d"
+    case "$d" in "$PWD"/.raven/*) ;; *) exit 2 ;; esac
+    mkdir "$d"
+fi
 echo "$d"
 trap 'cat "$d/build.log"; rm -rf -- "$scratch"' EXIT
 exec 2>"$d/build.log"

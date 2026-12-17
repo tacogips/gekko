@@ -59,6 +59,8 @@ def main(root):
             (work, "audit Direct 1 ", 5, "1"),
             (work, "audit Copy 16 ", 6, "1"),
             (work, "audit Copy 1 ", 7, "1"),
+            (times, "warmup Direct 1 -10 0", 5, "true"),
+            (work, "warmup Copy 16 -1 1", 3, "0"),
             (times, "frame Direct 1 0 0", 5, "true"),
             (times, "frame Direct 4 0 1", 7, "0"),
             (times, "frame Copy 16 99 1", 14, "nan"),
@@ -76,8 +78,24 @@ def main(root):
             except ValueError:
                 continue
             raise ValueError(f"accepted corrupted {prefix}")
+        for offset, order in enumerate(("AB", "BA")):
+            rows = times.read_text().splitlines()
+            for i, row in enumerate(rows):
+                if row.startswith("frame Copy 4 "):
+                    fields = row.split()
+                    if int(fields[3]) % 2 == offset and fields[4] == "0":
+                        fields[13:16] = ["false", "0", "0"]
+                        rows[i] = " ".join(fields)
+            bad.write_text("\n".join(rows)+"\n")
+            try:
+                report(work, bad)
+            except ValueError as exc:
+                if str(exc) != f"Copy-4 missing paired GPU intervals for {order}":
+                    raise
+            else:
+                raise ValueError(f"accepted unpaired {order} GPU samples")
     audit_samples(report(work, times), times)
-    print("baseline, 16 rejected mutations and restored baseline passed")
+    print("baseline, 20 rejected mutations and restored baseline passed")
 
 
 if __name__ == "__main__":

@@ -202,10 +202,9 @@ scene :: proc(s: ^Scene, side: int, path: pb.Path) {
 		for slot in 0..<2 {
 			shared := (pair+slot)%2 != 0
 			t,_ := frame(s,shared,false)
-			if pair >= 0 {
-				fmt.printfln("frame %v %d %d %d %v %d %d %d %d %d %d %d %v %.12f %.12f",
-					path,s.n,pair,slot,shared,t.ns[0],t.ns[1],t.ns[2],t.ns[3],t.ns[4],t.ns[5],t.ns[6],t.valid,t.g0,t.g1)
-			}
+			kind := "warmup" if pair < 0 else "frame"
+			fmt.printfln("%s %v %d %d %d %v %d %d %d %d %d %d %d %v %.12f %.12f",
+				kind,path,s.n,pair,slot,shared,t.ns[0],t.ns[1],t.ns[2],t.ns[3],t.ns[4],t.ns[5],t.ns[6],t.valid,t.g0,t.g1)
 		}
 	}
 	when pb.COUNTERS {

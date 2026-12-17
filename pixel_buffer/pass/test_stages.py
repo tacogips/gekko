@@ -1,6 +1,7 @@
 """Focused controls for stage execution and output auditing."""
 import importlib.util
 import hashlib
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -416,7 +417,7 @@ class StageTests(unittest.TestCase):
                 self.assertIn('exit: ', (evidence / 'parent.log').read_text())
 
     def test_benchmark_requires_success_and_both_audits(self):
-        good = (b'baseline, 16 rejected mutations and restored baseline passed\n'
+        good = (b'baseline, 20 rejected mutations and restored baseline passed\n'
                 b'benchmark streams audited and mutation controls passed\n')
         for code, output in ((1, good), (0, good.splitlines(keepends=True)[0]),
                              (0, good.splitlines(keepends=True)[1])):
@@ -427,8 +428,28 @@ class StageTests(unittest.TestCase):
                 self.assertIn(f'exit: {code}', (Path(tmp) / 'benchmark.log').read_text())
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good)) as run:
-                self.assertEqual(check.run_benchmark(Path(tmp)), 'benchmark.log')
-                self.assertIn('pixel_buffer/pass/benchmark/run.sh', run.call_args.args[0])
+                with self.assertRaises(FileNotFoundError):
+                    check.run_benchmark(Path(tmp))
+                self.assertEqual(run.call_args.args[0][-1], str(Path(tmp) / 'benchmark-artifacts'))
+
+    def test_benchmark_rejects_truncation_aliases_stale_logs_and_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ('true', 'false'):
+                (root / (name + '.log')).write_text(f'device {name} 1920 1080 Apple M4\n')
+                (root / (name + '.err')).touch()
+            (root / 'report.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'truncated'):
+                check.audit_benchmark(root, 0)
+            with self.assertRaisesRegex(ValueError, 'true.log'):
+                check.audit_benchmark(root, 2**63)
+            (root / 'false.err').write_text('validation warning')
+            with self.assertRaisesRegex(ValueError, 'false.err'):
+                check.audit_benchmark(root, 0)
+            (root / 'false.err').unlink()
+            os.link(root / 'true.err', root / 'false.err')
+            with self.assertRaisesRegex(ValueError, 'true.err'):
+                check.audit_benchmark(root, 0)
 
     def test_mutations_require_success_and_precise_restored_summary(self):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean ok\n'

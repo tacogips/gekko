@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed entry point for scoped-pass verification (coverage incomplete)."""
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -445,15 +446,37 @@ def run_mutations(evidence):
           r'^order exact mismatch and restored pixels verified$'])])
 
 
-def run_benchmark(evidence):
-    """Run the paired native fixture and its accounting and corruption audits.
+def audit_benchmark(directory, started):
+    """Reconstruct the serialized report from fresh independent accounting and timing logs."""
+    if not stat.S_ISDIR(directory.lstat().st_mode):
+        raise ValueError('invalid benchmark directory')
+    for name in ('true.log', 'false.log', 'true.err', 'false.err', 'report.json'):
+        info = (directory / name).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_mtime_ns < started or (info.st_size == 0) != name.endswith('.err')):
+            raise ValueError(f'invalid benchmark artifact: {name}')
+    spec = importlib.util.spec_from_file_location(
+        'pass_report', Path(__file__).with_name('benchmark') / 'report.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        result = module.report(directory / 'true.log', directory / 'false.log')
+    except StopIteration as exc:
+        raise ValueError('truncated benchmark stream') from exc
+    expected = json.dumps(result, indent=2, allow_nan=False) + '\n'
+    if (directory / 'report.json').read_bytes() != expected.encode():
+        raise ValueError('benchmark report differs from raw streams')
 
-    The fixture is partial evidence; it does not authorize integrated success.
-    """
-    return run_stage(evidence, 'benchmark', [
-        (['mise', 'exec', '--', 'sh', 'pixel_buffer/pass/benchmark/run.sh'],
-         [r'^baseline, 16 rejected mutations and restored baseline passed$',
+
+def run_benchmark(evidence):
+    directory = evidence / 'benchmark-artifacts'
+    started = time.time_ns()
+    log = run_stage(evidence, 'benchmark', [
+        (['mise', 'exec', '--', 'sh', 'pixel_buffer/pass/benchmark/run.sh', str(directory)],
+         [r'^baseline, 20 rejected mutations and restored baseline passed$',
           r'^benchmark streams audited and mutation controls passed$'])])
+    audit_benchmark(directory, started)
+    return log
 
 
 def run_parent(evidence):

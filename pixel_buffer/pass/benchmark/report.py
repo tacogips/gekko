@@ -30,13 +30,14 @@ def parse(path, accounting):
             match = next(lines)
             check(match == f"match {source} {n} {1920//side} {1080//side} 2073600", match)
             pairs = []
-            for i in range(100):
+            for i in range(-10, 100):
+                kind = "warmup" if i < 0 else "frame"
                 pair = {}
                 for slot in (0, 1):
                     scoped = bool((i + slot) % 2)
                     row = next(lines).split()
                     check(len(row) == 16 and row[:6] == [
-                        "frame", source, str(n), str(i), str(slot), str(scoped).lower()], row)
+                        kind, source, str(n), str(i), str(slot), str(scoped).lower()], row)
                     ts = list(map(int, row[6:13]))
                     check(last <= ts[0] and all(x < y for x, y in zip(ts, ts[1:])), row)
                     last = ts[-1]
@@ -50,7 +51,15 @@ def parse(path, accounting):
                         check(0 < a < b, row)
                         metrics["gpu"] = (b-a)*1000
                     pair[scoped] = metrics
-                pairs.append(pair)
+                if i >= 0:
+                    pairs.append(pair)
+            # Only measured pairs with two valid intervals can contribute
+            # to GPU deltas. Require evidence for each submission order.
+            if not accounting:
+                for offset, order in enumerate(("AB", "BA")):
+                    check(any("gpu" in p[False] and "gpu" in p[True]
+                              for p in pairs[offset::2]),
+                          f"{source}-{n} missing paired GPU intervals for {order}")
             if accounting:
                 audit = next(lines)
                 check(audit == f"audit {source} {n} 220 0 0 0 0", audit)
