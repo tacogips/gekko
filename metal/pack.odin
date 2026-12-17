@@ -229,3 +229,24 @@ pack_quad :: #force_inline proc(q: ^Quad, t: ^Pack_Target, dst: ^Quad_Constants)
 		return true
 	}
 }
+
+// Bounded packing kernel: consumes `quads` in order, writing each visible quad with
+// `pack_quad` into successive `dst` slots, and returns how many source quads were
+// consumed and how many slots were written. Stops the moment `dst` is full (so a
+// zero-capacity `dst` consumes nothing, even for an invalid target), skipping
+// invisible/invalid sources without writing them. An invalid target consumes every
+// source quad without writing when `dst` is nonempty. Slots at or past `written`
+// are left untouched. Preconditions: `quads` and `dst` do not alias; the caller
+// supplies a valid target pointer. No allocation.
+@(private)
+pack_visible_prefix :: proc(quads: []Quad, target: ^Pack_Target, dst: []Quad_Constants) -> (consumed, written: int) {
+	if len(dst) == 0 {return 0, 0}
+	if target == nil || !target.ok {return len(quads), 0}
+	for i in 0 ..< len(quads) {
+		if pack_quad(&quads[i], target, &dst[written]) {
+			written += 1
+			if written == len(dst) {return i + 1, written}
+		}
+	}
+	return len(quads), written
+}

@@ -293,28 +293,13 @@ emit_quads :: proc(
 	if len(quads) == 0 || r == nil || enc == nil || r.pipeline == nil {return}
 	target := pack_target(logical_size.x, logical_size.y, pixels.x, pixels.y)
 	enc->setRenderPipelineState(r.pipeline)
-	// An invalid target makes every quad miss. The candidates hoist that test (after the
-	// bind, so the pipeline state is identical); variant 0 keeps the per-quad test.
-	when QUAD_PACK_VARIANT != 0 {
-		if !target.ok {return}
-	}
-
-	// Live prefix is batch[:count]; entries past `count` are never uploaded.
 	batch: [QUAD_BATCH_CAPACITY]Quad_Constants = ---
-	count := 0
-	for i in 0 ..< len(quads) {
-		// A miss writes nothing, consumes no slot and never flushes. A hit initializes all
-		// 32 bytes of batch[count] before `count` advances.
-		if !pack_quad(&quads[i], &target, &batch[count]) {
-			continue
+	remaining := quads
+	for len(remaining) > 0 {
+		consumed, written := pack_visible_prefix(remaining, &target, batch[:])
+		if written > 0 {
+			flush_quad_batch(enc, &batch, written, stats)
 		}
-		count += 1
-		if count == QUAD_BATCH_CAPACITY {
-			flush_quad_batch(enc, &batch, count, stats)
-			count = 0
-		}
-	}
-	if count > 0 {
-		flush_quad_batch(enc, &batch, count, stats)
+		remaining = remaining[consumed:]
 	}
 }

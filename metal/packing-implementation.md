@@ -10,11 +10,24 @@ and [packing-tests.md](packing-tests.md).
 | File | Change |
 | --- | --- |
 | `pack.odin` (new) | `Pack_Target`, `pack_target`, three variants of per-quad packing, `pack_quad` dispatcher, `QUAD_PACK_VARIANT :: #config(GEKKO_QUAD_PACK, 2)`. |
-| `renderer.odin` | `emit_quads` builds one `Pack_Target`, binds the pipeline, then (variants 1, 2 only) returns if the target is invalid; the loop calls `pack_quad(&quads[i], &target, &batch[count])`. Flush, cap 127, stats, public signatures unchanged. |
+| `renderer.odin` | `emit_quads` builds one `Pack_Target`, binds the pipeline, then repeatedly calls `pack_visible_prefix` on the unconsumed input. Flush, cap 127, stats, public signatures unchanged. |
 | `pack_test.odin` (new) | CPU differential and device differential tests. |
 | `Batch.lean`, `Geometry.lean` | New lemmas, existing ones untouched. |
 
 `geometry.odin`, the shader and every existing test are unchanged.
+
+## Bounded batches
+
+The kernel consumes the source until the last free slot is filled or input
+runs out. It writes directly to the 127-record stack array. A nonempty result
+is submitted immediately. With no visible quads the kernel consumes the
+entire slice without submitting a draw. Even variant 0 now short-circuits an
+invalid target inside the kernel after pipeline binding.
+
+`prefix_correct` and `prefix_resume` in Batch.lean prove the visible prefix,
+remaining sequence and progress for nonempty input and positive capacity.
+`prefix_test.odin` exercises exact fill, zero capacity, untouched slots,
+invalid targets and bitwise agreement with the scalar oracle.
 
 ## Variants
 

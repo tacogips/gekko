@@ -294,4 +294,42 @@ theorem ndc_lanes_scalar {γ δ : Type} (s : γ → γ) (px py : γ → δ) (v :
 
 end Packing
 
+/-- The bounded packing loop stops immediately on the last hit that fills
+    the destination. The suffix is the unconsumed source, including any
+    misses immediately after that hit. -/
+def packPrefix : Nat → List (Option α) → List α × List (Option α)
+  | 0, xs => ([], xs)
+  | _ + 1, [] => ([], [])
+  | k + 1, none :: xs => packPrefix (k + 1) xs
+  | k + 1, some x :: xs =>
+    let r := packPrefix k xs
+    (x :: r.1, r.2)
+
+theorem prefix_correct (xs : List (Option α)) (k : Nat) :
+    (packPrefix k xs).1 = (vis xs).take k ∧
+    vis (packPrefix k xs).2 = (vis xs).drop k ∧
+    (packPrefix k xs).2.length ≤ xs.length ∧
+    (k > 0 → xs ≠ [] → (packPrefix k xs).2.length < xs.length) := by
+  induction xs generalizing k with
+  | nil => cases k <;> simp [packPrefix, vis]
+  | cons x xs ih =>
+    cases k with
+    | zero => simp [packPrefix]
+    | succ k =>
+      cases x with
+      | none =>
+        have h := ih (k+1)
+        simp only [packPrefix, vis, List.length_cons]
+        exact ⟨h.1, h.2.1, Nat.le.step h.2.2.1, fun _ _ => Nat.lt_succ_of_le h.2.2.1⟩
+      | some x =>
+        have h := ih k
+        simp only [packPrefix, vis, List.take_succ_cons, List.drop_succ_cons, List.length_cons]
+        exact ⟨congrArg (List.cons x) h.1, h.2.1, Nat.le.step h.2.2.1,
+          fun _ _ => Nat.lt_succ_of_le h.2.2.1⟩
+
+theorem prefix_resume (xs : List (Option α)) (k : Nat) :
+    (packPrefix k xs).1 ++ vis (packPrefix k xs).2 = vis xs := by
+  obtain ⟨out, rest, _⟩ := prefix_correct xs k
+  rw [out, rest, List.take_append_drop]
+
 end Gekko.Metal.Batch
