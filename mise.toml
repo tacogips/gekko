@@ -28,6 +28,7 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build vendor/raven/cli -out:.raven/raven",
@@ -184,6 +185,7 @@ depends = ["test:window"]
 run = ".raven/window-demo --smoke"
 
 [tasks."bench:composite"]
+depends = ["builds:prepare"]
 description = "Time separate and fused background and text encoders on Metal"
 run = [
   "mkdir -p .raven",
@@ -200,6 +202,7 @@ run = [
 ]
 
 [tasks."bench:interleave"]
+depends = ["builds:prepare"]
 description = "Compare Metal pass boundaries and verify exact BGRA output at both scales"
 run = [
   "mkdir -p .raven",
@@ -208,6 +211,7 @@ run = [
 ]
 
 [tasks."verify:packages"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -250,3 +254,9 @@ run = "python -B text/emphasis/check.py"
 description = "Verify CoreVideo import, GPU retirement, pixel readback and release faults"
 depends = ["build:raven"]
 run = "python -B pixel_buffer/check.py"
+
+[tasks."builds:prepare"]
+run = "python -B vendor/raven/cli/build_paths.py --project ."
+
+[tasks."builds:migrate"]
+run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
