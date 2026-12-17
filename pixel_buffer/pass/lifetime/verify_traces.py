@@ -1,6 +1,7 @@
 """Differential scope replay. Pool, geometry and native checks are separate."""
 from collections import Counter
 import json
+import shutil
 from pathlib import Path
 import sys
 import tempfile
@@ -88,6 +89,58 @@ def audit_replay_output(output, traces, steps, mode):
     ], f"incomplete {mode} replay")
 
 
+def audit_stale_failure(output, exe, trace):
+    require(output.splitlines() == [
+        f"{trace} step 12 action draw kind STATE_MISMATCH",
+        f"  trace: source={SPEC} state_index=12",
+        '  action: Action{op = "draw", who = 3, raw = 0}',
+        "  detail: implementation state differs from the model",
+        "  field status: expected 16 actual 0",
+        "  field cur.ph: expected 2 actual 4",
+        f"  replay: {exe} {trace}",
+    ], "unexpected stale serial replay failure")
+
+
+def stale_control(work, log, trace):
+    """Remove the serial check in a disposable production copy only."""
+    require(trace.name.startswith("borrowTest."), "expected borrowTest")
+    states = load(trace)
+    require(len(states) == DIRECTED["borrowTest"] + 1 and
+            states[12]["prev"]["serial"]["#bigint"] == "2" and
+            states[12]["status"]["#bigint"] == "16", "missing reuse witness")
+    inputs = trace.read_bytes()
+    tree = work / "serial-control"
+    replay_dir = Path("pixel_buffer/pass/lifetime/replay")
+    for folder in (replay_dir, Path("pixel_buffer/decisions"), Path("vendor/raven/quint-odin")):
+        shutil.copytree(ROOT / folder, tree / folder)
+    target = tree / "pixel_buffer/decisions/pass_capability.odin"
+    original = target.read_bytes()
+    anchor = b"if !v.id_matches {return .Stale}"
+    require(original.count(anchor) == 1, "ambiguous serial guard")
+    for stage in ("clean", "mutant", "restored"):
+        mutant = stage == "mutant"
+        source = original.replace(anchor, b"if !v.id_matches {return .Ok}") if mutant else original
+        exe = tree / stage
+        if mutant:
+            target.write_bytes(source)
+        try:
+            require(target.read_bytes() == source, "serial guard copy changed")
+            build = run(log, ["odin", "build", tree / replay_dir, "-vet", "-strict-style",
+                              "-warnings-as-errors", "-debug", f"-out:{exe}"])
+            require(not build, "unexpected serial control build diagnostics")
+            output = run(log, [exe, trace], expected=int(mutant))
+            if mutant:
+                audit_stale_failure(output, exe, trace)
+            else:
+                audit_replay_output(output, 1, DIRECTED["borrowTest"], stage)
+            require(trace.read_bytes() == inputs and target.read_bytes() == source,
+                    "serial control input drift")
+        finally:
+            if mutant:
+                target.write_bytes(original)
+    print("borrowTest step 12 stale serial rejected and restored", flush=True)
+
+
 def replay(work, log, files):
     for mode in ("debug", "speed"):
         exe = work / mode
@@ -129,5 +182,7 @@ if __name__ == "__main__":
     work = Path(tempfile.mkdtemp(prefix="scope.", dir=ROOT / ".raven"))
     print(work, flush=True)
     with (work / "check.log").open("w") as log:
-        replay(work, log, generate(work, log))
+        files = generate(work, log)
+        replay(work, log, files)
+        stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest.")))
     print("scope replay passed in debug and speed")

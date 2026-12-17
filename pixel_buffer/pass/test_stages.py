@@ -453,8 +453,10 @@ class StageTests(unittest.TestCase):
 
     def test_mutations_require_success_and_precise_restored_summary(self):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean ok\n'
+                b'Lean takeEnd: no_double_end and balanced rejected, restored proof passed\n'
                 b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n')
         for code, output in ((1, good), (0, good.replace(b'23 retained', b'22 retained')),
+                             (0, good.replace(b'no_double_end', b'unrelated')),
                              (0, good.replace(b'restored', b'failed')),
                              (0, good.splitlines(keepends=True)[1])):
             with self.subTest(code=code, output=output), tempfile.TemporaryDirectory() as tmp:
@@ -540,7 +542,7 @@ class StageTests(unittest.TestCase):
 
     def test_replay_requires_both_summaries(self):
         with tempfile.TemporaryDirectory() as tmp:
-            results = [subprocess.CompletedProcess([], 0, b'scope replay passed in debug and speed\n'),
+            results = [subprocess.CompletedProcess([], 0, b'scope replay passed in debug and speed\nborrowTest step 12 stale serial rejected and restored\n'),
                        subprocess.CompletedProcess([], 0, b'incomplete\n')]
             with mock.patch.object(check.subprocess, 'run', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'missing audited output'):
@@ -548,7 +550,7 @@ class StageTests(unittest.TestCase):
 
     def test_replay_requires_scoped_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            outputs = [b'scope replay passed in debug and speed\n',
+            outputs = [b'scope replay passed in debug and speed\nborrowTest step 12 stale serial rejected and restored\n',
                        b'pool replay passed in debug and speed\n', b'incomplete\n']
             results = [subprocess.CompletedProcess([], 0, output) for output in outputs]
             with mock.patch.object(check.subprocess, 'run', side_effect=results):

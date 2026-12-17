@@ -11,6 +11,27 @@ spec.loader.exec_module(module)
 
 
 class ReplaySummaryAuditTest(unittest.TestCase):
+    def test_stale_admission_must_fail_at_the_reused_serial(self):
+        trace = Path("borrowTest.{}.itf.json")
+        exe = Path("mutant")
+        lines = [
+            f"{trace} step 12 action draw kind STATE_MISMATCH",
+            f"  trace: source={module.SPEC} state_index=12",
+            '  action: Action{op = "draw", who = 3, raw = 0}',
+            "  detail: implementation state differs from the model",
+            "  field status: expected 16 actual 0",
+            "  field cur.ph: expected 2 actual 4",
+            f"  replay: {exe} {trace}",
+        ]
+        good = "\n".join(lines)
+        module.audit_stale_failure(good, exe, trace)
+        for bad in (good.replace("step 12", "step 11"), good.replace("draw", "paint"),
+                    good.replace("expected 16", "expected 1"), good.replace("actual 4", "actual 3"),
+                    good.replace("state_index=12", "state_index=11"), good + "\nwarning",
+                    good.replace("who = 3", "who = 4"), "\n".join(lines[:-1])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                module.audit_stale_failure(bad, exe, trace)
+
     def test_random_trace_sequences_must_be_distinct(self):
         seen = set()
         module.require_distinct([{'a': 1, 'b': 2}], seen, 'first')

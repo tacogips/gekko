@@ -12,7 +12,10 @@ mise exec -- python -B pixel_buffer/pass/lifetime/verify_dual.py
 
 The first check compares the production Odin transitions with Lean on
 48,300 keyed inputs per build and exercises the retained-end mutation.
-The second uses the Rust Quint evaluator, four directed traces and 100
+The second replays borrowTest against an isolated copy of the production
+serial guard. Only the stale draw at step 12 may fail with status 16 becoming
+0 and phase 2 becoming 4. Both the pristine and restored copies must pass.
+It uses the Quint evaluator, four directed traces and 100
 traces of 50 steps for each of seeds 41 and 73. It passes requests to Odin
 and checks both snapshots, return status and end consumption. The model
 derives outstanding encoder ownership from creations minus ends. Replay
@@ -56,3 +59,10 @@ The peer import rollback scenario exercises all five acquisition failure
 classes and both partial-wrapper outcomes while the other pool holds a bound
 ticket, then retries and retires both pools. Public replay checks both ledgers
 and cumulative effects at each transition.
+
+
+Run `mise exec -- python -B pixel_buffer/pass/lifetime/verify.py --mutations-only`
+for the additional Lean end-obligation control. It checks an unchanged copy
+before and after mutating only takeEnd. The modified proof must exit 1 with
+unsolved goals in exactly no_double_end and balanced. The command stores
+the exact Lean diagnostics and source digests under the printed evidence path.

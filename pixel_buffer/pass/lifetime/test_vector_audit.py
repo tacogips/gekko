@@ -1,5 +1,7 @@
 """Independent controls for the lifetime vector parser's coverage gate."""
 import importlib.util
+import json
+from subprocess import CompletedProcess
 from pathlib import Path
 import unittest
 
@@ -9,6 +11,32 @@ spec.loader.exec_module(module)
 
 
 class VectorAuditTest(unittest.TestCase):
+    def test_lean_end_control_requires_two_designated_failures(self):
+        source = module.MODEL.read_bytes()
+        lines = source.decode().splitlines()
+        errors = []
+        for name, goals in (("no_double_end", 1), ("balanced", 2)):
+            pos = next(i for i, line in enumerate(lines, 1) if line.startswith("theorem " + name + " ")) + 2
+            errors.append(dict(fileName=module.MODEL.name, severity="error", isSilent=False,
+                               pos=dict(line=pos), endPos=dict(line=pos), kind="Tactic.unsolvedGoals",
+                               data="unsolved goals" + "\n⊢ False" * goals))
+        def check(status, records, stderr=b"", mutant=True):
+            data = "".join(json.dumps(item) + "\n" for item in records).encode()
+            module.audit_lean_end(CompletedProcess([], status, data, stderr), source, mutant)
+
+        check(0, [], mutant=False)
+        check(1, errors)
+        for args in ((1, errors, b"", False), (0, errors, b"", False), (0, []),
+                     (-9, errors), (124, errors), (1, errors, b"unexpected"),
+                     (1, errors[:1]), (1, errors + errors), (1, errors[::-1])):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                check(*args)
+        for field, value in (("fileName", "Other.lean"), ("severity", "warning"),
+                             ("kind", "syntax"), ("pos", {"line": 1}), ("isSilent", True),
+                             ("endPos", {"line": len(lines)}), ("data", "unsolved goals\n⊢ True")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check(1, [dict(errors[0], **{field: value}), errors[1]])
+
     def test_rejects_bad_and_incomplete_records(self):
         valid = b'take 0 0 0 0 0 0 0 0 0 0\n'
         cases = (b'', valid, valid + valid,

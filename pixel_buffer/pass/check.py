@@ -354,7 +354,8 @@ def run_replay(evidence):
     return run_stage(evidence, 'replay', [
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_traces.py'],
-         [r'^scope replay passed in debug and speed$']),
+         [r'^scope replay passed in debug and speed$',
+          r'^borrowTest step 12 stale serial rejected and restored$']),
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify_pool.py'],
          [r'^pool replay passed in debug and speed$']),
@@ -439,6 +440,7 @@ def run_mutations(evidence):
         (['mise', 'exec', '--', 'python', '-B',
           'pixel_buffer/pass/lifetime/verify.py', '--mutations-only'],
          [r'^definition audit ok: pixel_buffer/pass/PassLifetime\.lean ',
+          r'^Lean takeEnd: no_double_end and balanced rejected, restored proof passed$',
           r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
         (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/native_controls.py',
           'controls', str(evidence / 'pixel-controls')],

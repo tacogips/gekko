@@ -133,7 +133,7 @@ class ReplayRunnerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
             Result.returncode = 3
-            Result.stdout = b'scope replay passed in debug and speed\n'
+            Result.stdout = b'scope replay passed in debug and speed\nborrowTest step 12 stale serial rejected and restored\n'
             with patch.object(check.subprocess, 'run', return_value=Result()):
                 with self.assertRaisesRegex(ValueError, 'exited 3'):
                     check.run_replay(Path(tmp))

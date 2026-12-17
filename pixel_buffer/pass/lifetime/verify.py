@@ -1,5 +1,6 @@
 """Verify the complete fixed lifetime grid with the pinned Lean and Odin tools."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -47,6 +48,65 @@ def table(data):
     return rows
 
 
+def audit_lean_end(result, source, mutant):
+    """A syntax error or a different failed proof is never a successful control."""
+    if result.returncode != int(mutant) or result.stderr:
+        raise ValueError("unexpected Lean exit or stderr")
+    if not mutant:
+        if result.stdout:
+            raise ValueError("unclean Lean baseline")
+        return
+    errors = [json.loads(line) for line in result.stdout.splitlines()]
+    if len(errors) != 2:
+        raise ValueError("expected two Lean end-obligation failures")
+    lines = source.decode().splitlines()
+    for error, name, goals in zip(errors, ("no_double_end", "balanced"), (1, 2)):
+        start, = [n for n, line in enumerate(lines, 1) if line.startswith("theorem " + name + " ")]
+        end = next(n for n in range(start, len(lines)) if not lines[n].strip())
+        if not isinstance(error, dict):
+            raise ValueError("invalid Lean diagnostic")
+        pos, stop = error.get("pos"), error.get("endPos")
+        data = error.get("data")
+        if (error.get("fileName") != MODEL.name or error.get("severity") != "error"
+                or error.get("kind") != "Tactic.unsolvedGoals" or error.get("isSilent") is not False
+                or not isinstance(pos, dict) or not isinstance(stop, dict)
+                or type(pos.get("line")) is not int or type(stop.get("line")) is not int
+                or not start < pos["line"] <= stop["line"] <= end
+                or not isinstance(data, str) or not data.startswith("unsolved goals\n")
+                or [line for line in data.splitlines() if line.startswith("⊢")] != ["⊢ False"] * goals):
+            raise ValueError("unexpected Lean failure for " + name)
+
+
+def lean_end_control(out, lean):
+    original = MODEL.read_bytes()
+    anchor = b"({ s with owed := false }, true)"
+    transition = original.partition(b"def takeEnd ")[2].partition(b"def finish ")[0]
+    if original.count(anchor) != 1 or anchor not in transition:
+        raise ValueError("missing or ambiguous takeEnd edit")
+    copy = out / "end-control"
+    copy.mkdir()
+    path = copy / MODEL.name
+    path.write_bytes(original)
+    command = [str(lean), "--json", "-DwarningAsError=true", path.name]
+    for stage in ("clean", "mutant", "restored"):
+        changed = stage == "mutant"
+        expected = original.replace(anchor, b"({ s with owed := true }, true)") if changed else original
+        path.write_bytes(expected)
+        try:
+            result = subprocess.run(command, cwd=copy, capture_output=True, timeout=240)
+            (copy / (stage + ".stdout")).write_bytes(result.stdout)
+            (copy / (stage + ".stderr")).write_bytes(result.stderr)
+            (copy / (stage + ".json")).write_text(json.dumps(dict(
+                command=command, exit=result.returncode, sha256=hashlib.sha256(expected).hexdigest())))
+            if path.read_bytes() != expected or MODEL.read_bytes() != original:
+                raise ValueError("Lean end control source drift")
+            audit_lean_end(result, original, changed)
+        finally:
+            if changed:
+                path.write_bytes(original)
+    print("Lean takeEnd: no_double_end and balanced rejected, restored proof passed", flush=True)
+
+
 def verify(out, mutations_only=False):
     def run(*args, env=None):
         return subprocess.run(args, check=True, cwd=ROOT, env=env, timeout=240,
@@ -81,6 +141,9 @@ def verify(out, mutations_only=False):
                 key = next(k for k in expected if rows[k] != expected[k])
                 raise ValueError(f"{mode} {key} got {rows[key]} expected {expected[key]}")
             print(mode, len(rows), "lifetime vectors matched")
+
+    if mutations_only:
+        lean_end_control(out, lean)
 
     # Independent production mutation. A build failure, omitted row or a
     # difference in any unrelated action is a failed control.
