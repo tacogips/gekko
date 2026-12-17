@@ -134,13 +134,22 @@ def run_provenance(evidence):
     return log
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f'duplicate evidence field: {key}')
+        result[key] = value
+    return result
+
+
 def audit_source_snapshot(evidence):
     """Reject altered, missing, or malformed source inventories."""
     path = evidence / 'sources.json'
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise ValueError('invalid source inventory file')
-    recorded = json.loads(path.read_text(encoding='utf-8'))
+    recorded = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique_fields)
     actual = {name: fingerprint_tree(ROOT / name)
               for name in ('gpu', 'pixel_buffer', 'gputest', 'vendor/raven')}
     if recorded != actual:
@@ -509,19 +518,31 @@ def run_parent(evidence):
         if result.returncode:
             raise ValueError(f'parent command exited {result.returncode}')
         try:
-            manifest_path = parent_evidence / 'manifest.json'
-            if not stat.S_ISREG(manifest_path.lstat().st_mode) or manifest_path.stat().st_nlink != 1:
-                raise ValueError('invalid parent manifest file')
-            manifest = json.loads(manifest_path.read_text())
+            ended = time.time_ns()
+
+            def read_record(name):
+                path = parent_evidence / name
+                info = path.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                        not started <= info.st_mtime_ns <= ended):
+                    raise ValueError(f'invalid parent record: {name}')
+                return path.read_text(encoding='utf-8')
+
+            manifest = json.loads(read_record('manifest.json'), object_pairs_hook=unique_fields)
             if (not isinstance(manifest, dict) or manifest.get('complete') is not True or
                     manifest.get('failures') != [] or manifest.get('skipped') != [] or
                     not isinstance(manifest.get('stages'), dict)):
                 raise ValueError('incomplete parent manifest')
-            validate_stage_logs(parent_evidence, manifest['stages'], started, time.time_ns())
-            sources_path = parent_evidence / 'sources.json'
-            if not stat.S_ISREG(sources_path.lstat().st_mode) or sources_path.stat().st_nlink != 1:
-                raise ValueError('invalid parent source inventory')
-            recorded = json.loads(sources_path.read_text())
+            validate_stage_logs(parent_evidence, manifest['stages'], started, ended)
+            folders = {'lean': 'vectors/', 'vectors': 'vectors/', 'quint': 'traces/',
+                       'replay': 'traces/', 'benchmark': 'benchmark/', 'native': 'native/'}
+            if manifest['stages'] != {stage: folders.get(stage, '') + stage + '.log' for stage in STAGES}:
+                raise ValueError('unexpected parent log names')
+            controls = read_record('controls.log')
+            if (len(re.findall(r'^Ran ', controls, re.M)) != 1 or not re.search(
+                    r'^Ran 24 tests in [0-9.]+s\n\nOK\n exit 0 seconds [0-9.]+\n\Z', controls, re.M)):
+                raise ValueError('parent region controls did not pass cleanly')
+            recorded = json.loads(read_record('sources.json'), object_pairs_hook=unique_fields)
             actual = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                       for p in sorted((ROOT / 'pixel_buffer').rglob('*'))
                       if p.suffix in {'.odin', '.lean', '.qnt', '.metal', '.py'}}

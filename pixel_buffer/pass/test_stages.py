@@ -383,7 +383,9 @@ class StageTests(unittest.TestCase):
                                     for command, required in commands))
 
     def test_parent_audits_manifest_logs_sources_and_status(self):
-        for defect in ('none', 'exit', 'missing', 'incomplete', 'duplicate', 'source'):
+        for defect in ('none', 'exit', 'missing', 'incomplete', 'duplicate', 'source',
+                       'duplicate-field', 'duplicate-stage', 'duplicate-source', 'old-manifest',
+                       'old-controls', 'skipped-control', 'short-controls', 'swapped-logs'):
             with self.subTest(defect=defect), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / 'pixel_buffer').mkdir()
@@ -395,18 +397,38 @@ class StageTests(unittest.TestCase):
                     parent = Path(kwargs['env']['RIELA_VIDEO_EVIDENCE'])
                     stages = {}
                     for stage in check.STAGES:
-                        name = stage + '.log'
+                        folder = {'lean': 'vectors', 'vectors': 'vectors', 'quint': 'traces',
+                                  'replay': 'traces', 'benchmark': 'benchmark', 'native': 'native'}
+                        name = str(Path(folder.get(stage, '')) / (stage + '.log'))
+                        (parent / name).parent.mkdir(exist_ok=True)
                         (parent / name).write_text('success\n')
                         stages[stage] = name
                     if defect == 'duplicate':
                         stages['speed'] = stages['debug']
                     manifest = {'complete': defect != 'incomplete', 'skipped': [],
                                 'failures': [], 'stages': stages}
+                    if defect == 'swapped-logs':
+                        stages['speed'], stages['debug'] = stages['debug'], stages['speed']
+                    encoded = json.dumps(manifest)
+                    if defect == 'duplicate-field':
+                        encoded = '{"complete": false,' + encoded[1:]
+                    if defect == 'duplicate-stage':
+                        encoded = encoded.replace('"speed":', '"speed":"unknown", "speed":')
                     if defect != 'missing':
-                        (parent / 'manifest.json').write_text(json.dumps(manifest))
+                        (parent / 'manifest.json').write_text(encoded)
                     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-                    (parent / 'sources.json').write_text(json.dumps(
-                        {'pixel_buffer/sample.odin': 'bad' if defect == 'source' else digest}))
+                    inventory = json.dumps({'pixel_buffer/sample.odin': 'bad' if defect == 'source' else digest})
+                    if defect == 'duplicate-source':
+                        inventory = '{"pixel_buffer/sample.odin":"bad",' + inventory[1:]
+                    (parent / 'sources.json').write_text(inventory)
+                    controls = 'Ran 24 tests in 0.5s\n\nOK\n exit 0 seconds 0.6\n'
+                    if defect == 'skipped-control':
+                        controls = controls.replace('OK', 'OK (skipped=1)')
+                    if defect == 'short-controls':
+                        controls = controls.replace('24', '23')
+                    (parent / 'controls.log').write_text(controls)
+                    if defect in ('old-controls', 'old-manifest'):
+                        os.utime(parent / ('controls.log' if defect == 'old-controls' else 'manifest.json'), (1, 1))
                     return subprocess.CompletedProcess(command, 1 if defect == 'exit' else 0, b'parent output\n')
                 with mock.patch.object(check, 'ROOT', root), mock.patch.object(check.subprocess, 'run', side_effect=execute):
                     if defect == 'none':
