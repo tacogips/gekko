@@ -92,7 +92,7 @@
           "label": "passed"
         },
         {
-          "toStepId": "implement",
+          "toStepId": "test",
           "label": "!(passed)"
         }
       ]
@@ -107,7 +107,7 @@
           "label": "approved"
         },
         {
-          "toStepId": "implement",
+          "toStepId": "test",
           "label": "!(approved)"
         }
       ]
