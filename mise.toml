@@ -106,6 +106,14 @@ run = [
   "python -B scripts/check_media.py projected-pass",
 ]
 
+[tasks."verify:window-backdrop"]
+description = "Check composited window appearance, native fallback, ownership and mutation controls"
+depends = ["build:raven"]
+run = [
+  "python -B .riela/workflows/window-backdrop/test_verify.py",
+  "python -B scripts/check_media.py window-backdrop",
+]
+
 [tasks."verify:window-retirement"]
 description = "Verify delayed GPU completion and retained window ownership on macOS"
 depends = ["build:raven"]
@@ -115,7 +123,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
+depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
