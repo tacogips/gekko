@@ -923,14 +923,18 @@ def mutate(root, rel, old, new):
     p.write_text(text.replace(old, new))
 
 
+# Window backdrop tests also compile the IME adapter and its text and path dependencies.
+REPLAY_PACKAGES = ("window", "metal", "ime", "text", "paths")
+
+
 def stage_replay(h, case):
-    """A fresh controls/<case> tree holding only copies of window/, metal/ and tests/resident_window/replay at
+    """A fresh controls/<case> tree holding copies of the replay and its test dependencies at
     their original relative positions; vendor/ is a read-only reference to the pinned directory."""
     dest = h.run_dir / "controls" / case
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
-    for rel in ("window", "metal", "tests/resident_window/replay"):
+    for rel in (*REPLAY_PACKAGES, "tests/resident_window/replay"):
         (dest / rel).parent.mkdir(parents=True, exist_ok=True)
         skip = ("*.o", "bin", "replay") if rel == "window" else ("*.o", "bin")
         shutil.copytree(REPO / rel, dest / rel, symlinks=True, ignore=shutil.ignore_patterns(*skip))
@@ -1220,7 +1224,7 @@ def main():
     ok, error = False, None
     try:
         h = Harness()
-        pinned = {str(p.relative_to(REPO)): sha256(p) for d in ("window", "tests/resident_window", "status_item")
+        pinned = {str(p.relative_to(REPO)): sha256(p) for d in (*REPLAY_PACKAGES, "tests/resident_window", "status_item")
                   for p in (REPO / d).rglob("*") if p.is_file() and p.suffix in (".odin", ".lean", ".qnt", ".py", ".md")}
         h.notes["source_inventory_before"] = dict(pinned)
         gate_tools(h)
