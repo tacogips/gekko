@@ -28,6 +28,65 @@ across parallel test threads; production now declares them
 `@(private, thread_local)`, and `test_ind_fault_thread_isolation` below
 is the direct regression test for that race.
 
+This retry adds independent coverage of the review-round production
+revision (shareable-source exclusion, the three new thread-local fault
+seams `fault_overlay_pass`/`fault_after_draws`/`fault_complete_error`,
+the pure `target_dims_ok`/`source_dims_ok` gates, and
+`issue_pass_id_from`). The verify log currently on disk
+(`.raven/projected-pass-verify.log`, 37 tests, exit 0) is evidence for
+the prior revision only, not for this one; `projected/projected_test.odin`
+now carries 9 tests and this file adds 45 independent tests, for 54
+expected in total if all compile and run. The latest failure on disk
+(attempt 5) was a compile error in `projected/projected_test.odin:326`
+(`&r` on a procedure parameter), since fixed by the implement step;
+`test_ind_nested_proc_frame_regression` below pins that exact idiom.
+The next attempt (attempt 6) instead aborted with exit -6:
+`newSharedTextureWithDescriptor: Requested storage mode is not allowed
+for Shared Textures`, because both shareable fixtures set `.Shared`
+storage. The implement step changed both fixtures to `.Private`
+(shareable backing is GPU-private); production stage 6 in
+`projected/encode.odin` already rejects shareable sources via
+`isShareable()` regardless of storage mode. This retry adds that
+case as the named regression
+`test_ind_shareable_private_storage_regression`, plus three pure
+device-free tests (`test_ind_extent_code_injective_lexicographic`,
+`test_ind_reducer_out_of_domain_obs`,
+`test_ind_replay_poll_obs_tamper`), for 49 independent tests and 58
+expected in total if all compile and run. Note that a revert to
+`.Shared` storage cannot fail cleanly as a test assertion: Metal
+validation aborts the whole test process (exit -6), exactly as in
+attempt 6, so the regression's value is pinning the fixture shape
+and the deciding rejection arm, not converting the abort.
+The next attempt (attempt 7) passed everything except `controls.py`:
+`.raven/projected-pass-verify.log` shows Lean prove, Quint check,
+`deps.py`, 58 unit tests in both modes, the consumer in both modes
+and 100 replay traces at exit 0, then `controls.py` failing at its
+first Lean mutation (`lean eval failed`: the scratch copy kept the
+pinned `vector_values := by decide` theorem, so the mutated vector
+input made `decide` prove a false proposition and lean exited
+nonzero before any comparison; the chosen mutant `bytes 1 3 3` is
+also rejected as 0, not 512). The implement step fixed
+`controls.py` (scratch copy omits that theorem, mutant is now
+`bytes 1 2 3 -> bytes 1 1 3` requiring exactly
+`LEAN_VECTOR_MISMATCH index=1 expected=384 actual=256`); that fix is
+already in source and is not modified here. This retry adds the
+named regression `test_ind_lean_vector_mutant_regression` plus three
+pure device-free tests (`test_ind_bytes_single_field_mutants`,
+`test_ind_axis_mutant_classes`, `test_ind_replay_size_pin_tamper`),
+for 53 independent tests and 62 expected in total if all compile
+and run. The attempt-7 log is not evidence for this revision.
+The next attempt (attempt 8) failed to compile at
+`projected_independent_test.odin:3167` (the unparenthesized `[?][3]i64`
+literal in `test_ind_bytes_single_field_mutants`); the implement step
+parenthesized it, matching the other `[?]` loops in the file, with no
+assertion changed. The `.raven/projected-pass-verify.log` on disk
+(attempt 8: Lean, Quint check and `deps.py` exit 0, then exit 1 at that
+syntax error) is not evidence for this revision. This retry adds seven
+tests (cap-equality sweep, two-axis clamp boxes, `map_code` op totality,
+saturating-counter isolation, slot-swap replay commutation, discard-exit
+oracle trace, destroy-on-rolled-back-handle), for 60 independent tests
+and 69 expected in total if all compile and run.
+
 ## New file
 
 `projected/projected_independent_test.odin` (`#+test`, package
@@ -86,6 +145,16 @@ Numerical (`checked_bytes`, `checked_axis`, `clamp_box`, float rules):
 - `test_ind_pass_id_monotonic_exhaustion` — two issued ids are
   consecutive above the saved counter; at `u64` max the issuer returns
   `(0, Exhausted)` and never wraps; the global counter is restored.
+- `test_ind_geometry_per_index_counterexamples` — every plane corner
+  index and segment endpoint index mutated in turn with NaN, subnormal,
+  infinite, one-ulp-over-`|65536|`, `w = 0`, and one-ulp-outside
+  `w in [1/256, 256]` values all reject, while the exact boundaries
+  (`|x| = 65536`, `w = 1/256`, `w = 256`, signed zero, negative z)
+  accept at every index; every UV component rejects one-ulp-over-1,
+  subnormal and NaN and accepts signed zero and exactly 1; each clip
+  edge one step past the i32 domain rejects in `clip_ok`, reversed-x
+  and reversed-y boxes reject through `plane_ok`/`segment_ok`, and
+  equal edges accept.
 
 Lifetime reducer (`projected/lifetime/lifetime.odin` vs Quint oracle):
 
@@ -123,6 +192,12 @@ Lifetime reducer (`projected/lifetime/lifetime.odin` vs Quint oracle):
   one run replayed from a fresh reducer reproduce the state at every
   step, and the state at step k equals a from-scratch run truncated at
   k (the ITF prefix property, in-package).
+- `test_ind_replay_slot_op_tamper` — poll mutated to slot 1 diverges at
+  the poll (Stale, slot 0 pin retained); encode mutated to submit
+  (op 3) diverges at that step (Busy from Reserved, codes 0,1,1,1);
+  acquire mutated to slot 1 keeps step 0's code 0 while the state
+  already diverges, with codes first diverging at step 1 — a
+  code-only replay would report this tamper one step late.
 
 Ownership and dispatch:
 
@@ -219,6 +294,20 @@ Ownership and dispatch:
   good acquire is gen 1); 1x1, 8192x1 and 1x8192 each allocate a
   fresh depth (allocations 3, reuses 0), and returning to 1x1
   allocates a fourth. The full 8192x8192 depth is not allocated.
+- `test_ind_handle_guard_partition` — device-free guard partition on
+  hand-built states: partially populated handles (self nil with
+  thread/state set, self nil with only state set, self correct with
+  thread zero) are Owner from both `stats` and `init`, never Closed,
+  and `init` leaves them untouched; a generation from slot 1 is Stale
+  on slot 0 and vice versa (slot 1 with its own generation cancels
+  exactly once); token `pass_id = 0` is Stale even against a state
+  whose `pass_id` is itself zero.
+- `test_ind_nested_proc_frame_regression` — real Metal regression for
+  the attempt-5 compile failure: a nested helper proc takes
+  `r: ^m.Renderer` as a parameter and builds
+  `Frame{renderer = r, ...}` directly (the `projected_test.odin:326`
+  shape that failed as `&r`); bad opacity through it is Bad_Input with
+  counters unchanged, good opacity encodes 128 bytes / 1 draw.
 - (Existing `projected_test.odin` already covers zero-handle Closed,
   both fault seams, and a basic lifecycle; `consumer/main.odin`
   `scene_errors` covers copied/wrong-thread handles, fail-all
@@ -247,6 +336,164 @@ Allocation failure:
   allocation failure on a real device is not attempted here; that
   path is covered only at reducer level plus the consumer's
   descriptor/encoder fault seams in `projected_test.odin`.
+- `test_ind_allocation_two_handle_isolation` — a live handle on a
+  counting allocator (exactly 3 calls) is undisturbed while a second
+  handle twice fails init at its first reference-array allocation:
+  the second handle stays exactly zero and balanced after each
+  refusal, the first still acquires/cancels with
+  `depth_allocations == 1`, and both destroy balanced (3/3) after the
+  second handle's healthy retry.
+
+Review-round revision (independent, this retry):
+
+- `test_ind_unsigned_dimension_oracles` — device-free grid for
+  `target_dims_ok`/`source_dims_ok` over 13 raw `u64` edges (0, 1, 8192/
+  8193, 16384/16385, `max(int)`, `max(int)+1`, `max(u64)`) against a
+  u64-only oracle, plus `checked_axis` at the i64 extremes
+  (`max,min` -> 0, `min,max` -> size, size `max(i64)`).
+- `test_ind_new_fault_seam_thread_isolation` — spawned-thread probe for
+  the three new seams, mirroring `test_ind_fault_thread_isolation`:
+  child starts clear, arms/clears its own, parent arm untouched.
+- `test_ind_fault_overlay_pass_consumption` — real Metal: preflight
+  failure and wrong-phase Busy do not consume the seam; with both
+  descriptor seams armed, `fault_overlay_pass` fires first and
+  `fault_begin_overlay` survives to the next encode on the same token;
+  the failed attempts count nothing and do not mark the slot mapped-once
+  (first later success has `buffer_reuses == 0`).
+- `test_ind_fault_after_draws_boundaries` — real Metal: fault=2 fires on
+  the link draw across the plane/link seam (both draws + full batch
+  counted, pins held, Discard); a clipped-off first plane issues no draw
+  so fault=1 fires after the first visible plane; arms 99/-1/0 never
+  fire, encode succeeds, and the arm stays set (reset explicitly).
+- `test_ind_complete_error_seam_consumption` — real Metal: Stale and
+  wrong-phase Busy polls leave `fault_complete_error` armed; the first
+  eligible `complete()` is `GPU_Error` with `terminal_failures` +1 and
+  `submitted_current` -1 exactly once, the other slot completes for
+  real, and re-arming fires again (`terminal_failures == 2`).
+- `test_ind_shareable_precedence` — real Metal: a shareable source with
+  nil IOSurface is `Unsupported` (only the `isShareable()` arm can
+  reject it), shareable beats bad geometry and the Empty decision, and
+  a shareable second plane rejects the batch with counters unchanged
+  and the reservation intact.
+- `test_ind_init_precedence_and_capacity_one` — nil Pass is Owner;
+  nil renderer is Bad_Input and a zero renderer is Device, both before
+  Capacity and with zero allocator calls; capacity 1 inits with exactly
+  3 allocator calls (balanced after destroy), encodes one record, and
+  rejects two records as Capacity with zero counter movement.
+- `test_ind_replay_token_extent_tamper` — in-package replay
+  counterexamples: a mutated poll token diverges at the poll (Stale,
+  pin held); a mutated acquire extent keeps every code identical but
+  lands in a different final state, so code-only replay would miss it.
+- Heap-backed and framebuffer-only source creation are not exercised:
+  no in-repo creation idiom exists to copy without a compiler this
+  step, so those stage 5/6 arms remain covered only by
+  `common_class_ok`/`isFramebufferOnly()` reading in production plus
+  the buffer-backed/view cases above. Forcing `make_depth` failure at
+  acquire (the `Allocation` arm of `acquire`) likewise has no seam and
+  is not attempted; reducer-level obs-0 refusal covers the mapping.
+
+Attempt-6 regression and pure counterexamples (independent, this retry):
+
+- `test_ind_shareable_private_storage_regression` — real Metal
+  regression for the attempt-6 exit -6 abort: the shareable fixture is
+  created with `.Private` storage (the fix's exact shape), creation
+  succeeds, `isShareable()` holds with a nil IOSurface and
+  `storage_ok()` true, so the stage-6 `Unsupported` rejection is
+  decided by the shareable arm alone; counters are unchanged, the
+  reservation stays Reserved (reacquire is Busy), and a good plane
+  still encodes and cancels on the same token.
+- `test_ind_extent_code_injective_lexicographic` — device-free:
+  `extent_code(x, y) = x * 16384 + y` over the boundary extents
+  {1, 8191, 8192} x {1, 8192} is pairwise injective and x-dominant
+  ({8192,1} exceeds {8191,8192}), so the reducer's (gen, extent) pin
+  ledger can never conflate two extents; the largest code
+  (8192*16384+8192) is carried intact from acquire through
+  encode/submit into `pins[0]`.
+- `test_ind_reducer_out_of_domain_obs` — device-free totality grid:
+  obs in {-2, -1, 0, 1, 2, 3, 99} x every phase x op 0..6 x token
+  {0,1,2,3}, field-compared against the Quint-transcribed oracle.
+  Pins the out-of-contract behaviour (nonzero obs is success evidence
+  for ops 0/2/3; for poll only obs 2 is terminal error, obs 3/-1
+  complete) with named cases, recording that production callers emit
+  only obs 0/1/2, so any future obs guard is a deliberate change.
+- `test_ind_replay_poll_obs_tamper` — device-free replay
+  counterexample: mutating a recorded poll obs 1 -> 2 diverges the
+  codes at exactly the poll step ([0,0,0,5,0] vs [0,0,0,0,0]) yet the
+  tampered and original runs converge to the identical final state
+  after the next acquire, so per-step codes -- not final state alone
+  -- are the replay evidence; the complementary 1 -> 0 mutation
+  ([0,0,0,3,1]) leaves the slot Submitted with its pin held.
+
+Attempt-7 regression and mutant tables (independent, this retry):
+
+- `test_ind_lean_vector_mutant_regression` — regression for the
+  attempt-7 `controls.py` failure (see Status): production
+  `checked_bytes(1, 2, 3) == 384` (vector index 1),
+  `checked_bytes(1, 1, 3) == 256` (the fixed mutant,
+  `128 * (1 + 1)`, i.e. the `actual=256` in the exact
+  `LEAN_VECTOR_MISMATCH index=1 expected=384 actual=256`
+  discrepancy) and `checked_bytes(1, 3, 3) == 0` (the old mutant:
+  total 4 exceeds cap 3, so it rejects rather than yielding 512),
+  with the independent `ind_bytes` oracle agreeing on all three.
+- `test_ind_bytes_single_field_mutants` — every single-field mutant
+  of `bytes(1, 2, 3)`: `p+1`/`c+1` reject to 0 across the cap
+  boundary, `p-1`/`c-1` give 256, `c` to zero gives 128, `cap+1`
+  and `cap` to 65536 are invisible (384 unchanged, total still
+  fits), `cap-1` rejects to 0; oracle agreement looped over the
+  table. Pins which fields a useful targeted mutation may touch.
+- `test_ind_axis_mutant_classes` — `checked_axis` mutant classes
+  against `max(0, min(b, size) - max(a, 0))`: left-edge mutants at
+  or below zero are indistinguishable (`(-2,3,10)`, `(0,3,10)`,
+  `(-9,3,10)` all 3), an inside left mutant shortens (2), right
+  and size mutants change the length (4, 2), fully-offscreen and
+  reversed boxes are exactly 0, zero size is empty.
+- `test_ind_replay_size_pin_tamper` — acquire size 1 -> 2 leaves
+  every per-step code identical through encode/submit/poll, but
+  the Submitted pin carries `{gen 1, extent 2}` instead of
+  `{gen 1, extent 1}` and the retired slot keeps extent 2, so only
+  a state/pin-comparing replay catches this tamper class.
+
+Attempt-8 regression follow-up and boundary tables (independent, this retry):
+
+- `test_ind_bytes_cap_equality_sweep` — device-free: for every total
+  1..64 at splits {0, total/2, total}, `cap == total` admits exactly
+  `128 * total` bytes, `cap - 1` rejects to 0, and `cap + 1` is
+  indistinguishable; oracle (`ind_bytes`) agreement per case. The
+  65536-record ceiling fills exactly 8388608 bytes at splits
+  half/half, all-planes and all-links, and one record over rejects.
+- `test_ind_clamp_box_two_axis_partial` — device-free: both axes partial
+  at once (the membership test proves one axis with the other full),
+  checking the exact returned box for independent left/top/right/bottom
+  clamps, one-pixel slivers at all four corners, exact-fit identity,
+  and emptiness for edge-touching, fully-offscreen, zero-width/height
+  and reversed boxes.
+- `test_ind_map_code_op_totality` — device-free counterexample table:
+  code 3 maps to `Allocation` only for op 0 and `Pending` for ops
+  -2,-1,1..7,99; unknown codes (-100,-1,8,9,99) map to `Busy` for
+  every op in that set.
+- `test_ind_sat_add_counter_isolation` — device-free ownership
+  counters: exact fill at `u64` max is not overflow, the next unit
+  saturates sticky there, the sibling counter's value is untouched,
+  a zero delta at max on a fresh state is not overflow, and a 512-step
+  LCG walk over two counters matches a saturating oracle step for
+  step including the overflow flag and the saturation step.
+- `test_ind_replay_slot_swap_commutation` — device-free replay:
+  swapping acquire/encode/submit order across slots 0 and 1 (extents
+  1 and 2) yields identical codes, final state and pins
+  ({1,1},{1,2}); swapping a same-slot encode before its acquire
+  diverges at step 0 (Stale 2), the following submit is Busy (1) from
+  Reserved with no pin held, and the final state differs.
+- `test_ind_replay_discard_exit_trace` — device-free replay, field-
+  compared against `ind_apply` at every step: acquire, op-5 partial
+  to Discard (code 4), destroy Busy (1), obs-0 cancel Pending (3) with
+  Discard preserved, obs-1 cancel exits to Idle retaining gen/extent,
+  destroy closes (0) with both slots empty.
+- `test_ind_allocation_destroy_on_zero` — real Metal, reusing the
+  rollback allocator idiom: after init is refused at allocation index
+  0, 1 or 2, the handle is exactly zero, `destroy` and `stats` both
+  report `Closed` (destroy follows `check_handle`, never freeing the
+  nil state), memory stays balanced, and a healthy init/destroy then
+  succeeds on the same handle.
 
 Replay:
 
@@ -298,8 +545,35 @@ plus `test_ind_slice_shape_regression`,
 `test_ind_fault_batch_atomicity`,
 `test_ind_copied_handle_after_teardown` and
 `test_ind_acquire_extent_boundaries`)
-on top of the 5 existing tests in
-`projected/projected_test.odin`, for 37 total if all compile and run.
+plus this retry's 8 (`test_ind_unsigned_dimension_oracles`,
+`test_ind_new_fault_seam_thread_isolation`,
+`test_ind_fault_overlay_pass_consumption`,
+`test_ind_fault_after_draws_boundaries`,
+`test_ind_complete_error_seam_consumption`,
+`test_ind_shareable_precedence`,
+`test_ind_init_precedence_and_capacity_one`,
+`test_ind_replay_token_extent_tamper`)
+plus this retry's 5 (`test_ind_geometry_per_index_counterexamples`,
+`test_ind_handle_guard_partition`, `test_ind_replay_slot_op_tamper`,
+`test_ind_nested_proc_frame_regression`,
+`test_ind_allocation_two_handle_isolation`)
+plus this retry's 4 (`test_ind_shareable_private_storage_regression`,
+`test_ind_extent_code_injective_lexicographic`,
+`test_ind_reducer_out_of_domain_obs`,
+`test_ind_replay_poll_obs_tamper`)
+plus this retry's 4 (`test_ind_lean_vector_mutant_regression`,
+`test_ind_bytes_single_field_mutants`,
+`test_ind_axis_mutant_classes`,
+`test_ind_replay_size_pin_tamper`)
+plus this retry's 7 (`test_ind_bytes_cap_equality_sweep`,
+`test_ind_clamp_box_two_axis_partial`,
+`test_ind_map_code_op_totality`,
+`test_ind_sat_add_counter_isolation`,
+`test_ind_replay_slot_swap_commutation`,
+`test_ind_replay_discard_exit_trace`,
+`test_ind_allocation_destroy_on_zero`)
+on top of the 9 tests now in
+`projected/projected_test.odin`, for 69 total if all compile and run.
 
 - New in this retry, also unchecked without a compiler:
   `test_ind_view_alias_and_classification` relies on
@@ -308,8 +582,9 @@ on top of the 5 existing tests in
   instead of Alias for the sibling encode, that is a production
   predicate finding, not a test fix. Memoryless texture creation and
   the 16384-wide source follow atlas/review_test.odin precedent.
-  `test_ind_pass_id_monotonic_exhaustion` mutates the process-wide
-  `next_pass_id` and restores it; it assumes sequential test execution.
+  `test_ind_pass_id_monotonic_exhaustion` now exercises a test-local
+  counter through `issue_pass_id_from` and asserts only `b > a` for the
+  locked global issuer, so it is safe under the parallel runner.
   `test_ind_preflight_stage_order` relies on a committed command
   reporting a non-NotEnqueued status in stage 2. The buffer-backed
   textures in the view test are released at the end of the test body;
@@ -349,6 +624,19 @@ on top of the 5 existing tests in
   step does not modify production, so that is recorded here rather
   than asserted either way.
 - New in this retry, also unchecked without a compiler:
+  `test_ind_complete_error_seam_consumption` expects `submitted` on a
+  just-committed command to observe Committed evidence (the
+  `retire_cmd` precedent), and its first `GPU_Error` poll relies on the
+  seam preempting whatever the real command status is by then.
+  `test_ind_shareable_precedence` relies on `test_plane(shared)`
+  accepting the `newSharedTextureWithDescriptor` result exactly as
+  `projected_test.odin`'s `try_reject` does, and on `cancel` releasing
+  an unsubmitted Encoded reservation (the fault-batch precedent).
+  `test_ind_fault_after_draws_boundaries` pins that an arm which never
+  equals the issued count stays armed; if the gate shows production
+  clearing it on success instead, that is a production finding, and
+  each arm is reset in-test regardless so no later case is poisoned.
+- New in this retry, also unchecked without a compiler:
   `test_ind_fault_thread_isolation` assumes a spawned `core:thread`
   starts with zeroed thread-local storage for the fault seams — the same
   assumption the production fix relies on under the parallel runner.
@@ -356,3 +644,52 @@ on top of the 5 existing tests in
   `test_ind_replay_tamper_counterexample` are device-free; the repeated
   allocation-retry test needs a Metal renderer like the existing
   allocation test. No performance claim is made anywhere in these tests.
+- This retry's five tests are likewise unchecked without a compiler:
+  `test_ind_nested_proc_frame_regression` copies the fixed
+  `try_reject` nested-proc shape from `projected/projected_test.odin`
+  (parameter `r` passed directly into `Frame`), so if the gate shows
+  a compile error there it is a test idiom bug, not a production
+  finding. `test_ind_handle_guard_partition` assumes the test
+  thread's id is nonzero only inside its own `if thread_id() != 0`
+  gate. Heap-backed and framebuffer-only source creation remain
+  unexercised: this step searched the checkout for a creation idiom
+  and found none to copy, so those stage 5/6 arms stay covered only
+  by the buffer-backed/view/shareable cases above.
+- This retry's four tests are likewise unchecked without a compiler:
+  `test_ind_shareable_private_storage_regression` copies the fixed
+  `.Private` shareable fixture verbatim from
+  `test_ind_shareable_precedence` (plus a `storage_ok(shared)` call,
+  whose selector production already uses), so a compile error there
+  is a test idiom bug, not a production finding -- while a revert to
+  `.Shared` storage would abort the process at exit -6 as in
+  attempt 6, before any assertion could report. The three pure
+  tests reuse only `lt.apply`/`extent_code` and the existing oracle
+  helpers; `test_ind_reducer_out_of_domain_obs` deliberately pins
+  the reducer's total behaviour outside the Quint obs domain, so if
+  the gate disagrees, the oracle transcription and production agree
+  with each other and the disagreement is against the pinned
+  expectation recorded here, to be resolved by amending this test
+  only with a matching production decision.
+- This retry's four tests are likewise unchecked without a compiler:
+  they are device-free and reuse only `checked_bytes`/`checked_axis`/
+  `ind_bytes`/`lt.apply` idioms already proven by the 58 passing tests
+  in the attempt-7 log. They pin the exact mutant values the fixed
+  `controls.py` asserts (`384`/`256`/`0`); the `controls.py` scratch
+  Lean mutation itself (omitted `vector_values` theorem, exit-0
+  `#eval`) remains gate evidence, not re-implemented here. Heap-backed
+  and framebuffer-only source creation remain unexercised for the
+  reason recorded above: no in-repo creation idiom exists to copy
+  without a compiler this step.
+- This retry's seven tests are likewise unchecked without a compiler
+  in this step. Six are device-free and reuse only idioms proven by
+  the passing tests (parenthesized `[?]` loop literal as at the fixed
+  line 3167, named-field `gpu.Pixel_Box` literals, the line-371
+  ternary in `expect_value` argument position, `lt.apply`/`ind_apply`
+  field comparison, `[N]lt.Event` trace arrays, `sat_add`/`State`
+  counter access). The seventh,
+  `test_ind_allocation_destroy_on_zero`, copies the allocation-rollback
+  test's renderer/allocator setup verbatim and adds only
+  `destroy(&p) == .Closed` on the zeroed handle, which follows the
+  `check_handle` zero branch read in `projected/projected.odin`. A
+  compile error in any of these is a test idiom bug, not a production
+  finding.

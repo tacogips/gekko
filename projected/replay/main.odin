@@ -176,7 +176,7 @@ apply_step :: proc(s: ^Sut, ev: lt.Event) -> bool {
 		return false
 	}
 	prior_slots := s.state.slots
-	prior_pins := s.state.pins
+	prior_pins := s.ind_pins
 	code := lt.apply(&s.state, ev)
 
 	p := prior_pins[ev.i]

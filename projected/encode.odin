@@ -66,6 +66,22 @@ storage_ok :: proc(tex: ^gpu.Texture) -> bool {
 	return false
 }
 
+// Pure unsigned dimension gates, checked before any narrowing to int.
+// Values above max(int) are rejected by the range test itself, never by
+// wrapping through a cast.
+@(private)
+target_dims_ok :: proc(w, h: NS.UInteger, pixels: [2]int) -> bool {
+	if w < 1 || w > MAX_AXIS || h < 1 || h > MAX_AXIS {
+		return false
+	}
+	return int(w) == pixels.x && int(h) == pixels.y
+}
+
+@(private)
+source_dims_ok :: proc(w, h: NS.UInteger) -> bool {
+	return w >= 1 && w <= 16384 && h >= 1 && h <= 16384
+}
+
 // Ordered admission after token dispatch. No native resource is touched
 // beyond read-only queries; no pin, descriptor, encoder or write happens on
 // failure.
@@ -116,8 +132,7 @@ preflight :: proc(st: ^State, slot: int, f: Frame, planes: []Plane, links: []Seg
 	}
 	tw := f.target->width()
 	th := f.target->height()
-	if tw < 1 || tw > MAX_AXIS || th < 1 || th > MAX_AXIS ||
-	   int(tw) != f.pixels.x || int(th) != f.pixels.y {
+	if !target_dims_ok(tw, th, f.pixels) {
 		return .Bad_Input
 	}
 	// Stage 4: alias scan over every source, before any class rejection.
@@ -142,13 +157,13 @@ preflight :: proc(st: ^State, slot: int, f: Frame, planes: []Plane, links: []Seg
 	if !common_class_ok(f.target) {
 		return .Unsupported
 	}
-	// Stage 6: source classes. IOSurface-backed (shareable) sources are
+	// Stage 6: source classes. IOSurface-backed and shareable sources are
 	// excluded; framebuffer-only destinations remain allowed above.
 	for i in 0 ..< p {
 		tex := planes[i].texture
 		sw := tex->width()
 		sh := tex->height()
-		if sw < 1 || sw > 16384 || sh < 1 || sh > 16384 {
+		if !source_dims_ok(sw, sh) {
 			return .Unsupported
 		}
 		if !storage_ok(tex) || tex->sampleCount() != 1 || tex->textureType() != ._2D ||
@@ -158,7 +173,7 @@ preflight :: proc(st: ^State, slot: int, f: Frame, planes: []Plane, links: []Seg
 		if tex->pixelFormat() != .BGRA8Unorm && tex->pixelFormat() != .RGBA8Unorm {
 			return .Unsupported
 		}
-		if rawptr(tex->iosurface()) != nil {
+		if rawptr(tex->iosurface()) != nil || bool(tex->isShareable()) {
 			return .Unsupported
 		}
 		if !common_class_ok(tex) {
@@ -233,6 +248,11 @@ encode :: proc(p: ^Pass, t: Token, f: Frame, planes: []Plane, links: []Segment) 
 	pixels := f.pixels
 	ns := &st.slots[slot]
 	pin_frame(st, slot, f, planes)
+	if fault_overlay_pass {
+		fault_overlay_pass = false
+		unpin(st, slot)
+		return .Unavailable
+	}
 	pass_desc := gpu.overlay_pass(f.target)
 	if pass_desc == nil {
 		unpin(st, slot)
@@ -295,10 +315,12 @@ encode :: proc(p: ^Pass, t: Token, f: Frame, planes: []Plane, links: []Segment) 
 	enc->setViewport({0, 0, f64(pixels.x), f64(pixels.y), 0, 1})
 	gpu.reset_clip(enc, pixels)
 	enc->setCullMode(.None)
+	enc->setDepthClipMode(.Clip)
 	if !failed && fault_after_open {
 		fault_after_open = false
 		failed = true
 	}
+	issued := 0
 	if !failed {
 		enc->setRenderPipelineState(st.plane_pipe)
 		enc->setDepthStencilState(st.depth_always)
@@ -315,6 +337,12 @@ encode :: proc(p: ^Pass, t: Token, f: Frame, planes: []Plane, links: []Segment) 
 			enc->setFragmentTexture(planes[i].texture, 0)
 			enc->drawPrimitives(.Triangle, 0, 6, 1, NS.UInteger(i))
 			sat_add(st, &st.plane_draws, 1)
+			issued += 1
+			if fault_after_draws > 0 && issued == fault_after_draws {
+				fault_after_draws = 0
+				failed = true
+				break
+			}
 		}
 	}
 	if !failed {
@@ -332,6 +360,12 @@ encode :: proc(p: ^Pass, t: Token, f: Frame, planes: []Plane, links: []Segment) 
 			}
 			enc->drawPrimitives(.Line, 0, 2, 1, NS.UInteger(pn + j))
 			sat_add(st, &st.link_draws, 1)
+			issued += 1
+			if fault_after_draws > 0 && issued == fault_after_draws {
+				fault_after_draws = 0
+				failed = true
+				break
+			}
 		}
 	}
 	gpu.end_overlay(enc)

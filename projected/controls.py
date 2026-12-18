@@ -4,8 +4,13 @@ directory; every copy, mutation, binary and log stays inside it.
 
 Controls, each pass -> mutate one expected field -> exact named discrepancy
 -> restore -> pass again:
-  1. Lean vectors: #eval Projected.vectors from a scratch copy vs constants.
-  2. Directed Quint witnesses: upstream `quint test` on lifetime.qnt.
+  1. Lean vectors: #eval Projected.vectors from a scratch copy vs
+     independent constants and vs production Odin outputs (the in-package
+     vector test asserting checked_bytes/checked_axis/lt.apply for all 16
+     vectors, run on a scratch copy of the package tree).
+  2. Directed Quint witnesses: all four named witnesses on a scratch copy
+     of lifetime.qnt; one mutated directed expectation fails naming its
+     witness, then passes again after restore.
   3. Replay: one generated ITF trace replays; corrupting slots[0].ph in the
      last expected state is rejected naming that field and step.
   4. Pixel oracle: the consumer's canonical probe pixel matches a text
@@ -51,8 +56,8 @@ def require(cond, message, output=''):
         fail(message, output)
 
 
-def lean_vectors(path):
-    code, out = run('lean-' + path.name.replace('.lean', ''), ['mise', 'exec', '--', 'lean', str(path)])
+def lean_vectors(path, label='lean'):
+    code, out = run(label, ['mise', 'exec', '--', 'lean', str(path)])
     require(code == 0, 'lean eval failed', out)
     match = re.search(r'\[([0-9,\-\s]+)\]', out)
     require(match is not None, 'lean eval produced no vector list', out)
@@ -68,26 +73,119 @@ def vector_mismatch(expected, actual):
     return None
 
 
+def prod_test(label):
+    """Run the in-package tests (including the production vector test) on
+    the scratch package copy; returns (code, out)."""
+    pkg = SCRATCH / 'prod' / 'projected'
+    out_bin = SCRATCH / ('prod-test-' + label)
+    return run('prod-test-' + label,
+               ['mise', 'exec', '--', 'odin', 'test', str(pkg), '-vet',
+                f'-out:{out_bin}'])
+
+
 def control_lean():
     work = SCRATCH / 'lean'
     work.mkdir(parents=True, exist_ok=True)
     source = work / 'Projected.lean'
     text = (ROOT / 'projected' / 'proofs' / 'Projected.lean').read_text()
-    source.write_text(text + '\n#eval Projected.vectors\n')
-    actual = lean_vectors(source)
+    # The scratch copy is an #eval harness only. Its vector_values proof
+    # obligation is omitted here: mutating a vector input must let the
+    # mutated #eval run to completion (exit 0, printing the mutated list)
+    # so the exact named index discrepancy can be required. Leaving the
+    # `by decide` theorem in would instead abort lean with a proof error
+    # before any comparison. The pinned theorem itself is covered by
+    # `raven lean prove` in the verify gate on the unmodified file.
+    theorem = ('theorem vector_values :\n'
+               '    vectors = [0,384,8388608,0,0,0,8192,0,3,8,0,3,3,0,4,1] := by decide')
+    require(theorem in text, 'lean scratch anchor (vector_values) missing')
+    text = text.replace(theorem,
+                        '-- scratch eval copy: vector_values omitted (see controls.py)')
+    original = text + '\n#eval Projected.vectors\n'
+    source.write_text(original)
+    actual = lean_vectors(source, 'lean-original')
+    require(len(actual) == 16, f'lean vector count {len(actual)}', str(actual))
     mismatch = vector_mismatch(EXPECTED_VECTORS, actual)
     require(mismatch is None, mismatch or 'lean vectors differ', str(actual))
-    mutated = list(EXPECTED_VECTORS)
-    mutated[1] += 1
-    found = vector_mismatch(mutated, actual)
-    require(found == 'LEAN_VECTOR_MISMATCH index=1 expected=385 actual=384',
-            f'lean mutation discrepancy: {found}', str(actual))
-    require(vector_mismatch(EXPECTED_VECTORS, actual) is None, 'lean vectors after restore')
+
+    # Production Odin outputs for all 16 vectors: copy the package tree
+    # (projected + its gpu/metal dependencies) into scratch and run the
+    # in-package vector test, which asserts checked_bytes, checked_axis
+    # and lt.apply against the same independent constants.
+    prod = SCRATCH / 'prod'
+    for name in ('projected', 'gpu', 'metal'):
+        shutil.copytree(ROOT / name, prod / name,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+    code, out = prod_test('original')
+    require(code == 0, 'production vector test failed', out)
+
+    # On-disk Lean mutation: one vector input changes (bytes 1 2 3 ->
+    # bytes 1 1 3, i.e. 384 -> 256), #eval is re-run, and the exact named
+    # index discrepancy is required.
+    require('bytes 1 2 3' in original, 'lean mutation anchor missing')
+    source.write_text(original.replace('bytes 1 2 3', 'bytes 1 1 3', 1))
+    mutated = lean_vectors(source, 'lean-mutant')
+    found = vector_mismatch(EXPECTED_VECTORS, mutated)
+    require(found == 'LEAN_VECTOR_MISMATCH index=1 expected=384 actual=256',
+            f'lean mutation discrepancy: {found}', str(mutated))
+    source.write_text(original)
+    restored = lean_vectors(source, 'lean-restored')
+    require(vector_mismatch(EXPECTED_VECTORS, restored) is None,
+            'lean vectors after restore', str(restored))
+
+    # On-disk production mutation: one expected production output in the
+    # scratch test copy changes; odin test must fail naming the vector
+    # test, then pass again after the scratch copy is restored.
+    test_file = prod / 'projected' / 'projected_test.odin'
+    test_text = test_file.read_text()
+    anchor = 'checked_bytes(1, 2, 3), i64(384)'
+    require(anchor in test_text, 'production mutation anchor missing')
+    test_file.write_text(test_text.replace(anchor, 'checked_bytes(1, 2, 3), i64(385)', 1))
+    code, out = prod_test('mutant')
+    require(code != 0, 'mutated production expectation was accepted', out)
+    require('test_vectors_match_lean' in out or
+            ('projected_test.odin' in out and ('385' in out or '384' in out)),
+            'production mutation discrepancy does not name the vector test', out)
+    test_file.write_text(test_text)
+    code, out = prod_test('restored')
+    require(code == 0, 'production vector test after restore failed', out)
+
+
+WITNESSES = ('reverseTest', 'cancelPendingTest', 'discardTest', 'exhaustionTest')
 
 
 def control_directed():
-    code, out = run('quint-directed', ['mise', 'exec', '--', 'quint', 'test', 'projected/lifetime.qnt'])
+    work = SCRATCH / 'quint'
+    work.mkdir(parents=True, exist_ok=True)
+    source = work / 'lifetime.qnt'
+    original = (ROOT / 'projected' / 'lifetime.qnt').read_text()
+    source.write_text(original)
+
+    def run_directed(label):
+        code, out = run(label, ['mise', 'exec', '--', 'quint', 'test', str(source)])
+        return code, out
+
+    def require_witnesses(out, what):
+        for name in WITNESSES:
+            require(name in out, f'{name} missing from directed run ({what})', out)
+
+    code, out = run_directed('quint-directed')
     require(code == 0, 'directed quint test failed', out)
+    require_witnesses(out, 'original')
+
+    # Mutate one directed expectation (cancelPendingTest's phase check):
+    # quint test must fail naming that exact witness.
+    anchor = 'slots.nth(0).ph == 2'
+    require(anchor in original, 'directed mutation anchor missing')
+    source.write_text(original.replace(anchor, 'slots.nth(0).ph == 3', 1))
+    code, out = run_directed('quint-directed-mutant')
+    require(code != 0, 'mutated directed expectation was accepted', out)
+    require('cancelPendingTest' in out,
+            'directed mutation discrepancy does not name cancelPendingTest', out)
+
+    source.write_text(original)
+    code, out = run_directed('quint-directed-restored')
+    require(code == 0, 'directed quint test after restore failed', out)
+    require_witnesses(out, 'restored')
 
 
 def control_replay():

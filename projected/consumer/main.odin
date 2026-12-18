@@ -395,6 +395,55 @@ scene_links :: proc(c: ^Ctx) {
 	expect_pixel(c, px3, size, 4, 8, {0, 200, 220, 255}, 1, "equal depth link passes")
 }
 
+// Farther-later depth replacement and the depth coverage rule:
+//  - red(z=0.2) then blue(z=0.8): the later farther plane replaces depth,
+//    so a z=0.5 connector is visible over blue but occluded over red.
+//  - alpha==0 margin / opacity==0 write no depth; partial alpha does.
+scene_depth_rules :: proc(c: ^Ctx) {
+	size := [2]int{16, 16}
+	bg := gpu.Clear_Color{30.0/255, 20.0/255, 10.0/255, 1}
+	yc := 1 - 2 * f32(8.5) / 16
+	green := seg(-1, yc, 1, yc, 0.5, {0, 200.0/255, 0, 1}, size)
+	red := plane_rect(gt.target(&c.src_red), 2, 2, 12, 12, size, 0.2, 1, full_clip(size))
+	blue := plane_rect(gt.target(&c.src_blue), 6, 6, 14, 14, size, 0.8, 1, full_clip(size))
+	px := render(c, &c.dst16, size, bg, []proj.Plane{red, blue}, []proj.Segment{green}, nil, nil, 0)
+	defer delete(px)
+	expect_pixel(c, px, size, 8, 8, {0, 200, 0, 255}, 1, "farther-later replaces depth, link visible over blue")
+	expect_pixel(c, px, size, 4, 8, {30, 30, 200, 255}, 1, "link occluded over red-only depth")
+	expect_pixel(c, px, size, 8, 4, {30, 30, 200, 255}, 1, "red above link row")
+
+	// alpha==0 margin (src_marg left half transparent) writes no depth:
+	// red(z=0.2) depth survives the margin, occluding a z=0.35 link on
+	// the left; on the right the opaque half writes z=0.5, passing it.
+	link35 := seg(-1, yc, 1, yc, 0.35, {0, 200.0/255, 0, 1}, size)
+	red_full := plane_rect(gt.target(&c.src_red), 0, 0, 16, 16, size, 0.2, 1, full_clip(size))
+	marg := plane_rect(gt.target(&c.src_marg), 0, 0, 16, 16, size, 0.5, 1, full_clip(size))
+	px2 := render(c, &c.dst16, size, bg, []proj.Plane{red_full, marg}, []proj.Segment{link35}, nil, nil, 0)
+	defer delete(px2)
+	expect_pixel(c, px2, size, 2, 8, {30, 30, 200, 255}, 1, "alpha0 margin no depth write, link occluded")
+	expect_pixel(c, px2, size, 12, 8, {0, 200, 0, 255}, 1, "opaque margin writes depth, link passes")
+
+	// opacity==0 likewise writes no depth: blue(z=0.2) survives an
+	// opacity-0 red plane at z=0.5, occluding the z=0.35 link.
+	blue_full := plane_rect(gt.target(&c.src_blue), 0, 0, 16, 16, size, 0.2, 1, full_clip(size))
+	ghost := plane_rect(gt.target(&c.src_red), 0, 0, 16, 16, size, 0.5, 0, full_clip(size))
+	px3 := render(c, &c.dst16, size, bg, []proj.Plane{blue_full, ghost}, []proj.Segment{link35}, nil, nil, 0)
+	defer delete(px3)
+	expect_pixel(c, px3, size, 8, 8, {220, 30, 30, 255}, 1, "opacity0 no depth write, link occluded")
+
+	// Partial alpha (semi, alpha 128) does write depth at z=0.5: a
+	// farther z=0.8 link is occluded, a nearer z=0.35 link passes.
+	y4 := 1 - 2 * f32(4.5) / 16
+	y12 := 1 - 2 * f32(12.5) / 16
+	far_red := seg(-1, y4, 1, y4, 0.8, {220.0/255, 0, 0, 1}, size)
+	near_grn := seg(-1, y12, 1, y12, 0.35, {0, 200.0/255, 0, 1}, size)
+	semi := plane_rect(gt.target(&c.src_semi), 0, 0, 16, 16, size, 0.5, 1, full_clip(size))
+	px4 := render(c, &c.dst16, size, bg, []proj.Plane{semi}, []proj.Segment{far_red, near_grn}, nil, nil, 0)
+	defer delete(px4)
+	expect_pixel(c, px4, size, 8, 4, {105, 60, 40, 255}, 1, "partial alpha writes depth, far link occluded")
+	expect_pixel(c, px4, size, 8, 12, {0, 200, 0, 255}, 1, "partial alpha, near link passes")
+}
+
 scene_perspective :: proc(c: ^Ctx) {
 	size := [2]int{16, 16}
 	pl := proj.Plane {
@@ -426,6 +475,24 @@ scene_clip_and_near :: proc(c: ^Ctx) {
 	px := render(c, &c.dst16, size, bg, []proj.Plane{near_pl}, nil, nil, nil, 0)
 	defer delete(px)
 	expect_pixel(c, px, size, 12, 8, {30, 180, 30, 255}, 1, "near-plane crossing right")
+	// The z<0 side is clipped away entirely, not depth-clamped to 0:
+	// the pixel keeps the exact clear color.
+	expect_pixel(c, px, size, 3, 8, {30, 20, 10, 255}, 0, "near-plane negative side clipped to bg")
+
+	// A connector crossing the near plane (z=-0.5 to z=0.5) is clipped
+	// at the plane: visible only where z >= 0 along the segment.
+	{
+		yc := 1 - 2 * f32(8.5) / 16
+		cross := proj.Segment {
+			endpoints = {{-1, yc, -0.5, 1}, {1, yc, 0.5, 1}},
+			rgba = {0, 200.0/255, 0, 1},
+			clip = full_clip(size),
+		}
+		pxn := render(c, &c.dst16, size, bg, nil, []proj.Segment{cross}, nil, nil, 0)
+		defer delete(pxn)
+		expect_pixel(c, pxn, size, 12, 8, {0, 200, 0, 255}, 1, "near-crossing link right visible")
+		expect_pixel(c, pxn, size, 3, 8, {30, 20, 10, 255}, 0, "near-crossing link left clipped")
+	}
 
 	big := plane_rect(gt.target(&c.src_blue), -4, -4, 20, 20, size, 0.5, 1, full_clip(size))
 	px2 := render(c, &c.dst16, size, bg, []proj.Plane{big}, nil, nil, nil, 0)
@@ -438,6 +505,42 @@ scene_clip_and_near :: proc(c: ^Ctx) {
 	defer delete(px3)
 	expect_pixel(c, px3, size, 8, 8, {30, 30, 200, 255}, 1, "clip inside")
 	expect_pixel(c, px3, size, 2, 2, {30, 20, 10, 255}, 0, "clip outside keeps bg")
+
+	// Partially-offscreen scissors clamp in signed arithmetic: negative
+	// left/top clamp to 0 and right/bottom past the extent clamp to it.
+	neg := plane_rect(gt.target(&c.src_blue), 0, 0, 16, 16, size, 0.5, 1, {-4, -4, 8, 8})
+	px4 := render(c, &c.dst16, size, bg, []proj.Plane{neg}, nil, nil, nil, 0)
+	defer delete(px4)
+	expect_pixel(c, px4, size, 0, 0, {220, 30, 30, 255}, 1, "partial clip neg origin inside")
+	expect_pixel(c, px4, size, 7, 7, {220, 30, 30, 255}, 1, "partial clip neg edge inside")
+	expect_pixel(c, px4, size, 8, 0, {30, 20, 10, 255}, 0, "partial clip right of box bg")
+	expect_pixel(c, px4, size, 0, 8, {30, 20, 10, 255}, 0, "partial clip below box bg")
+	over := plane_rect(gt.target(&c.src_blue), 0, 0, 16, 16, size, 0.5, 1, {8, 8, 30, 30})
+	px5 := render(c, &c.dst16, size, bg, []proj.Plane{over}, nil, nil, nil, 0)
+	defer delete(px5)
+	expect_pixel(c, px5, size, 8, 8, {220, 30, 30, 255}, 1, "partial clip over edge inside")
+	expect_pixel(c, px5, size, 15, 15, {220, 30, 30, 255}, 1, "partial clip far corner inside")
+	expect_pixel(c, px5, size, 7, 15, {30, 20, 10, 255}, 0, "partial clip left of box bg")
+	expect_pixel(c, px5, size, 15, 7, {30, 20, 10, 255}, 0, "partial clip above box bg")
+
+	// Mixed batch: a completely-offscreen plane and link are skipped
+	// without disturbing slot-local instance indexing (i, pn+j) of the
+	// visible items behind them.
+	{
+		yc8 := 1 - 2 * f32(8.5) / 16
+		y2 := 1 - 2 * f32(2.5) / 16
+		skip_pl := plane_rect(gt.target(&c.src_red), 0, 0, 16, 16, size, 0.5, 1, {20, 20, 30, 30})
+		vis_pl := plane_rect(gt.target(&c.src_blue), 8, 0, 16, 16, size, 0.5, 1, full_clip(size))
+		skip_lk := seg(-1, y2, 1, y2, 0.1, {220.0/255, 0, 0, 1}, size)
+		skip_lk.clip = {20, 20, 30, 30}
+		vis_lk := seg(0, yc8, 1, yc8, 0.1, {0, 200.0/255, 0, 1}, size)
+		px6 := render(c, &c.dst16, size, bg, []proj.Plane{skip_pl, vis_pl}, []proj.Segment{skip_lk, vis_lk}, nil, nil, 0)
+		defer delete(px6)
+		expect_pixel(c, px6, size, 4, 8, {30, 20, 10, 255}, 0, "mixed batch skipped plane leaves bg")
+		expect_pixel(c, px6, size, 12, 4, {220, 30, 30, 255}, 1, "mixed batch visible plane indexed right")
+		expect_pixel(c, px6, size, 12, 8, {0, 200, 0, 255}, 1, "mixed batch visible link indexed right")
+		expect_pixel(c, px6, size, 4, 2, {30, 20, 10, 255}, 0, "mixed batch skipped link leaves bg")
+	}
 }
 
 scene_adjacent_resize :: proc(c: ^Ctx) {
@@ -500,6 +603,34 @@ scene_concurrent :: proc(c: ^Ctx) {
 	defer delete(px)
 	expect_pixel(c, px, size, 4, 8, {30, 30, 200, 255}, 1, "concurrent left red")
 	expect_pixel(c, px, size, 12, 8, {220, 30, 30, 255}, 1, "concurrent right blue")
+}
+
+// Precommit fixture discard + cancel of an Encoded reservation: encode a
+// real batch (slot Encoded, pins held), discard the unsubmitted fixture
+// command, then cancel releases the pins and the slot is reusable.
+scene_discard_encoded :: proc(c: ^Ctx) {
+	size := [2]int{16, 16}
+	tok, aerr := proj.acquire(&c.pass, 0, size)
+	check(c, aerr == .None, "discard-encoded acquire: %v", aerr)
+	k: gt.Command
+	if st := gt.begin(&c.fx, &k, &c.dst16, size); st != .Ok {
+		check(c, false, "discard-encoded begin: %v", st)
+		proj.cancel(&c.pass, tok)
+		return
+	}
+	_, ost := gt.open(&k, .Clear, {0, 0, 0, 1})
+	check(c, ost == .Ok, "discard-encoded open: %v", ost)
+	check(c, gt.end(&k) == .Ok, "discard-encoded end clear")
+	frame := proj.Frame{renderer = gt.renderer(&c.fx), command = gt.handle(&k), target = gt.target(&c.dst16), pixels = size}
+	pl := plane_rect(gt.target(&c.src_red), 0, 0, 16, 16, size, 0.5, 1, full_clip(size))
+	check(c, proj.encode(&c.pass, tok, frame, []proj.Plane{pl}, nil) == .None, "discard-encoded encode")
+	check(c, proj.destroy(&c.pass) == .Busy, "encoded slot pins held: destroy busy")
+	check(c, gt.discard(&k) == .Ok, "discard-encoded fixture discard")
+	check(c, proj.cancel(&c.pass, tok) == .None, "cancel encoded after discard")
+	check(c, proj.cancel(&c.pass, tok) == .Busy, "duplicate cancel after encoded discard")
+	tok2, aerr2 := proj.acquire(&c.pass, 0, size)
+	check(c, aerr2 == .None && tok2.gen == tok.gen + 1, "slot reusable after encoded discard: %v", aerr2)
+	check(c, proj.cancel(&c.pass, tok2) == .None, "cancel reused reservation")
 }
 
 // ---- error paths -------------------------------------------------------------------
@@ -695,10 +826,12 @@ run :: proc(c: ^Ctx) {
 	scene_overlap(c)
 	scene_alpha(c)
 	scene_links(c)
+	scene_depth_rules(c)
 	scene_perspective(c)
 	scene_clip_and_near(c)
 	scene_adjacent_resize(c)
 	scene_concurrent(c)
+	scene_discard_encoded(c)
 	scene_errors(c)
 
 	// Final counter assertions before teardown.

@@ -160,6 +160,17 @@ State :: struct {
 fault_begin_overlay: bool
 @(private, thread_local)
 fault_after_open: bool
+// Descriptor-stage failure seam: next encode fails where overlay_pass
+// creation would fail, before any encoder opens (Unavailable, Reserved).
+@(private, thread_local)
+fault_overlay_pass: bool
+// Mid-batch seam: when > 0, fail after that many draws have been issued
+// across planes then links (Discard_Required, pins retained).
+@(private, thread_local)
+fault_after_draws: int
+// Terminal-evidence seam: next complete() poll observes command Error.
+@(private, thread_local)
+fault_complete_error: bool
 
 @(private)
 thread_id :: proc() -> int {
@@ -173,15 +184,24 @@ next_pass_id: u64
 @(private)
 next_pass_mu: sync.Mutex
 
+// Issue the next identity from an explicit counter. Production calls this
+// under next_pass_mu on the process-global counter; tests exercise
+// monotonicity and exhaustion on a local counter without mutating (or
+// racing) the live global.
+@(private)
+issue_pass_id_from :: proc(counter: ^u64) -> (u64, Error) {
+	if counter^ == max(u64) {
+		return 0, .Exhausted
+	}
+	counter^ += 1
+	return counter^, .None
+}
+
 @(private)
 issue_pass_id :: proc() -> (u64, Error) {
 	sync.lock(&next_pass_mu)
 	defer sync.unlock(&next_pass_mu)
-	if next_pass_id == max(u64) {
-		return 0, .Exhausted
-	}
-	next_pass_id += 1
-	return next_pass_id, .None
+	return issue_pass_id_from(&next_pass_id)
 }
 
 // ---- handle and token dispatch -------------------------------------------------
@@ -291,8 +311,10 @@ checked_bytes :: proc(p, c, cap: i64) -> i64 {
 checked_axis :: proc(a, b, size: i64) -> i64 {
 	lo := max(a, 0)
 	hi := min(b, size)
-	len := hi - lo
-	return len if len > 0 else 0
+	if hi <= lo {
+		return 0
+	}
+	return hi - lo
 }
 
 // Clamp a pixel clip against the reserved extent in signed 64-bit. Returns
@@ -405,19 +427,16 @@ make_depth_state :: proc(device: ^gpu.Device, compare: MTL.CompareFunction, writ
 	defer desc->release()
 	desc->setDepthCompareFunction(compare)
 	desc->setDepthWriteEnabled(write)
-	// Depth clip mode intentionally left at the binding default:
-	// MTLDepthClipModeClip (0) is the documented default of the
-	// depthClipMode property, and this Odin binding exposes no setter.
+	// Depth clip mode is a per-encoder setting (see encode, which calls
+	// setDepthClipMode(.Clip)); the descriptor carries none.
 	return device->newDepthStencilStateWithDescriptor(desc)
 }
 
 @(private)
-build_pipeline :: proc(device: ^gpu.Device, is_plane: bool, src: ^NS.String) -> ^MTL.RenderPipelineState {
-	lib, _ := device->newLibraryWithSource(src, nil)
+build_pipeline :: proc(device: ^gpu.Device, is_plane: bool, lib: ^MTL.Library) -> ^MTL.RenderPipelineState {
 	if lib == nil {
 		return nil
 	}
-	defer lib->release()
 	// NS.AT requires a constant string, so the literal names are selected
 	// here rather than passed in as variables.
 	vfn: ^MTL.Function
@@ -593,12 +612,19 @@ init :: proc(p: ^Pass, r: ^gpu.Renderer, capacity: int, allocator: mem.Allocator
 		return .Unavailable
 	}
 	defer src_obj->release()
-	st.plane_pipe = build_pipeline(st.device, true, src_obj)
+	// Compile the shader library once; both pipelines build from it.
+	lib, _ := st.device->newLibraryWithSource(src_obj, nil)
+	if lib == nil {
+		rollback(st, allocator)
+		return .Unavailable
+	}
+	defer lib->release()
+	st.plane_pipe = build_pipeline(st.device, true, lib)
 	if st.plane_pipe == nil {
 		rollback(st, allocator)
 		return .Unavailable
 	}
-	st.link_pipe = build_pipeline(st.device, false, src_obj)
+	st.link_pipe = build_pipeline(st.device, false, lib)
 	if st.link_pipe == nil {
 		rollback(st, allocator)
 		return .Unavailable
@@ -861,7 +887,10 @@ complete :: proc(p: ^Pass, t: Token) -> Error {
 	}
 	cmd := st.slots[slot].command
 	obs := 0
-	if cmd != nil {
+	if fault_complete_error {
+		fault_complete_error = false
+		obs = 2
+	} else if cmd != nil {
 		#partial switch cmd->status() {
 		case .Completed:
 			obs = 1
