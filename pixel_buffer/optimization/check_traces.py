@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 
-from check_common import OPT, RAVEN, require, run, run_ex
+from check_common import OPT, RAVEN, project_tool, require, run, run_ex
 
 SPEC = OPT / "staging.qnt"
 
@@ -235,7 +235,7 @@ def generate_traces(work, log):
             f"directed test inventory drift: found {sorted(found_runs)} != expected {sorted(DIRECTED)}")
 
     run(log, [RAVEN, "quint", "check", SPEC])
-    quint = ["mise", "exec", "--", "quint"]
+    quint = project_tool("quint")
 
     directed_files = {}
     dir_work = work / "directed"
@@ -245,7 +245,7 @@ def generate_traces(work, log):
         out = run(
             log,
             [
-                *quint, "test", SPEC, "--backend", "rust", "--seed", 41,
+                quint, "test", SPEC, "--backend", "rust", "--seed", 41,
                 "--match", f"^{name}$", "--max-samples", 1,
                 "--out-itf", f"{name}.{{}}.itf.json",
             ],
@@ -266,7 +266,7 @@ def generate_traces(work, log):
         out = run(
             log,
             [
-                *quint, "run", SPEC, "--backend", "rust",
+                quint, "run", SPEC, "--backend", "rust",
                 "--init", "init", "--step", "step", "--invariant", "safe",
                 "--seed", seed, "--max-samples", RANDOM_TRACES_PER_SEED,
                 "--n-traces", RANDOM_TRACES_PER_SEED, "--max-steps", RANDOM_MAX_STEPS,

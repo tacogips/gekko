@@ -3,7 +3,7 @@ import re
 import shutil
 import sys
 
-from check_common import NATIVE_ENV, OPT, PKG, RAVEN, ROOT, check_validation_output, require, run, sha
+from check_common import NATIVE_ENV, OPT, PKG, RAVEN, ROOT, check_validation_output, project_tool, require, run, sha
 from check_native import audit_consumer_output
 from check_vectors import TWENTY_GIB, compare_outputs, format_keys, parse_vector_output, plan_oracle
 
@@ -210,7 +210,7 @@ def _run_vector_mutation(work, log):
         run(
             log,
             [
-                "mise", "exec", "--", "odin", "build", "pixel_buffer/optimization/vectors",
+                project_tool("odin"), "build", "pixel_buffer/optimization/vectors",
                 "-collection:gekko=.", "-debug", "-vet", "-strict-style", "-warnings-as-errors",
                 f"-out:{exe}",
             ],
@@ -258,7 +258,7 @@ def _run_replay_mutation(evidence, work, log):
         run(
             log,
             [
-                "mise", "exec", "--", "odin", "build", "pixel_buffer/optimization/replay",
+                project_tool("odin"), "build", "pixel_buffer/optimization/replay",
                 "-collection:gekko=.", "-debug", "-vet", "-strict-style", "-warnings-as-errors",
                 f"-out:{exe}",
             ],
@@ -295,7 +295,7 @@ def _run_native_mutation(work, log, name, anchor, mutant, auditor):
         run(
             log,
             [
-                "mise", "exec", "--", "odin", "build", "pixel_buffer/optimization/consumer",
+                project_tool("odin"), "build", "pixel_buffer/optimization/consumer",
                 "-collection:gekko=.", "-debug", "-vet", "-strict-style", "-warnings-as-errors",
                 f"-out:{exe}",
             ],

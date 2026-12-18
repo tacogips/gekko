@@ -3,7 +3,7 @@ import hashlib
 import json
 import shutil
 
-from check_traces import ROOT, require, run
+from check_traces import ROOT, project_tool, require, run
 from check_native import check_gpu_mutations
 
 # These rectangles share a boundary at x=2, with positive vertical overlap.
@@ -79,7 +79,7 @@ def check_decision_controls(evidence, log):
             exe = tree / ("mutant" if mutant else "control")
             print(case, source, exe.name, hashlib.sha256(source.read_bytes()).hexdigest(),
                   file=log, flush=True)
-            run(log, ["mise", "exec", "--", "odin", "build", runner, "-debug", "-vet",
+            run(log, [project_tool("odin"), "build", runner, "-debug", "-vet",
                       "-strict-style", "-warnings-as-errors", "-collection:gekko=.", f"-out:{exe}"], cwd=tree)
             if case == "touch":
                 text = run(log, [exe], cwd=tree)

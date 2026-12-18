@@ -1,0 +1,2 @@
+Read .riela/workflows/copy-stalls/README.md in full and follow it. Neon: independently inspect the full diff and untracked files, fresh verify log and raw results. Check real probe boundaries, disabled build, evidence integrity, success and failure fixtures, resource lifetime and interpretation. Reject omissions. Write only review.md under pixel_buffer/pass/stalls.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.

@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
-    from raven_paths import evidence_path
+    from raven_paths import evidence_path, project_tool
 finally:
     sys.path.pop(0)
 
@@ -124,11 +124,11 @@ def generate(work, log):
     names = re.findall(r"^\s*run\s+(\w+)\s*=", SPEC.read_text(), re.M)
     require(sorted(names) == sorted(DIRECTED), "directed trace inventory drift")
     run(log, [RAVEN, "quint", "check", SPEC])
-    quint = ["mise", "exec", "--", "quint"]
+    quint = project_tool("quint")
     files = {}
     for name, length in DIRECTED.items():
         pattern = name + ".{}.itf.json"
-        output = run(log, [*quint, "test", SPEC, "--backend", "rust", "--seed", 41,
+        output = run(log, [quint, "test", SPEC, "--backend", "rust", "--seed", 41,
                            "--match", f"^{name}$", "--max-samples", 1, "--out-itf", pattern], cwd=work)
         paths = list(work.glob(name + "*.itf.json"))
         require(len(paths) == 1, f"missing directed test {name}")
@@ -138,7 +138,7 @@ def generate(work, log):
         folder = work / str(seed)
         folder.mkdir()
         # The pinned Rust evaluator splits output names at dots. Use a relative template.
-        output = run(log, [*quint, "run", SPEC, "--backend", "rust", "--init", "init",
+        output = run(log, [quint, "run", SPEC, "--backend", "rust", "--init", "init",
                            "--step", "step", "--invariant", "safe", "--seed", seed,
                            "--max-samples", 100, "--n-traces", 100, "--max-steps", 50,
                            "--out-itf", "random.{}.itf.json"], cwd=folder)

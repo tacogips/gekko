@@ -1,0 +1,1 @@
+Read .riela/workflows/copy-stalls/README.md in full and follow it. Neon: implement the approved optimization probes, audit and check.py. Resolve every prior verification and review issue. Write implementation.md under pixel_buffer/pass/stalls. Keep design and proofs unchanged.

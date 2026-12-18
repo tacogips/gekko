@@ -13,7 +13,7 @@ OPT_DIR = Path(__file__).resolve().parent
 if str(OPT_DIR) not in sys.path:
     sys.path.insert(0, str(OPT_DIR))
 
-from check_common import PKG, ROOT, STAGES, record_versions, require
+from check_common import PKG, ROOT, STAGES, evidence_path, record_versions, require
 from check_vectors import check_vectors
 from check_traces import check_traces
 from check_native import check_deps, check_native, check_packages
@@ -25,14 +25,10 @@ def validate_evidence(value):
     """Require an existing, empty, non-symlink absolute directory under <ROOT>/.raven."""
     if not value:
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory")
-    path = Path(value)
-    if not path.is_absolute() or path.is_symlink() or not path.is_dir() or any(path.iterdir()):
+    path = evidence_path(ROOT, value)
+    if not path.is_dir() or any(path.iterdir()):
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory")
-    resolved = path.resolve()
-    raven_root = (ROOT / ".raven").resolve()
-    require(resolved.is_relative_to(raven_root) and resolved != raven_root,
-            "RIELA_VIDEO_EVIDENCE must be a fresh directory strictly under .raven")
-    return resolved
+    return path
 
 
 def publish(evidence, stages):

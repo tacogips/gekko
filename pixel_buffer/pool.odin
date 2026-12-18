@@ -375,12 +375,30 @@ copy_rows :: proc(dst, src: rawptr, w, h, src_pitch, dst_pitch: u64, contiguous:
 	row := 4 * w
 	if contiguous {
 		mem.copy(dst, src, int(row * h))
+		when STALL_PROBE {
+			if stall_probe.armed {
+				stall_probe.upload_path = .Linear_Bulk
+				stall_probe.upload_bytes = row * h
+			}
+		}
 		return
 	}
 	dst_b := ([^]u8)(dst)
 	src_b := ([^]u8)(src)
+	when STALL_PROBE {
+		copied: u64
+	}
 	for y in u64(0) ..< h {
 		mem.copy(dst_b[y * dst_pitch:], src_b[y * src_pitch:], int(row))
+		when STALL_PROBE {
+			copied += row
+		}
+	}
+	when STALL_PROBE {
+		if stall_probe.armed {
+			stall_probe.upload_path = .Linear_Rows
+			stall_probe.upload_bytes = copied
+		}
 	}
 }
 
@@ -465,6 +483,14 @@ import_copy_unpooled :: proc(n: ^Native, input: rawptr, w, h, pitch: u64) -> (le
 		release_tex(&tex)
 		return {}, .Access, true
 	}
+	when STALL_PROBE {
+		if stall_probe.armed {
+			stall_probe.record.present = true
+			stall_probe.record.unpooled = true
+			stall_probe.record.frame_token = stall_probe.frame_token
+			stall_probe.record.writes += 1
+		}
+	}
 	return Lease{input = input, texture = tex}, .None, true
 }
 
@@ -482,6 +508,9 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 	if prep.mode == .Unavailable {return {}, .Allocation, false}
 
 	alloc_t0 := opt_bench_mark()
+	when STALL_PROBE {
+		probe_res_t0 := stall_probe_mark()
+	}
 	if prep.mode == .Alloc_Evict {
 		ev_fx := dec.staging_evict_for_miss(&n.staging, prep)
 		release_staging_mask(n, ev_fx.release_mask)
@@ -529,6 +558,9 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 		}
 		allocated_fresh = true
 	}
+	when STALL_PROBE {
+		probe_res_t1 := stall_probe_mark()
+	}
 	opt_bench_record(&opt_bench.alloc_ns, alloc_t0)
 
 	bump(&totals.upload_made)
@@ -557,7 +589,13 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 		}
 	}
 
+	when STALL_PROBE {
+		probe_lock_t0 := stall_probe_mark()
+	}
 	rc := CVPixelBufferLockBaseAddress(input, CV_LOCK_READ_ONLY)
+	when STALL_PROBE {
+		probe_lock_t1 := stall_probe_mark()
+	}
 	if should_fail(&faults.lock) {
 		if rc == 0 {CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)}
 		rc = -1
@@ -577,6 +615,13 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 	}
 	bump(&totals.base_reads)
 
+	when STALL_PROBE {
+		stall_probe.upload_path = .None
+		stall_probe.upload_bytes = 0
+		probe_tiled_w: u64
+		probe_tiled_h: u64
+		probe_upload_t0 := stall_probe_mark()
+	}
 	upload_t0 := opt_bench_mark()
 	if plan.kind == .Linear {
 		copy_rows(buf->contents(), base, w, h, pitch, plan.dst_pitch, plan.contiguous)
@@ -586,6 +631,30 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 			size   = {NS.UInteger(w), NS.UInteger(h), 1},
 		}
 		tex->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, base, NS.UInteger(pitch))
+		when STALL_PROBE {
+			probe_tiled_w = u64(region.size.width)
+			probe_tiled_h = u64(region.size.height)
+		}
+	}
+	when STALL_PROBE {
+		probe_upload_t1 := stall_probe_mark()
+		probe_upload_path: Stall_Upload_Path
+		probe_upload_bytes: u64
+		probe_has_dst_pitch: bool
+		probe_dst_pitch: u64
+		if plan.kind == .Linear {
+			probe_upload_path = stall_probe.upload_path
+			probe_upload_bytes = stall_probe.upload_bytes
+			probe_has_dst_pitch = true
+			probe_dst_pitch = plan.dst_pitch
+			stall_probe.upload_path = .None
+			stall_probe.upload_bytes = 0
+		} else {
+			probe_upload_path = .Tiled
+			probe_upload_bytes = 4 * probe_tiled_w * probe_tiled_h
+			probe_has_dst_pitch = false
+			probe_dst_pitch = 0
+		}
 	}
 	opt_bench_record(&opt_bench.upload_ns, upload_t0)
 	bump(&totals.upload_calls)
@@ -596,7 +665,13 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 		bump(&totals.staging_tiled_uploads)
 	}
 
+	when STALL_PROBE {
+		probe_unlock_t0 := stall_probe_mark()
+	}
 	unlock_rc := CVPixelBufferUnlockBaseAddress(input, CV_LOCK_READ_ONLY)
+	when STALL_PROBE {
+		probe_unlock_t1 := stall_probe_mark()
+	}
 	bump(&totals.unlocks)
 	if should_fail(&faults.unlock) {unlock_rc = -1}
 	if unlock_rc != 0 {
@@ -609,6 +684,43 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 		n.staging_res[prep.index] = Staging_Res{buffer = buf, texture = tex}
 	}
 	apply_staging_counters(n, cm_fx)
+	when STALL_PROBE {
+		if stall_probe.armed {
+			prep_tag: Stall_Prep_Mode
+			#partial switch prep.mode {
+			case .Hit:
+				prep_tag = .Hit
+			case .Alloc_Empty:
+				prep_tag = .Alloc_Empty
+			case .Alloc_Evict:
+				prep_tag = .Alloc_Evict
+			}
+			writes := stall_probe.record.writes + 1
+			stall_probe.record = Stall_Probe_Record {
+				present         = true,
+				unpooled        = false,
+				frame_token     = stall_probe.frame_token,
+				writes          = writes,
+				resource_t0     = probe_res_t0,
+				resource_t1     = probe_res_t1,
+				lock_t0         = probe_lock_t0,
+				lock_t1         = probe_lock_t1,
+				upload_t0       = probe_upload_t0,
+				upload_t1       = probe_upload_t1,
+				unlock_t0       = probe_unlock_t0,
+				unlock_t1       = probe_unlock_t1,
+				prep_mode       = prep_tag,
+				allocated_fresh = allocated_fresh,
+				upload_path     = probe_upload_path,
+				width           = w,
+				height          = h,
+				src_pitch       = pitch,
+				dst_pitch       = probe_dst_pitch,
+				has_dst_pitch   = probe_has_dst_pitch,
+				payload_bytes   = probe_upload_bytes,
+			}
+		}
+	}
 	return Lease {
 		input               = input,
 		texture             = tex,

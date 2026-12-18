@@ -216,41 +216,46 @@ scene :: proc(s: ^Scene, side: int, path: pb.Path) {
 }
 
 main :: proc() {
-	epoch = time.tick_now()
-	s: Scene
-	when pb.COUNTERS {
-		saved := context.allocator
-		track: mem.Tracking_Allocator
-		mem.tracking_allocator_init(&track,context.allocator)
-		s.heap.backing = mem.tracking_allocator(&track)
-		s.temp.backing = context.temp_allocator
-		context.allocator = {procedure=observe,data=&s.heap}
-		context.temp_allocator = {procedure=observe,data=&s.temp}
+	when STALL_DRIVER {
+		stalls_main()
+		return
+	} else {
+		epoch = time.tick_now()
+		s: Scene
+		when pb.COUNTERS {
+			saved := context.allocator
+			track: mem.Tracking_Allocator
+			mem.tracking_allocator_init(&track,context.allocator)
+			s.heap.backing = mem.tracking_allocator(&track)
+			s.temp.backing = context.temp_allocator
+			context.allocator = {procedure=observe,data=&s.heap}
+			context.temp_allocator = {procedure=observe,data=&s.temp}
+		}
+		require(gt.init(&s.f) == .Ok)
+		s.r = gt.renderer(&s.f)
+		require(gt.make_color(&s.f,&s.c,SIZE,.Shared) == .Ok)
+		name,status := gt.device_name(&s.f)
+		require(status == .Ok)
+		fmt.printfln("device %v 1920 1080 %s",pb.COUNTERS,name)
+		delete(name)
+		for path in ([2]pb.Path{.Direct,.Copy}) {
+			for side in ([3]int{1,2,4}) {scene(&s,side,path)}
+		}
+		gt.release_color(&s.c)
+		require(gt.destroy(&s.f) == .Ok)
+		when pb.COUNTERS {
+			c := pb.counters()
+			require(c.input_retained == c.input_released && c.command_retained == c.command_released)
+			require(c.wrapper_made == c.wrapper_released && c.upload_made == c.upload_released)
+			require(c.cache_made == c.cache_released && c.device_retained == c.device_released)
+			require(c.state_made == c.state_released && c.pipelines_made == c.pipelines_released)
+			require(c.locks == c.unlocks && c.staging_alloc == c.staging_release)
+			require(c.staging_bytes_allocated == c.staging_bytes_released)
+			require(len(track.allocation_map) == 0)
+			context.temp_allocator = s.temp.backing
+			context.allocator = saved
+			mem.tracking_allocator_destroy(&track)
+		}
+		fmt.println("done")
 	}
-	require(gt.init(&s.f) == .Ok)
-	s.r = gt.renderer(&s.f)
-	require(gt.make_color(&s.f,&s.c,SIZE,.Shared) == .Ok)
-	name,status := gt.device_name(&s.f)
-	require(status == .Ok)
-	fmt.printfln("device %v 1920 1080 %s",pb.COUNTERS,name)
-	delete(name)
-	for path in ([2]pb.Path{.Direct,.Copy}) {
-		for side in ([3]int{1,2,4}) {scene(&s,side,path)}
-	}
-	gt.release_color(&s.c)
-	require(gt.destroy(&s.f) == .Ok)
-	when pb.COUNTERS {
-		c := pb.counters()
-		require(c.input_retained == c.input_released && c.command_retained == c.command_released)
-		require(c.wrapper_made == c.wrapper_released && c.upload_made == c.upload_released)
-		require(c.cache_made == c.cache_released && c.device_retained == c.device_released)
-		require(c.state_made == c.state_released && c.pipelines_made == c.pipelines_released)
-		require(c.locks == c.unlocks && c.staging_alloc == c.staging_release)
-		require(c.staging_bytes_allocated == c.staging_bytes_released)
-		require(len(track.allocation_map) == 0)
-		context.temp_allocator = s.temp.backing
-		context.allocator = saved
-		mem.tracking_allocator_destroy(&track)
-	}
-	fmt.println("done")
 }

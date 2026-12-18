@@ -257,6 +257,106 @@ opt_bench_record :: #force_inline proc(dst: ^i64, start: i64) {
 	}
 }
 
+// Compile-time gated Copy acquisition stall probe for the opt-in benchmark driver only.
+// Compiled out completely in default, shipping and probe-off builds.
+@(private)
+STALL_PROBE :: #config(PIXEL_BUFFER_STALL_PROBE, false)
+
+when STALL_PROBE {
+	Stall_Prep_Mode :: enum u8 {
+		None        = 0,
+		Hit         = 1,
+		Alloc_Empty = 2,
+		Alloc_Evict = 3,
+	}
+
+	Stall_Upload_Path :: enum u8 {
+		None        = 0,
+		Linear_Bulk = 1,
+		Linear_Rows = 2,
+		Tiled       = 3,
+	}
+
+	Stall_Probe_Record :: struct {
+		present:         bool,
+		unpooled:        bool,
+		frame_token:     u64,
+		writes:          u32,
+		resource_t0:     i64,
+		resource_t1:     i64,
+		lock_t0:         i64,
+		lock_t1:         i64,
+		upload_t0:       i64,
+		upload_t1:       i64,
+		unlock_t0:       i64,
+		unlock_t1:       i64,
+		prep_mode:       Stall_Prep_Mode,
+		allocated_fresh: bool,
+		upload_path:     Stall_Upload_Path,
+		width:           u64,
+		height:          u64,
+		src_pitch:       u64,
+		dst_pitch:       u64,
+		has_dst_pitch:   bool,
+		payload_bytes:   u64,
+	}
+
+	@(private)
+	Stall_Probe_State :: struct {
+		now_ns:       proc() -> i64,
+		armed:        bool,
+		frame_token:  u64,
+		upload_path:  Stall_Upload_Path,
+		upload_bytes: u64,
+		record:       Stall_Probe_Record,
+	}
+
+	@(private)
+	stall_probe: Stall_Probe_State
+
+	@(private)
+	stall_probe_mark :: #force_inline proc() -> i64 {
+		if stall_probe.armed && stall_probe.now_ns != nil {
+			return stall_probe.now_ns()
+		}
+		return 0
+	}
+
+	stall_probe_bind_clock :: proc(now_ns: proc() -> i64) {
+		stall_probe = {now_ns = now_ns}
+	}
+
+	stall_probe_unbind :: proc() {
+		stall_probe = {}
+	}
+
+	stall_probe_arm :: proc(frame_token: u64) {
+		stall_probe.armed = true
+		stall_probe.frame_token = frame_token
+		stall_probe.upload_path = .None
+		stall_probe.upload_bytes = 0
+		stall_probe.record = {}
+	}
+
+	stall_probe_consume :: proc() -> Stall_Probe_Record {
+		rec := stall_probe.record
+		stall_probe.armed = false
+		stall_probe.frame_token = 0
+		stall_probe.upload_path = .None
+		stall_probe.upload_bytes = 0
+		stall_probe.record = {}
+		return rec
+	}
+
+	stall_probe_disarm :: proc() {
+		stall_probe.armed = false
+		stall_probe.frame_token = 0
+		stall_probe.upload_path = .None
+		stall_probe.upload_bytes = 0
+		stall_probe.record = {}
+	}
+}
+
 // Returns true when the Nth next acquisition must fail.
 @(private)
 should_fail :: proc "contextless" (counter: ^int) -> bool {

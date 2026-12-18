@@ -1,5 +1,7 @@
 """Allow the checkout's Raven alias, never aliases inside an evidence run."""
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/raven/cli"))
@@ -9,6 +11,15 @@ finally:
     sys.path.pop(0)
 
 
+def project_tool(name):
+    """Resolve the pinned binary before entering a trace or mutation directory."""
+    selected = subprocess.check_output(["mise", "which", name], cwd=Path(__file__).resolve().parents[1], text=True, timeout=30)
+    tool = Path(selected.rstrip("\r\n"))
+    if not tool.is_absolute() or not tool.is_file() or not os.access(tool, os.X_OK):
+        raise ValueError(f"invalid mise executable for {name}: {tool}")
+    return tool
+
+
 def evidence_path(project, value):
     path = Path(value)
     if not path.is_absolute() or any(p in ("", ".", "..") for p in value.split("/")[1:]):
@@ -16,7 +27,12 @@ def evidence_path(project, value):
     project = project.resolve(strict=True)
     local = project / ".raven"
     home = active_home(project)
-    bases = (local, home) if local.exists() else (home,)
+    # Reject a checkout alias retargeted since active_home selected the run.
+    bases = (home,)
+    if local.is_symlink() or local.exists():
+        if not local.is_dir() or not local.samefile(home):
+            raise ValueError("Raven home mismatch")
+        bases = (local, home)
     for base in bases:
         if path.is_relative_to(base) and path != base:
             current = home

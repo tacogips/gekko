@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 
-from check_traces import ROOT, require, run
+from check_traces import ROOT, project_tool, require, run
 
 DIAGNOSTIC = re.compile(
     r"failed assertion|validation (?:error|failure|warning)|\[MTLDebug\w+ [A-Za-z:]+\]|"
@@ -33,7 +33,7 @@ MUTATIONS = {
 
 
 def build(log, cwd, exe, mode):
-    run(log, ["mise", "exec", "--", "odin", "build", "pixel_buffer/region/consumer",
+    run(log, [project_tool("odin"), "build", "pixel_buffer/region/consumer",
               "-vet", "-strict-style", "-warnings-as-errors",
               "-debug" if mode == "debug" else "-o:speed", f"-out:{exe}"], cwd=cwd)
 
