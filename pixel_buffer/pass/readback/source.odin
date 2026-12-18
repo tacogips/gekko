@@ -1,3 +1,4 @@
+#+build darwin
 package main
 
 // A two-by-two opaque blue CPU image. No external file or decoder.
