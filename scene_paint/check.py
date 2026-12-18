@@ -375,15 +375,17 @@ def odin_root(h):
     return h.odin_root
 
 
+# Window composition and in-flight frame retirement are mandatory in every build.
+SCENE_PACKAGES = {"scene_paint", "metal", "ui", "bridge", "text", "window",
+                  "window/backdrop", "window/retirement"}
 CLOSURES = {
-    "package": {"scene_paint", "metal", "ui", "bridge", "text", "window"},
-    "consumer": {"scene_paint/consumer", "scene_paint", "metal", "ui", "bridge", "text", "window"},
-    "smoke": {"scene_paint/smoke", "scene_paint", "metal", "ui", "bridge", "text", "window"},
-    "bench": {"scene_paint/bench", "scene_paint", "metal", "ui", "bridge", "text", "window"},
-    "replay": {"scene_paint/replay", "scene_paint", "metal", "ui", "bridge", "text", "window",
-               "vendor/raven/quint-odin"},
+    "package": SCENE_PACKAGES,
+    "consumer": SCENE_PACKAGES | {"scene_paint/consumer"},
+    "smoke": SCENE_PACKAGES | {"scene_paint/smoke"},
+    "bench": SCENE_PACKAGES | {"scene_paint/bench"},
+    "replay": SCENE_PACKAGES | {"scene_paint/replay", "vendor/raven/quint-odin"},
     # odin test enables dependency tests too. text/interleave_test.odin imports paths.
-    "test": {"scene_paint", "metal", "ui", "bridge", "text", "window", "paths"},
+    "test": SCENE_PACKAGES | {"paths"},
 }
 
 
