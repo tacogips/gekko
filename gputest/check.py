@@ -113,20 +113,22 @@ class Run:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-def run_cmd(run, name, argv, env=None, timeout=900, cwd=None, expect_nonzero=False, expect_ok=True):
+def run_cmd(run, name, argv, env=None, timeout=900, expect_nonzero=False, expect_ok=True):
+    # Resolve mise tools from the checkout. Mutant source and output paths
+    # are absolute and may be in a separate Raven home without mise.toml.
     argv = [str(a) for a in argv]
     e = dict(run.env)
     e.update(env or {})
     log = run.art / f"{name}.log"
     t0 = time.time()
     try:
-        p = subprocess.run(argv, cwd=cwd or ROOT, env=e, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, cwd=ROOT, env=e, capture_output=True, text=True, timeout=timeout)
         code, out, err = p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired as x:
         code, out = 124, (x.stdout.decode() if isinstance(x.stdout, bytes) else x.stdout) or ""
         err = ((x.stderr.decode() if isinstance(x.stderr, bytes) else x.stderr) or "") + f"\nTIMEOUT {timeout}s\n"
     dt = time.time() - t0
-    log.write_text(f"COMMAND {json.dumps(argv)}\nCWD {cwd or ROOT}\nENV_OVERRIDES {json.dumps(env or {})}\n"
+    log.write_text(f"COMMAND {json.dumps(argv)}\nCWD {ROOT}\nENV_OVERRIDES {json.dumps(env or {})}\n"
                    f"---- STDOUT ----\n{out}\n---- STDERR ----\n{err}\nEXIT {code}\nSECONDS {dt:.2f}\n")
     ok = (code != 0) if expect_nonzero else (code == 0)
     records.append({"name": name, "argv": argv, "env_overrides": dict(env or {}), "exit": code, "ok": ok, "seconds": round(dt, 2), "log": str(log)})
@@ -1037,7 +1039,7 @@ def source_control(run, opt, ctrl, vectors, traces, bins):
     binary = root / f"{runner}-control"
     code, _, log = run_cmd(run, f"control-{name}-{opt}-build", ODIN + ["build", root / "gputest" / runner, "-vet",
                                                                       f"-o:{opt}", f"-out:{binary}"],
-                           timeout=900, cwd=root)
+                           timeout=900)
     if code != 0:
         fail(f"control {name}: mutated copy did not compile; compile errors never count as kills ({log})")
         return
@@ -1089,7 +1091,7 @@ def observer_control(run, opt, bins):
     binary = root / "consumer-control"
     code, _, log = run_cmd(run, f"control-observer-{opt}-build", ODIN + ["build", root / "gputest/consumer", "-vet",
                                                                          f"-o:{opt}", f"-out:{binary}"],
-                           timeout=900, cwd=root)
+                           timeout=900)
     if code != 0:
         fail(f"control observer-undercount did not compile ({log})")
         return
