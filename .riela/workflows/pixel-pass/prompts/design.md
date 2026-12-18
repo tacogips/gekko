@@ -1,0 +1,1 @@
+Read .riela/workflows/pixel-pass/README.md in full first. Write pixel_buffer/pass/design.md only. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.

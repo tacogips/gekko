@@ -57,7 +57,16 @@ native_of :: proc(p: ^Pool) -> ^Native {
 
 // Owner and reentry guard. A bound pool must be used at its own address on its own thread.
 @(private)
-enter :: proc(p: ^Pool) -> (st: Status, n: ^Native) {
+enter :: proc(p: ^Pool) -> (Status, ^Native) {
+	if tls_in_pass {
+		if p == nil || (p.self != nil && (p.self != p || p.thread != thread_id())) {return .Owner, nil}
+		return .Busy, nil
+	}
+	return enter_admitted(p)
+}
+
+@(private)
+enter_admitted :: proc(p: ^Pool) -> (st: Status, n: ^Native) {
 	if p == nil {return .Owner, nil}
 	if p.self != nil && (p.self != p || p.thread != thread_id()) {return .Owner, nil}
 	if p.busy {return .Busy, nil}
@@ -91,6 +100,10 @@ init :: proc(p: ^Pool, r: ^gpu.Renderer, capacity: int, allocator := context.all
 		if p.self != p || p.thread != thread_id() {return .Owner}
 		return .Busy
 	}
+	if tls_in_pass {return .Busy}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	p.self = p
 	p.thread = thread_id()
 	p.busy = true
@@ -214,9 +227,12 @@ rollback_init :: proc(n: ^Native, failed_at: u8) {
 // Refuses while any slot is live. Returns Ok once resources are released or when empty.
 destroy :: proc(p: ^Pool) -> Status {
 	if p == nil {return .Owner}
+	if p.self != nil && (p.self != p || p.thread != thread_id()) {return .Owner}
+	if tls_in_pass || p.busy {return .Busy}
 	if p.self == nil {return .Ok}
-	if p.self != p || p.thread != thread_id() {return .Owner}
-	if p.busy {return .Busy}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	p.busy = true
 	clear_all := false
 	defer {
@@ -606,6 +622,9 @@ import_copy :: proc(n: ^Native, input: rawptr, w, h, pitch: u64, slot: u32, gen:
 acquire :: proc(p: ^Pool, source: Buffer, policy: Policy = .Direct_Only) -> (Image, Status) {
 	st, n := enter(p)
 	if st != .Ok {return {}, st}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	defer leave(p)
 	NS.scoped_autoreleasepool()
 
@@ -732,6 +751,9 @@ retire_slot :: proc(n: ^Native, i: int, fx: dec.Effects) {
 cancel :: proc(p: ^Pool, t: Ticket) -> Status {
 	st, n := enter(p)
 	if st != .Ok {return st}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	defer leave(p)
 	NS.scoped_autoreleasepool()
 	step := dec.Step {
@@ -749,6 +771,9 @@ cancel :: proc(p: ^Pool, t: Ticket) -> Status {
 poll :: proc(p: ^Pool, t: Ticket) -> Status {
 	st, n := enter(p)
 	if st != .Ok {return st}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	defer leave(p)
 	NS.scoped_autoreleasepool()
 	step := dec.Step {
@@ -774,15 +799,17 @@ draw_preflight :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Co
 }
 
 @(private)
-observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, size: ^[2]u64) -> dec.Draw_Fail {
+observe_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, size: ^[2]u64, active: ^Scope = nil) -> dec.Draw_Fail {
 	if u8(alpha) > u8(Alpha.Premultiplied) || r == nil || cmd == nil || target == nil {return .Input}
 	if !gpu.ready(r) || faults.device_mixup || gpu.borrow_device(r) != n.device ||
-	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) || !gpu.owns_texture(r, lease.texture) {
+	   !gpu.owns_command(r, cmd) || !gpu.owns_texture(r, target) || !gpu.owns_texture(r, lease.texture) ||
+	   (active != nil && !gpu.owns_encoder(r, active.enc)) {
 		return .Device
 	}
 	if cmd->status() != .NotEnqueued {return .Phase}
 	w, h := u64(target->width()), u64(target->height())
 	if w < 1 || w > u64(dec.MAX_AXIS) || h < 1 || h > u64(dec.MAX_AXIS) {return .Target}
+	if active != nil && active.options.pixels != ([2]int{int(w), int(h)}) {return .Target}
 	if gpu.check_overlay(r, cmd, target, {int(w), int(h)}) != .None {return .Target}
 	if target->arrayLength() != 1 {return .Target}
 	if size != nil {size^ = {w, h}}
@@ -819,6 +846,9 @@ draw_region :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, ta
 draw_impl :: proc(p: ^Pool, t: Ticket, r: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, alpha: Alpha, region: Region, full: bool) -> (Status, bool) {
 	st, n := enter(p)
 	if st != .Ok {return st, false}
+	old_pool := tls_in_pool
+	tls_in_pool = true
+	defer tls_in_pool = old_pool
 	defer leave(p)
 	NS.scoped_autoreleasepool()
 	ticket := to_dec_ticket(t)
@@ -876,6 +906,12 @@ encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comma
 		bump(&totals.encoder_ends)
 	}
 	if !gpu.owns_encoder(r, enc) || should_fail(&faults.encoder_foreign) {return .Device}
+	emit_region(n, lease, enc, alpha, plan)
+	return .None
+}
+
+@(private)
+emit_region :: #force_inline proc(n: ^Native, lease: ^Lease, enc: ^gpu.Encoder, alpha: Alpha, plan: dec.Region_Plan) {
 	pipeline := n.straight if alpha == .Straight else n.premultiplied
 	enc->setScissorRect({NS.UInteger(plan.x), NS.UInteger(plan.y), NS.UInteger(plan.width), NS.UInteger(plan.height)})
 	params := Region_Uniforms {
@@ -889,5 +925,4 @@ encode_draw :: proc(n: ^Native, lease: ^Lease, r: ^gpu.Renderer, cmd: ^gpu.Comma
 	enc->setFragmentBytes(([^]byte)(&params)[:size_of(params)], 0)
 	enc->drawPrimitives(.Triangle, 0, 3)
 	bump(&totals.draw_calls)
-	return .None
 }
