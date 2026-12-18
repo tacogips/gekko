@@ -347,3 +347,41 @@ new packages, native debug+speed readback (modes 5–7 incl. stages 1–2 and
 kind 6), pristine/mutant/restored controls, mutations, benchmark paired
 timing, and the parent region regression audited from its own fresh
 evidence. The `9asmx87e` evidence above must not be reused for approval.
+
+## Integration run on Apple M4, 2026-12-18
+
+Revision `7af3f8e` combines the window branch with `a9509ef`. Neon
+approved the integration harness changes. This is a scoped verification
+record. The complete lifecycle workflow requires its own fresh result.
+
+* `mise run verify:packages` passed, including the Darwin import audit
+  over 171 production files.
+* `mise exec -- python -B -m unittest discover -s pixel_buffer/pass -p 'test_*.py'`
+  passed 90 tests. The 15 workflow fixtures accepted the two valid
+  layouts and rejected the 13 invalid cases.
+* Both debug and speed runs of `native_controls.py native` used Metal API
+  and GPU validation. Both checked 256 matrix scenes, 119,680 pixels,
+  512 video draws, 768 host draws and 3,840 overlap samples. Maximum
+  channel error was one. The separate nine-mode probe checked 240 pixels.
+  The two IOSurface rejection paths each opened and ended an encoder,
+  without issuing a draw or retaining the command. The importer total
+  was 523. Destroy refused a live slot without releasing its buffer.
+  Allocator reentry on final pool destruction observed Busy.
+* `native_controls.py controls` verified each clean build, detected
+  the designated incorrect pixel and verified the restored source.
+  Overlap failed at scene 128, pixel (6,1), channel 0 with 45 instead
+  of 68. Restore failed at scene 0, pixel (8,3), channel 2 with 74
+  instead of 204. Order failed at the same pixel, channel 0 with 0
+  instead of 49.
+
+To reproduce the last two checks, run from the checkout root after
+`mise run build:raven` with a fresh evidence directory.
+
+```sh
+set -eu
+home=$(.raven/raven home)
+out=$(mktemp -d "$home/pass-integration.XXXXXXXX")
+for mode in native controls; do
+  mise exec -- python -B pixel_buffer/pass/native_controls.py "$mode" "$out/$mode"
+done
+```
