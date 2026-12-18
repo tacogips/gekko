@@ -25,8 +25,14 @@ class Fail(Exception):
 
 
 def tool(name):
-    found = shutil.which(name)
-    return [found] if found else ['mise', 'exec', '--', name]
+    # Resolve with the checkout's mise config, even when a control runs
+    # in an isolated copy outside the checkout or PATH has an elan shim.
+    executable = subprocess.check_output(
+        ["mise", "which", name], cwd=ROOT, text=True, timeout=30
+    ).strip()
+    if not Path(executable).is_absolute() or not os.access(executable, os.X_OK):
+        raise Fail(f"missing pinned tool: {name}")
+    return [executable]
 
 
 class Controls:
@@ -67,10 +73,11 @@ class Controls:
         shutil.copytree(ROOT / 'vendor' / 'raven' / 'quint-odin', qdir, ignore=ignore)
         return dest
 
-    def window_test(self, src, label, expect=0):
+    def window_test(self, src, label, expect=0, target=None):
         out_bin = self.bin / (label + '-window')
         return self.run(tool('odin') + ['test', 'window', '-vet', '-o:none',
                                         '-define:ODIN_TEST_INLINE=true',
+                                        *(['-define:ODIN_TEST_NAMES=' + target] if target else []),
                                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
                                         '-out:' + str(out_bin)],
                         src, label + '-window', expect=expect)
@@ -109,7 +116,7 @@ class Controls:
         for (p, d, n, t, op, late, ready) in tuples:
             lines.append(f'#eval Retirement.vector {p} {d} {t} {op} {n} {late} {ready}')
         driver.write_text('\n'.join(lines) + '\n')
-        _, out, _ = self.run(tool('lean') + [str(driver)], self.ev, 'lean-vectors')
+        _, out, _ = self.run(tool('lean') + [str(driver)], ROOT, 'lean-vectors')
         lean_rows = []
         for line in out.splitlines():
             nums = re.findall(r'-?\d+', line)
@@ -198,7 +205,7 @@ main :: proc() {
             out_file = traces / (name + '.itf.json')
             rc, out, _ = self.run(tool('quint') + ['run', spec, '--run', name,
                                                   '--out-itf', str(out_file)],
-                                  self.ev, 'quint-' + name, expect=None)
+                                  ROOT, 'quint-' + name, expect=None)
             if rc == 0 and out_file.exists():
                 _, rout, _ = self.run([str(self.replay_bin), str(out_file)],
                                       self.ev, 'replay-' + name)
@@ -213,7 +220,7 @@ main :: proc() {
                                       '--max-samples', '1', '--n-traces', '1',
                                       '--max-steps', '60', '--seed', '12345',
                                       '--out-itf', str(pattern), '--verbosity', '1'],
-                       self.ev, 'quint-seeded')
+                       ROOT, 'quint-seeded')
             found = sorted(traces.glob('seeded-*.itf.json'))
             if not found:
                 raise Fail('quint produced no seeded trace to replay')
@@ -261,28 +268,30 @@ main :: proc() {
         path.write_text(text.replace(anchor, replacement, 1))
         return work
 
+    def reject_mutant(self, work, label, target, reason):
+        # A missing completion is intentionally permanent. Running unrelated
+        # blocking-window tests on this mutant would wait for it forever.
+        rc, out, log = self.window_test(work, label, expect=None, target=target)
+        expected = r'^ - window\.' + re.escape(target) + r'\s+' + re.escape(reason) + r'\s*$'
+        if (rc != 1 or not re.search(expected, out, re.M) or
+                not re.search(r'^Finished 1 test in .* The test failed\.$', out, re.M)):
+            raise Fail(f'{label} did not fail its designated assertion; see {log}')
+        print(f'{label} caught by {target}', flush=True)
+
     def mutations(self, src):
         # 1. Premature renderer release: treat positive debt as zero in the
         # initial drain, bypassing the host-debt gate.
         anchor1 = 'if obs.remaining == 0 {\n\t\t\tready := ret_reconcile(o, obs.snap)'
         work1 = self.mutate('mut-premature', 'window/retained.odin', anchor1,
                             'if true {\n\t\t\tready := ret_reconcile(o, obs.snap)', src)
-        rc, out, log = self.window_test(work1, 'mut-premature', expect=None)
-        if rc == 0 or 'retained_budget_zero_pending_until_late_completion' not in out:
-            raise Fail(f'premature-release mutation not caught by its targeted test; see {log}')
-        if 'All tests were successful' in out:
-            raise Fail(f'premature-release mutation unexpectedly passed; see {log}')
-        print('mutation premature-release caught by retained_budget_zero_pending_until_late_completion', flush=True)
+        self.reject_mutant(work1, 'mut-premature', 'retained_budget_zero_pending_until_late_completion',
+                           'expected rep.status to be Pending, got Done')
         # 2. Missing late completion: gpu_record stops publishing `finished`.
         anchor2 = 'intrinsics.atomic_add_explicit(&s.finished, 1, .Release)'
         work2 = self.mutate('mut-late', 'window/frame.odin', anchor2,
                             '/* control mutation: finished deliberately not incremented */', src)
-        rc, out, log = self.window_test(work2, 'mut-late', expect=None)
-        if rc == 0 or 'retained_never_completing_across_turns_then_discharge' not in out:
-            raise Fail(f'missing-late-completion mutation not caught by its targeted test; see {log}')
-        if 'All tests were successful' in out:
-            raise Fail(f'missing-late-completion mutation unexpectedly passed; see {log}')
-        print('mutation missing-late-completion caught by retained_never_completing_across_turns_then_discharge', flush=True)
+        self.reject_mutant(work2, 'mut-late', 'retained_never_completing_across_turns_then_discharge',
+                           'expected done.status to be Done, got Pending')
 
     def restored(self, src):
         work = self.ev / 'restored' / 'src'
