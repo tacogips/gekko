@@ -49,24 +49,23 @@ def check_isolation(log):
         raise ValueError('no portable backdrop sources')
     for path in sources:
         text = path.read_text()
-        if re.search(r'(?m)^\s*foreign\s+import\b|["\x60](?:vendor:darwin|core:sys/darwin|framework:|system:)|\.framework["\x60]', text):
+        if re.search(r'\bforeign\s+import\b|["\x60](?:vendor:darwin|core:sys/darwin|framework:|system:)|\.framework["\x60]', text):
             raise ValueError('native import in ' + path.name)
     print('Portable backdrop sources checked:', len(sources), file=log)
     output = run(log, ['python', '-B', scripts+'deps.py', PKG, '--forbid-tests-under', PKG])
-    directories = set(output.splitlines())
-    if PKG not in directories or 'window' in directories:
-        raise ValueError('missing portable package or dependency on parent window')
+    if output.splitlines() != [PKG]:
+        raise ValueError(f'unexpected portable package closure: {output!r}')
     run(log, ['python', '-B', scripts+'darwin_imports.py', '.'],
         r'^Darwin imports checked in [1-9]\d* production files$')
 
 
 MUTATIONS = {
-    'alpha': 'arithmetic_bounds_and_bytes',
-    'ownership': 'setup_plans_and_snapshot',
-    'protocol': 'backdrop_alpha_text_client_class_ime_round_trip',
-    'snapshot-gate': 'snapshot_gate_counterexamples',
-    'blend-rejection': 'blend_rejection_counterexamples',
-    'byte-round': 'byte_oracle_ties_and_bounds',
+    'alpha': ('backdrop', 'arithmetic_bounds_and_bytes'),
+    'ownership': ('backdrop', 'setup_plans_and_snapshot'),
+    'protocol': ('window', 'backdrop_alpha_text_client_class_ime_round_trip'),
+    'snapshot-gate': ('backdrop', 'snapshot_gate_counterexamples'),
+    'blend-rejection': ('backdrop', 'blend_rejection_counterexamples'),
+    'byte-round': ('backdrop', 'byte_oracle_ties_and_bounds'),
 }
 
 
@@ -76,7 +75,7 @@ def check_mutations(directory):
     cursor = -1
     counts = {}
 
-    def report(label, status, target=None):
+    def report(package, label, status, target=None):
         nonlocal cursor
         entries = [(i, line) for i, line in enumerate(events) if line.startswith(label + ': exit ')]
         if len(entries) != 1 or entries[0][0] <= cursor or entries[0][1] != f'{label}: exit {status}':
@@ -96,16 +95,15 @@ def check_mutations(directory):
         ending = r'[1-9]\d* tests? failed\.' if status else r'All tests were successful\.'
         if len(summaries) != 1 or not re.fullmatch(r'Finished [1-9]\d* tests? in .+\. ' + ending, summaries[0]):
             raise ValueError(f'invalid test summary for {label}')
-        package = 'window' if label == 'staged-baseline-window' or label.startswith('protocol-') else 'backdrop'
         count = int(summaries[0].split()[1])
         if counts.setdefault(package, count) != count:
             raise ValueError(f'test count changed for {label}')
 
     for package in ('backdrop', 'window'):
-        report('staged-baseline-' + package, 0)
-    for name, target in MUTATIONS.items():
-        report(name + '-mutation-mutated', 1, target)
-        report(name + '-mutation-restored', 0)
+        report(package, 'staged-baseline-' + package, 0)
+    for name, (package, target) in MUTATIONS.items():
+        report(package, name + '-mutation-mutated', 1, target)
+        report(package, name + '-mutation-restored', 0)
 
 
 def verify(base, log, prove):

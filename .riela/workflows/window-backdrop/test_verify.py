@@ -31,11 +31,13 @@ class Admission(unittest.TestCase):
         with patch.object(verify, 'run', return_value='window/backdrop\n') as run:
             verify.check_isolation(self.log)
             self.assertEqual(run.call_count, 2)
-            for dirs in ('', 'window/backdrop/consumer\n', 'window\nwindow/backdrop\n'):
+            for dirs in ('', 'window/backdrop\nwindow/backdrop/consumer\n',
+                         'window/backdrop\nscene_paint\n', 'window\nwindow/backdrop\n'):
                 run.return_value = dirs
-                with self.assertRaisesRegex(ValueError, 'dependency on parent'):
+                with self.assertRaisesRegex(ValueError, 'unexpected portable package closure'):
                     verify.check_isolation(self.log)
             for line in ('import "core:sys/darwin/Foundation"', 'import NS "vendor:darwin/Foundation"',
+                         '@(private) foreign import lib "libfoo.dylib"',
                          'foreign import ns "system:objc"', 'import "framework:AppKit"'):
                 file.write_text(line)
                 with self.assertRaisesRegex(ValueError, 'native import'):
@@ -49,7 +51,7 @@ class Admission(unittest.TestCase):
             (self.root / (label + '.log')).write_text(text)
         record('staged-baseline-backdrop')
         record('staged-baseline-window')
-        for name, target in verify.MUTATIONS.items():
+        for name, (_, target) in verify.MUTATIONS.items():
             record(name + '-mutation-mutated', 1,
                    f'[ERROR] --- [time] [a_test.odin:32:{target}()] wrong value\nFinished 12 tests in 11ms. 1 test failed.')
             record(name + '-mutation-restored')
