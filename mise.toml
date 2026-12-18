@@ -115,7 +115,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer"]
+depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
 
 [tasks."test:ui"]
 depends = ["build:raven"]
@@ -278,3 +278,11 @@ run = "python -B vendor/raven/cli/build_paths.py --project ."
 
 [tasks."builds:migrate"]
 run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+
+[tasks."verify:pass-lifetime"]
+description = "Check scoped encoder lifetime against Lean and Quint in both Odin builds"
+depends = ["build:raven"]
+run = [
+  "python -B pixel_buffer/pass/lifetime/verify.py",
+  "python -B pixel_buffer/pass/lifetime/verify_traces.py",
+]

@@ -19,8 +19,12 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
-base.mkdir(exist_ok=True)
+setup = subprocess.run(["mise", "run", "builds:prepare"], env=dict(os.environ, MISE_JOBS="1"),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+if setup.returncode:
+    print(json.dumps(dict(passed=False, error=setup.stdout)))
+    raise SystemExit(1)
+base = (root / ".raven").resolve(strict=True)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/check.py']]
 regression = ['mise', 'run', 'verify:pixel-buffer']
@@ -36,7 +40,7 @@ with log.open("w") as out:
                 env["GEKKO_PASS_EVIDENCE"] = str(evidence)
                 print("evidence", evidence, file=out)
             print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
+            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=18000 if index else 8200).returncode
             print("exit", status, file=out, flush=True)
             if status:
                 break

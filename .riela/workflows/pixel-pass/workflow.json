@@ -95,7 +95,8 @@
           "toStepId": "implement",
           "label": "!(passed)"
         }
-      ]
+      ],
+      "timeoutMs": 36000000
     },
     {
       "id": "review",
