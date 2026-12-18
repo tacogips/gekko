@@ -5,6 +5,7 @@ package main
 // through public Gekko handles and has no access to the importer's ledger.
 import CF "core:sys/darwin/CoreFoundation"
 import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
 import pb "../../"
 
 foreign import cv "system:CoreVideo.framework"
@@ -116,3 +117,12 @@ release :: proc(s: ^Source) -> bool {
 
 // Preserve the deferred drain at the frame call site.
 fixture_autoreleasepool :: NS.scoped_autoreleasepool
+
+objc_class_name :: proc(obj: rawptr) -> string {
+	if obj == nil {return "<nil>"}
+	return string(ObjC.class_getName(ObjC.object_getClass(ObjC.id(obj))))
+}
+
+source_has_iosurface :: proc(s: ^Source) -> bool {
+	return s != nil && s.buf != nil && CVPixelBufferGetIOSurface(s.buf) != nil
+}
