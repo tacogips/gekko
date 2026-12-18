@@ -280,3 +280,62 @@ retirement_independent_directed_replay_traces :: proc(t: ^testing.T) {
 	if !ind_expect_step(t, &e, sample(0, true, true), State{phase = .Releasing, debt = 0, timed = false}, .Release, "D expiry on zero sample") { return }
 	if !ind_expect_step(t, &e, returned(), State{phase = .Done, debt = 0, timed = false}, .Destroy, "D destroy untimed") { return }
 }
+
+@(test)
+retirement_independent_replay_jump_to_zero_and_regress_after_zero :: proc(t: ^testing.T) {
+	// Trace E: all remaining work finishes between two samples (3 -> 0
+	// directly), then a regressing sample arrives after debt reached
+	// zero. Hand-derived from the Lean gates: the stale sample is ignored
+	// outright, and the zero samples preserve the latched timed bit.
+	e := start(3)
+	if !ind_expect_step(t, &e, sample(3, true, true), State{phase = .Waiting, debt = 3, timed = true}, .Hold, "E expiry at full debt") { return }
+	if !ind_expect_step(t, &e, sample(0, false, false), State{phase = .Waiting, debt = 0, timed = true}, .Hold, "E jump straight to zero keeps timed") { return }
+	if !ind_expect_step(t, &e, sample(1, true, true), State{phase = .Waiting, debt = 0, timed = true}, .Hold, "E regress after zero is stale") { return }
+	if !ind_expect_step(t, &e, sample(max(u32), false, true), State{phase = .Waiting, debt = 0, timed = true}, .Hold, "E max after zero is stale") { return }
+	if !ind_expect_step(t, &e, sample(0, true, true), State{phase = .Releasing, debt = 0, timed = true}, .Release, "E zero consent releases timed") { return }
+	if !ind_expect_step(t, &e, sample(0, false, true), State{phase = .Releasing, debt = 0, timed = true}, .Hold, "E sample while releasing holds") { return }
+	if !ind_expect_step(t, &e, returned(), State{phase = .Done, debt = 0, timed = true}, .Destroy, "E returned destroys") { return }
+	if !ind_expect_step(t, &e, returned(), State{phase = .Done, debt = 0, timed = true}, .Hold, "E second returned holds") { return }
+}
+
+@(test)
+retirement_independent_releasing_debt_preserved_and_done_terminal :: proc(t: ^testing.T) {
+	// Defensive, unreachable-from-`start` states (the differential vectors
+	// generate them as inputs): a Releasing state carrying nonzero debt
+	// ignores every sample, and Returned destroys while preserving the
+	// stored debt and timed bit exactly. Done is terminal at any debt.
+	s := State{phase = .Releasing, debt = 3, timed = true}
+	if !ind_expect_step(t, &s, sample(0, false, true), State{phase = .Releasing, debt = 3, timed = true}, .Hold, "releasing zero sample holds") { return }
+	if !ind_expect_step(t, &s, sample(2, true, true), State{phase = .Releasing, debt = 3, timed = true}, .Hold, "releasing positive sample holds") { return }
+	if !ind_expect_step(t, &s, returned(), State{phase = .Done, debt = 3, timed = true}, .Destroy, "releasing returned destroys preserving debt") { return }
+	if !ind_expect_step(t, &s, sample(0, true, true), State{phase = .Done, debt = 3, timed = true}, .Hold, "done sample holds") { return }
+	if !ind_expect_step(t, &s, returned(), State{phase = .Done, debt = 3, timed = true}, .Hold, "done returned holds") { return }
+	d := State{phase = .Done, debt = max(u32), timed = false}
+	if !ind_expect_step(t, &d, sample(0, true, true), State{phase = .Done, debt = max(u32), timed = false}, .Hold, "done at max debt sample holds") { return }
+	if !ind_expect_step(t, &d, returned(), State{phase = .Done, debt = max(u32), timed = false}, .Hold, "done at max debt returned holds") { return }
+}
+
+@(test)
+retirement_independent_delay_monotone_and_saturating :: proc(t: ^testing.T) {
+	// Lean `delay` is min(1ms, budget - elapsed) with saturating Nat
+	// subtraction, hence nonincreasing in elapsed and pinned at the cap
+	// whenever at least 1ms remains. The elapsed list is ascending and
+	// stays far from i64 overflow of budget - elapsed.
+	elapseds := ([10]i64{-4_000_000_000_000, -1, 0, 1, 999_999, 1_000_000, 1_000_001, 2_000_000, 5_000_000_000, 5_000_000_001})
+	for budget in ([3]i64{0, 2_000_000, 5_000_000_000}) {
+		prev: i64 = max(i64)
+		for elapsed in elapseds {
+			d := delay(budget, elapsed, 5000)
+			if !testing.expectf(t, d <= prev, "delay(%d,%d) = %d increased from %d", budget, elapsed, d, prev) { return }
+			prev = d
+			if elapsed <= budget - 1_000_000 {
+				if !testing.expect_value(t, d, i64(1_000_000)) { return }
+			}
+			if elapsed >= budget {
+				if !testing.expect_value(t, d, i64(0)) { return }
+			}
+		}
+	}
+	// Slot exhaustion dominates even a hugely negative elapsed.
+	testing.expect_value(t, delay(5_000_000_000, -4_000_000_000_000, 0), i64(0))
+}
