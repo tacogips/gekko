@@ -21,3 +21,11 @@ of SHA-256 of the canonical absolute checkout path. Never hardcode a checkout
 name in the build root. For isolated runs use `mktemp -d "$root/run.XXXXXXXX"`.
 Point TMPDIR, TMP and TEMP at that private run directory and clean up only
 that run on exit. Keep Raven traces and verification binaries under `.raven`.
+
+Coordinator audit: the first batch ADOPT output in layer-batch.iwdfi5n0
+used a changed percentile test. It is invalid. Do not accept this run.
+design.md lines 473,476,478-479 require per-frame paired deltas, and
+unconditional pooled limits. Never replace them with per-round medians,
+a majority condition or a host load exception. Keep those only as
+diagnostics. Coordinator is restoring the required checks. Optimize
+implementation and retest without changing acceptance rules.
