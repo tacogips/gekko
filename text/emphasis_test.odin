@@ -966,33 +966,39 @@ STEP 20 op=destroy arg=0 arg2=0
 	if !testing.expect(t, path != "", "EMPHASIS_TRACE_MANIFEST is required (run text/emphasis/check.py)") {
 		return
 	}
-	// The manifest lists `<script> <observed-output>` path pairs, one per line.
+	// Only trace IDs cross the manifest boundary. Both files live beside it.
+	dir := os.dir(path)
+	if dir == "" {dir = "."}
 	mdata, merr := os.read_entire_file(path, context.temp_allocator)
 	if !testing.expectf(t, merr == nil && len(mdata) > 0, "manifest %s unreadable or empty", path) {
 		return
 	}
 	total, scripts := 0, 0
+	seen_ids := make(map[string]bool, context.temp_allocator)
 	mtext := string(mdata)
 	for entry in strings.split_lines_iterator(&mtext) {
-		if len(strings.trim_space(entry)) == 0 {
-			continue
+		if entry == "" {continue}
+		for ch in entry {
+			valid := 'A' <= ch && ch <= 'Z' || 'a' <= ch && ch <= 'z' ||
+			         '0' <= ch && ch <= '9' || ch == '_' || ch == '-'
+			if !testing.expectf(t, valid, "malformed trace ID %q", entry) {return}
 		}
-		pair := strings.split(entry, " ", context.temp_allocator)
-		if !testing.expectf(t, len(pair) == 2, "malformed manifest line %q", entry) {
-			return
-		}
-		sdata, serr := os.read_entire_file(pair[0], context.temp_allocator)
-		if !testing.expectf(t, serr == nil && len(sdata) > 0, "script %s unreadable or empty", pair[0]) {
+		if !testing.expectf(t, !seen_ids[entry], "repeated trace ID %q", entry) {return}
+		seen_ids[entry] = true
+		script_path := fmt.tprintf("%s/%s.script", dir, entry)
+		observed := fmt.tprintf("%s/%s.obs", dir, entry)
+		sdata, serr := os.read_entire_file(script_path, context.temp_allocator)
+		if !testing.expectf(t, serr == nil && len(sdata) > 0, "script %s unreadable or empty", script_path) {
 			return
 		}
 		ob: strings.Builder
 		strings.builder_init(&ob, context.temp_allocator)
 		n, sok := et_replay_script(t, string(sdata), &ob)
-		if !testing.expectf(t, sok && n > 0, "script %s failed after %d steps", pair[0], n) {
+		if !testing.expectf(t, sok && n > 0, "script %s failed after %d steps", script_path, n) {
 			return
 		}
-		werr := os.write_entire_file(pair[1], transmute([]byte)strings.to_string(ob))
-		if !testing.expectf(t, werr == nil, "writing %s failed", pair[1]) {
+		werr := os.write_entire_file(observed, transmute([]byte)strings.to_string(ob))
+		if !testing.expectf(t, werr == nil, "writing %s failed", observed) {
 			return
 		}
 		total += n

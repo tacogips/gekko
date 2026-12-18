@@ -350,12 +350,15 @@ def parse_obs(text):
 
 
 def write_manifest(h, traces):
-    tdir = h.evidence / "quint" / "scripts"
+    # Exercise a path with spaces even on a checkout whose Raven home has none.
+    tdir = h.evidence / "quint" / "trace scripts"
     tdir.mkdir(exist_ok=True)
-    manifest = h.evidence / "quint" / "manifest.txt"
+    manifest = tdir / "manifest.txt"
     expected = {}
     lines = []
     for name, path in traces:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name) or name in lines:
+            raise Gate(f"invalid or repeated trace ID {name!r}")
         steps = itf_steps(path)
         if len(steps) < 2:
             raise Gate(f"trivial trace {name}")
@@ -364,7 +367,7 @@ def write_manifest(h, traces):
             f"STEP {i} op={op} arg={a} arg2={a2}\n" for i, op, a, a2, _ in steps))
         for i, _, _, _, exp in steps:
             expected[(name, i)] = exp
-        lines.append(f"{script} {tdir / (name + '.obs')}")
+        lines.append(name)
     manifest.write_text("\n".join(lines) + "\n")
     return manifest, expected, tdir
 
