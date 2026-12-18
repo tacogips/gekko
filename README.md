@@ -87,6 +87,16 @@ Use [text.encode_composite](text/composite-design.md) for background quads
 followed by text in one render pass. Run `mise run bench:composite` for the
 paired workloads and see the [device checks](text/composite-tests.md).
 
+## Metal video transfers
+
+Run `mise run verify:copy-stalls` on a Mac with a Metal device. This check
+also runs in `mise run test`. It compares direct imports and software uploads
+using the same 1080p image. The task prints a Raven evidence directory.
+Open its `verify.log` and follow the `Evidence` line to `summary.md` and
+`report.json`. For a slow frame, compare the upload, wait and GPU times on
+that frame. GPU work can overlap the wait. The check validates accounting
+and image equality without a machine-specific latency threshold.
+
 ## Offscreen surfaces
 
 Use [surface](surface/implementation.md) to render into a reusable color
