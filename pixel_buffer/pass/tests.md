@@ -113,9 +113,12 @@ Traced in [readback/main.odin](readback/main.odin) against
 - Mode 6: foreign same-device renderer rejected `.Device` at open (wrong
   queue owns no command) and `.Owner` at paint admission without latching;
   wrong-format, missing-render-target, memoryless, multisample, 2D-array,
-  texture-view, and mismatched-pixels targets all `.Target` before the
-  real mixed pass; completed command via `with_completed_command` is
-  `.Phase` at open and the expired borrow `.Closed` at paint.
+  texture-view, buffer-backed, and mismatched-pixels targets all `.Target`
+  before the real mixed pass; a `RenderTarget`-capable IOSurface texture
+  aliasing a Direct ticket's surface opens a scope but its visible and
+  clipped-away draws are `.Target` with the ticket left Ready; completed
+  command via `with_completed_command` is `.Phase` at open and the expired
+  borrow `.Closed` at paint.
 - Mode 7: pool destroy + re-init at the same embedded address issues a new
   epoch; new ticket draws visibly first, then the pre-replacement ticket is
   `.Owner` at the ticket gate before its empty clip can skip; discard then
@@ -306,11 +309,11 @@ Per this worker's instructions no executable tests were run here
   and `scoped_clip_vector/main.odin` emit all 14 fields (index, status,
   visible, x, y, w, h, and the six `Region_Axis` u/v fields). Family sizes
   re-derived: A 6×6×3=108, B 5×3×8=120, C 10×9=90, D 10×6×2=120, E 200,
-  F slot limits (capacities 0/1/16/17 × slots 0/1/16/17/`max(u32)`, minus
-  the documented `(17,16)` omission) = 19; total exactly 657.
+  F slot limits (capacities 0/1/16/17 × slots 0/1/16/17/`max(u32)`, full
+  grid with no omission) = 20; total exactly 658.
   [verify_scoped_clip.py](lifetime/verify_scoped_clip.py) enforces
-  `EXPECTED_CASES = 657` with a complete 0..656 key inventory, and
-  [check.py](check.py) requires the literal `657` for both builds.
+  `EXPECTED_CASES = 658` with a complete 0..657 key inventory, and
+  [check.py](check.py) requires the literal `658` for both builds.
   [boundaries.py](boundaries.py) `PACKAGES` includes
   `lifetime/scoped_clip_vector` and `lifetime/scoped_pool_consumer`, and
   `PRIVATE` includes the nine seam/counter symbols.
@@ -331,7 +334,7 @@ the mode 3/mode 4 `damage_body` structure and mode table, the capability
 phase set and foreign-renderer probes, `tls_in_pool = true` inside both
 `pool.odin` `cancel` and `destroy`, mode 5 stages 1–2 and kind 6 in the
 readback consumer/fixture, the boundary `PACKAGES`/`PRIVATE` additions,
-and the exact-657 gate (rejecting a `\d+` regression). No gate was
+and the exact-658 gate (rejecting a `\d+` regression). No gate was
 weakened. [check.py](check.py) `run_python_tests` exact patterns updated:
 `Ran 89 tests` (pass dir) + `Ran 24 tests` (lifetime) = 113 total. Static
 method counts verified by inspection: 89 pass-dir, 24 lifetime,
@@ -385,3 +388,120 @@ for mode in native controls; do
   mise exec -- python -B pixel_buffer/pass/native_controls.py "$mode" "$out/$mode"
 done
 ```
+## Latest visit: mode-5 stage-2 destroy probe corrected (static audit)
+
+Latest diagnostics inspected, not reused for approval:
+[.raven/pixel-pass-check.log](../../.raven/pixel-pass-check.log) and
+`.raven/pixel-pass.6ZiahWXv/debug.log` — provenance through `python`
+passed (including the 658-case scoped-clip differential in both builds
+and `Ran 89` + `Ran 24`); `debug` failed only at the `gpu` test with
+`no Metal device available` (sandbox block, exit 1, `incomplete.log`
+present, no manifest), before `test_pass_private` could run. That is the
+§8/§9 sandbox block, not a code failure in the stages that ran.
+
+Auditing every stage after `debug` against its producer found one
+genuine defect that would have failed the never-reached `native` stage
+on the verify node: readback mode 5, stage 2 required
+`pb.destroy(&probe_pool) == .Ok` with a live Ready slot and required the
+release callback to fire inside destroy. But [apply_destroy](../decisions/decisions.odin)
+rejects `.Busy` while any slot is non-`Vacant`, and `pool.destroy`
+releases only pool obligations (cache/pipelines/device), never a live
+slot's input retain — only retirement (`cancel`/`poll`) does. The probe
+could never pass as written.
+
+Fix in [readback/main.odin](readback/main.odin) (fixture only, no
+production change, fixture totals unchanged — no `gt` command added):
+stage 2 now requires `destroy == .Busy` and `!release_destroy_ok`
+(callback unfired during the refused destroy), then `release_stage = 1`
+and a `cancel` that fires the callback observing `.Busy` under
+`tls_in_pool`, then `destroy == .Ok` on the vacant pool. Stage 1 is
+unchanged. A force-retiring destroy mutation would now fail (callback
+fires during destroy); removing `tls_in_pool` from `cancel` still turns
+reentry `.Busy` → `.Input` and fails. The finding-3 pin in
+[test_stages.py](test_stages.py) asserts the stage-2 segment explicitly;
+no Python test method was added, so the exact counts in `check.py`
+(`Ran 89 tests` pass dir, `Ran 24 tests` lifetime) are unchanged.
+Statically re-verified counts: 89 pass-dir `test_` methods, 24 lifetime,
+24 region controls, 47 `decisions` `@(test)`, 1 `gpu`, 32 `pixel_buffer`
+— all matching the exact `check.py`/`region_evidence` patterns. Deps
+closures for the two §7 packages (`scoped_clip_vector`,
+`scoped_pool_consumer`, decisions-only, libSystem-only `replay` otool
+kind) and the three native-control mutation anchors (each exactly once)
+were re-traced with no stale expectation found.
+
+Per this worker's instructions no executable tests were run here
+(reads/edits only). Still required from the unsandboxed verify command:
+a fresh integrated `check.py` run in a new empty
+`GEKKO_PASS_EVIDENCE` under `.raven` (seams-on private cases in debug
+and speed, deps, native readback incl. corrected mode-5 stages 1–2,
+controls, mutations, benchmark, parent region regression), plus the
+coordinator `rmdir` of the two empty pre-fix orphans
+`run.lzw9kouq`/`run.l0et4_0e` recorded in implementation.md §§9–10.
+Neither the `6ZiahWXv` nor the earlier `9asmx87e` evidence may be reused
+for approval. Details: [implementation.md §10](implementation.md).
+
+## Latest visit: stale native total 521 corrected to 523 (static audit)
+
+Latest diagnostics inspected, not reused for approval:
+[.raven/pixel-pass-check.log](../../.raven/pixel-pass-check.log) and
+`.raven/pixel-pass.ebnazh09/` (`incomplete.log` present, no manifest).
+That run passed provenance, lean, vectors, quint, every witness/random
+stage, replay, python (`Ran 89` + `Ran 24`, OK), debug and speed — both
+seams-on private runs emitted all ten `PASS_CASE` records — and deps,
+then failed only `native`: the readback binary printed the matrix line
+and panicked at the final counter require in
+[readback/main.odin](readback/main.odin) (`main.odin:401`).
+
+Re-derivation: `encoder_begins` is bumped in `pass_open`
+([scoped_pass.odin](../scoped_pass.odin)) only after `begin_overlay`
+succeeds, so a scope counts only if it passes device/phase/target
+preflight. Totals: 256 matrix scoped begins + 256 legacy background
+draws (one per matrix scene) + 9 `run()` modes + 2 mode-6 alias scopes
+= **523** begins and ends, and `run()` executes 11 scopes. The two alias
+scopes are the only §7 additions passing preflight (a `.RenderTarget`
+IOSurface texture aliasing the Direct ticket); every other mode-6
+rejection (foreign renderer `.Device`, kinds 0–4/view/buffer-backed/
+mismatched-pixels `.Target`, completed command `.Phase`) returns before
+`begin_overlay`. The deps-audit section above stating
+"`importer=521`, 9 scopes" is superseded by this derivation and by
+[implementation.md §11](implementation.md).
+
+Fix already in tree, audited this visit (fixture/auditor totals only, no
+assertion weakened, `gt` counts unchanged at 265/256/261):
+[readback/main.odin](readback/main.odin) requires and prints
+`importer=523` and `11 scopes`; [native_controls.py](native_controls.py)
+and [test_native_controls.py](test_native_controls.py) pin the same two
+lines. Cross-consistency is now also pinned statically in
+[test_stages.py](test_stages.py)
+(`test_review_findings_exit_damage_pool_reentry_and_inventories`): the
+fixture require/print lines, both auditor lines, the auditor fixture
+lines, the absence of `importer=521` in fixture and auditor, and
+`begin_overlay` preceding the `encoder_begins` bump in `pass_open`. No
+Python test method was added, so the exact counts (`Ran 89` pass dir,
+`Ran 24` lifetime) are unchanged.
+
+Stages after `native` (never reached in `ebnazh09`) were traced against
+their producers with no stale expectation found: the three
+`native_controls.py` mutation anchors (overlap in `matrix.odin`,
+restore in `scoped_pass.odin`, order in `matrix.odin`) occur exactly
+once each (counted statically); the `verify.py --mutations-only` anchors
+(parent-window and source-origin in `decisions/pass.odin`,
+visible-retry in `decisions/decisions.odin`, end-obligation in
+`decisions/pass_capability.odin`) likewise occur exactly once each with
+the exact `s.end_owed = false\n\treturn true` anchor; benchmark
+`run.sh`/`report.py` requirements match `check.py`'s
+`audit_benchmark` file inventory; and the parent-region mapping and
+`Ran 24` controls pattern in `run_parent` still match
+[region/check.py](../region/check.py). All ten required stage runners
+already exist in [check.py](check.py); no runner was missing.
+
+Per this worker's instructions no executable tests were run here
+(reads/edits only). Still required from the unsandboxed verify command:
+a fresh integrated `check.py` run in a new empty `GEKKO_PASS_EVIDENCE`
+under `.raven` (native debug+speed readback with the 523 total,
+pristine/mutant/restored controls, mutations, benchmark paired timing,
+parent region regression), plus the coordinator `rmdir` of the two
+empty pre-fix orphans `run.lzw9kouq`/`run.l0et4_0e` under
+`$(python3 -B scripts/odin_paths.py)` (still present, empty; this
+sandbox cannot remove them). The `ebnazh09` evidence must not be reused
+for approval. Details: [implementation.md §11](implementation.md).

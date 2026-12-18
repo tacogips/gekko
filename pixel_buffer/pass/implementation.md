@@ -295,3 +295,190 @@ Local checks this visit (Metal execution left to the verify node):
 No acceptance gate was weakened: vector counts became exact, boundary
 closures widened, and all pre-existing assertions were preserved or replaced
 by strictly stronger probes.
+
+## 8. Retry: exit-damage mode 3 never recorded its call; full slot grid
+
+The integrated run after §7 (`.raven/pixel-pass.zbusonl8/`, log
+`.raven/pixel-pass-check.log`) passed provenance, lean, vectors, quint,
+witnesses, replay and python, then failed `debug`:
+`pass_exit_damage_cases` (line 538) reported `ok == false`. Every later
+private case in that log (`capability_zero_observation`,
+`empty_parent_precedence`, `simultaneous_observe_faults`,
+`serial_exhaustion`) printed PASS, isolating the failure to the damage
+modes. Root cause: mode 3's body called `ok_paint`, which never sets
+`Damage_Case.called`, so the `st == want && d.called` conjunction failed
+even though the raw `255` body return correctly produced `.Input`. Fix in
+[pass_test.odin](../pass_test.odin): a new `track_paint` painter sets
+`called` and returns `.Ok`; mode 3 uses it, so the child still returns
+`.Ok` (no latch) and `pass_body_exit` normalization of the raw `255`
+remains the rejecting check. The
+[test_stages.py](test_stages.py) pin now asserts `track_paint` usage.
+
+Two further hardenings from the same review, closed this visit:
+
+- **Full slot-limit grid.** Family F omitted `(capacity 17, slot 16)`
+  because production `ticket_gate` would have indexed beyond the fixed
+  `[MAX_SLOTS]` storage for that (init-unreachable) state.
+  [decisions.odin](../decisions/decisions.odin) `ticket_gate` now also
+  short-circuits `slot >= MAX_SLOTS` to `.Stale` (identical on every
+  reachable state, where capacity ≤ 16). The Lean oracle
+  ([OracleScopedClip.lean](lifetime/OracleScopedClip.lean)) mirrors the
+  bound, the `(17,16)` skip is removed from both harnesses, and the exact
+  count rises 657 → 658 in [verify_scoped_clip.py](lifetime/verify_scoped_clip.py),
+  [check.py](check.py) and the unit pins.
+- **Pre-fix orphan temp dirs.** `native_controls.py` has used
+  `TemporaryDirectory` since §7, but the two empty orphan directories from
+  the rejected run (`run.lzw9kouq`, `run.l0et4_0e` under
+  `$(python3 -B scripts/odin_paths.py)`) still exist: this worker's sandbox
+  denies `rmdir` there and unsandboxed execution requires approval. The
+  coordinator can remove them with
+  `rmdir "$(python3 -B scripts/odin_paths.py)/run.lzw9kouq" "$(python3 -B scripts/odin_paths.py)/run.l0et4_0e"`.
+
+Local checks this visit (Metal execution left to the verify node):
+
+- `verify_scoped_clip.py`: `debug 658 scoped-clip vectors matched`,
+  `speed 658 scoped-clip vectors matched` (exit 0).
+- `odin check pixel_buffer/decisions` and `odin check pixel_buffer`
+  (seams on), `-vet -strict-style -warnings-as-errors`: OK.
+- `test_stages` unit suite: `Ran 43 tests OK` (includes the updated pin).
+
+No acceptance gate was weakened: the damage-mode assertion is unchanged
+(now satisfiable), and the vector grid is strictly larger with an exact
+count.
+
+## 9. Integrated rerun attempt from the worker sandbox (blocked, evidenced)
+
+A full integrated rerun was attempted from this worker after the §8 fixes:
+fresh evidence directory `.raven/pixel-pass.6ZiahWXv/`, complete stdout/stderr
+captured in `.raven/pixel-pass-check.log`. Stages completed in that log
+before the sandbox blockers below: `provenance`, `lean`, `vectors`
+(including the 658-case scoped-clip differential in both builds), `quint`,
+all witness stages, `scoped-random`, `scoped-two-pool-random`,
+`two-pool-random`, and `replay`. The run cannot reach exit 0 in this
+sandbox, for three independently probed reasons:
+
+- **Metal denied:** the built `gpu` test binary fails with
+  `renderer: stage device: no Metal device available`
+  (`overlay_preserves_background`), so the `debug`/`speed` private-case
+  stage and every later Metal stage cannot execute here. The private
+  `pass_exit_damage_cases` fix itself is compile-checked (§8) but its
+  execution remains with the unsandboxed verify node.
+- **Unsandboxed execution unavailable:** `require_escalated` shell calls are
+  denied categorically (`approval prompts are disabled`).
+- **Build-root writes denied:** `mkdir`/`rmdir` under
+  `$(python3 -B scripts/odin_paths.py)` return `Operation not permitted`.
+
+Finding 5 orphans, explicitly evidenced on disk (both empty, 0 files):
+`run.lzw9kouq` (Dec 18 07:41) and `run.l0et4_0e` (Dec 18 07:43) under
+`/Volumes/Samsung SSD/builds/odin/app-aee3b385ed12/`. They predate the
+`TemporaryDirectory` fix in §7 (no new `run.*` leak is produced by the
+current code; the integrated attempt's own scratch was removed by
+`check.py`'s `finally` cleanup or fell back to the evidence directory).
+To close finding 5 on disk, the coordinator removes them unsandboxed:
+
+```
+rmdir "$(python3 -B scripts/odin_paths.py)/run.lzw9kouq" "$(python3 -B scripts/odin_paths.py)/run.l0et4_0e"
+```
+
+and reruns, unsandboxed with Metal access:
+
+```
+mise run build:raven
+GEKKO_PASS_EVIDENCE="$(mktemp -d "$PWD/.raven/pixel-pass.XXXXXXXX")" \
+  mise exec -- python3 -B pixel_buffer/pass/check.py
+```
+
+That rerun is the exit-0 evidence for the §8 fixes; this worker's attempt
+and its log (`.raven/pixel-pass-check.log`, evidence
+`.raven/pixel-pass.6ZiahWXv/`) are retained as the sandbox-side record and
+must not be read as a pass.
+
+Final attempt outcome (recorded after completion): `check_exit=1` in
+`.raven/pixel-pass-check.log`, ending
+`pass verification: FAIL: debug command exited 1` with
+`.raven/pixel-pass.6ZiahWXv/incomplete.log` present and no manifest. The
+`debug` log shows `pixel_buffer/decisions` passing (`Finished 47 tests …
+successful`, exit 0) and the `gpu` test failing only on
+`no Metal device available` (exit 1), before the private
+`test_pass_private` command could run. The `python` stage (including the
+658-case pins) passed before `debug`. No new `run.*` directory appeared
+under the build root during the attempt: the listing afterwards shows
+only the two pre-fix orphans above plus the session TMPDIR, evidencing
+that the current `TemporaryDirectory` code does not leak.
+
+## 10. Retry: mode-5 stage-2 destroy probe contradicted `apply_destroy`
+
+Static audit of the stages after `debug` (never reached integrated since
+§7) found one impossible expectation in [readback/main.odin](readback/main.odin)
+mode 5, stage 2. The §7 probe required `pb.destroy(&probe_pool) == .Ok`
+with the pool's only slot still live (Ready ticket holding the sole
+retain of the probe buffer) and required the CoreVideo release callback
+to have fired inside destroy. Production `destroy` cannot do that:
+[decisions.odin](../decisions/decisions.odin) `apply_destroy` rejects
+`.Busy` while any slot is non-`Vacant`, and `pool.destroy` returns that
+status before releasing anything. Destroy releases pool obligations
+(cache, pipelines, device), never a live slot's input retain; only
+retirement (`cancel`/`poll`) releases the input. The stage-2 probe would
+therefore have failed the native stage on the verify node regardless of
+Metal availability.
+
+Fix (test fixture only; no production contract changed, no totals
+changed — no `gt` command is added): stage 2 now requires
+`pb.destroy(&probe_pool) == .Busy` and `!p.release_destroy_ok` (the
+callback must not fire during the refused destroy), then sets
+`release_stage = 1` and requires the following `cancel` to fire the
+callback with reentry observing `.Busy` (`tls_in_pool` set in `cancel`),
+then requires `destroy == .Ok` once the slot is vacant. This is strictly
+stronger than the old expectation: a destroy that force-retired the live
+slot would fire the callback during destroy and fail both the `.Busy`
+and not-fired requires, while removing `tls_in_pool` from `cancel`
+still turns the reentry result from `.Busy` into `.Input`. Stage 1
+(cancel fires, then destroy `.Ok` on the vacant pool) is unchanged.
+The [test_stages.py](test_stages.py) finding-3 pin now asserts the
+stage-2 `Busy` / not-fired / cancel-fires sequence explicitly. §7 item 3
+above is superseded by this section for its stage-2 claim.
+
+The two pre-fix orphan directories (`run.lzw9kouq`, `run.l0et4_0e` under
+`$(python3 -B scripts/odin_paths.py)`) were re-confirmed present and
+empty this visit; this sandbox still cannot remove them, so the exact
+unsandboxed `rmdir` in §9 remains with the coordinator. No executable
+tests were run in this worker (reads/edits only); the fresh integrated
+exit-0 run remains with the unsandboxed verify command in §9.
+
+## 11. Retry: native stage reached the final counter require (stale 521 total)
+
+The integrated run in `.raven/pixel-pass.ebnazh09/` (log
+`.raven/pixel-pass-check.log`) passed provenance, lean, vectors, quint,
+all witness/random stages, replay, python, debug and speed — so the §8
+`track_paint` fix and the §10 stage-2 destroy probe both held under real
+Metal — then failed only the `native` stage: the readback binary printed
+the matrix line and panicked at the final counter require in
+[readback/main.odin](readback/main.odin) (`encoder_begins == 521`).
+
+Root cause: §7's claim that the alias probes added no encoder begins was
+wrong. `encoder_begins` is bumped in `pass_open` ([scoped_pass.odin](../scoped_pass.odin))
+after `begin_overlay`, and the two mode-6 alias scopes are the one new
+case that passes open preflight (a `.RenderTarget` IOSurface texture):
+each begins and ends exactly one encoder before the draw is rejected
+`.Target`. Every other §7 addition returns before `begin_overlay`
+(buffer-backed/view/bad-format targets at the open preflight, pool-op
+release probes never draw). The correct total is therefore
+256 matrix + 256 legacy background + 9 run modes + 2 alias scopes = 523,
+and `run()` executes 11 scopes, superseding §7's and §10's
+"totals unchanged" claims.
+
+Fix (fixture totals only; no assertion removed or weakened — the
+require stays an exact equality, now against the derived count):
+[readback/main.odin](readback/main.odin) requires and prints
+`importer=523` and `11 scopes`; [native_controls.py](native_controls.py)
+and [test_native_controls.py](test_native_controls.py) pin the same
+lines; [tests.md](tests.md) re-derives 523. `gt` command counts are
+unchanged (`commands=265 setup=256 readback=261`, 4 discarded), as the
+alias scopes reuse mode 6's already-begun command.
+
+The two pre-fix orphan directories (`run.lzw9kouq`, `run.l0et4_0e` under
+`$(python3 -B scripts/odin_paths.py)`) remain: this worker's sandbox
+denies writes there, so the exact unsandboxed `rmdir` in §9 remains with
+the coordinator. No executable tests were run in this worker
+(reads/edits only); the fresh integrated exit-0 run remains with the
+unsandboxed verify command.

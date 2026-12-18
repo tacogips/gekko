@@ -604,8 +604,11 @@ class StageTests(unittest.TestCase):
         mode3 = damage.split('\tcase 3:', 1)[1].split('\tcase 4:', 1)[0]
         # Raw body byte 255 is returned directly after an Ok child, so
         # pass_body_exit normalization is the rejecting check; no child
-        # latches first_error first via damage_paint.
-        self.assertIn('ok_paint', mode3)
+        # latches first_error first via damage_paint. track_paint records
+        # the call (ok_paint would leave Damage_Case.called false).
+        self.assertIn('track_paint', mode3)
+        self.assertIn('track_paint :: proc', source)
+        self.assertIn('(^Damage_Case)(user).called = true', source)
         self.assertIn('return cast(Status)d.raw', mode3)
         self.assertNotIn('damage_paint', mode3)
         mode4 = damage.split('\tcase 4:', 1)[1].split('\tcase:', 1)[0]
@@ -640,6 +643,17 @@ class StageTests(unittest.TestCase):
         self.assertIn('require(!p.released_during_destroy)', consumer)
         self.assertIn('case 2: p.released_during_destroy = true', reentry)
         self.assertIn('require(pb.destroy(&pool3) == .Ok)\n\t\trequire(reentry_probed && reentry_result == .Busy)', consumer)
+        self.assertIn('p.released_during_destroy', consumer)
+        # Stage 2: apply_destroy rejects Busy while the slot is live, so
+        # destroy cannot be the releasing operation. The probe pins the
+        # refusal, the unfired callback, and the following cancel firing.
+        stage2 = consumer.split('if stage == 1 {', 1)[1].split('\t\t\t} else {', 1)[1].split('\t\t\t}\n\t\t\tdelete(mem)', 1)[0]
+        self.assertIn('require(pb.destroy(&probe_pool) == .Busy)', stage2)
+        self.assertIn('require(!p.released_during_destroy)', stage2)
+        self.assertIn('p.release_stage = 1', stage2)
+        self.assertIn('require(pb.cancel(&probe_pool, img.ticket) == .Ok)', stage2)
+        self.assertIn('require(p.release_pool_ok)', stage2)
+        self.assertIn('require(pb.destroy(&probe_pool) == .Ok)', stage2)
         self.assertIn('bad_target(p.r, 6)', consumer)
         self.assertIn('buffered->buffer() != nil', consumer)
         fixture = (here / 'readback/source.odin').read_text(encoding='utf-8')
@@ -652,11 +666,37 @@ class StageTests(unittest.TestCase):
                        'pass_open_foreign_encoder', 'pass_paint_command_not_ready',
                        'pass_obs_device', 'pass_obs_phase', 'pass_obs_target'):
             self.assertIn(symbol, boundaries.PRIVATE)
+        decisions = (check.ROOT / 'pixel_buffer/decisions/decisions.odin').read_text(encoding='utf-8')
+        self.assertIn('u64(t.slot) >= u64(MAX_SLOTS)', decisions)
+        oracle = (here / 'lifetime/OracleScopedClip.lean').read_text(encoding='utf-8')
+        self.assertIn('c.slot ≥ 16 ∨ c.cap ≤ c.slot', oracle)
+        vector = (here / 'lifetime/scoped_clip_vector/main.odin').read_text(encoding='utf-8')
+        self.assertNotIn('if cap == 17 && slot == 16 {continue}', vector)
         verifier = (here / 'lifetime/verify_scoped_clip.py').read_text(encoding='utf-8')
-        self.assertIn('EXPECTED_CASES = 657', verifier)
+        self.assertIn('EXPECTED_CASES = 658', verifier)
         gate_text = (here / 'check.py').read_text(encoding='utf-8')
-        self.assertIn(r"r'^debug 657 scoped-clip vectors matched$'", gate_text)
+        self.assertIn(r"r'^debug 658 scoped-clip vectors matched$'", gate_text)
         self.assertNotIn(r'debug \d+ scoped-clip', gate_text)
+        # Native fixture totals: 256 matrix + 256 legacy background + 9 run
+        # modes + 2 mode-6 alias scopes = 523 encoder begins/ends. The
+        # fixture, its auditor and the auditor's fixture must agree exactly;
+        # a one-sided edit (the stale 521 failure) fails here without Metal.
+        self.assertIn('expected := 2*256 + 9 + 2', consumer)
+        self.assertIn('require(c.encoder_begins == u64(expected) && c.encoder_ends == u64(expected))', consumer)
+        self.assertIn('balanced fixture commands=265 setup=256 readback=261 importer=523 hot_allocations=0', consumer)
+        self.assertIn('scoped pass: 9 scopes plus 2 alias probes, 240 pixels, paint/video/paint, 4 discarded commands', consumer)
+        self.assertNotIn('importer=521', consumer)
+        scoped = (check.ROOT / 'pixel_buffer/scoped_pass.odin').read_text(encoding='utf-8')
+        opening = scoped.split('pass_open :: proc', 1)[1].split('with_pass :: proc', 1)[0]
+        self.assertLess(opening.index('scope.enc = gpu.begin_overlay(cmd, desc)'),
+                        opening.index('bump(&totals.encoder_begins)'))
+        controls_text = (here / 'native_controls.py').read_text(encoding='utf-8')
+        self.assertIn("'balanced fixture commands=265 setup=256 readback=261 importer=523 hot_allocations=0'", controls_text)
+        self.assertIn("'scoped pass: 9 scopes plus 2 alias probes, 240 pixels, paint/video/paint, 4 discarded commands'", controls_text)
+        self.assertNotIn('importer=521', controls_text)
+        native_test = (here / 'test_native_controls.py').read_text(encoding='utf-8')
+        self.assertIn('balanced fixture commands=265 setup=256 readback=261 importer=523 hot_allocations=0\\n', native_test)
+        self.assertIn('scoped pass: 9 scopes plus 2 alias probes, 240 pixels, paint/video/paint, 4 discarded commands\\n', native_test)
 
     def test_speed_requires_optimized_tracked_successful_nonzero_tests(self):
         good = (b'Memory tracking is enabled.\n'
@@ -728,12 +768,12 @@ class StageTests(unittest.TestCase):
         good = (b'definition audit ok: pixel_buffer/pass/PassLifetime.lean (ok)\n'
                 b'debug 48300 lifetime vectors matched\nspeed 48300 lifetime vectors matched\n'
                 b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n'
-                b'debug 657 scoped-clip vectors matched\nspeed 657 scoped-clip vectors matched\n')
+                b'debug 658 scoped-clip vectors matched\nspeed 658 scoped-clip vectors matched\n')
         for omitted in (b'debug 48300 lifetime vectors matched\n',
                         b'speed 48300 lifetime vectors matched\n',
                         b'23 retained end obligations detected and restored ' + b'a' * 64 + b'\n',
-                        b'debug 657 scoped-clip vectors matched\n',
-                        b'speed 657 scoped-clip vectors matched\n'):
+                        b'debug 658 scoped-clip vectors matched\n',
+                        b'speed 658 scoped-clip vectors matched\n'):
             with self.subTest(omitted=omitted), tempfile.TemporaryDirectory() as tmp:
                 with mock.patch.object(check.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, good.replace(omitted, b''))):
                     with self.assertRaises(ValueError):

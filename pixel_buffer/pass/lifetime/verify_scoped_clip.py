@@ -8,9 +8,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 MODEL = HERE.parent / "ScopedClip.lean"
-# Families A-D (108+120+90+120) + LCG E (200) + slot-limit F (19; (17,16)
-# omitted, see OracleScopedClip.lean). An exact count, never a bare \d+.
-EXPECTED_CASES = 657
+# Families A-D (108+120+90+120) + LCG E (200) + slot-limit F (20, full
+# 4x5 grid). An exact count, never a bare \d+.
+EXPECTED_CASES = 658
 
 
 def isolated_work(prefix):

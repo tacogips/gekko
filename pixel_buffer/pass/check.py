@@ -192,7 +192,7 @@ def run_vectors(evidence):
           r'^debug 48300 lifetime vectors matched$', r'^speed 48300 lifetime vectors matched$',
           r'^23 retained end obligations detected and restored [0-9a-f]{64}$']),
         (['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/lifetime/verify_scoped_clip.py'],
-         [r'^debug 657 scoped-clip vectors matched$', r'^speed 657 scoped-clip vectors matched$'])])
+         [r'^debug 658 scoped-clip vectors matched$', r'^speed 658 scoped-clip vectors matched$'])])
 
 
 def run_quint(evidence):

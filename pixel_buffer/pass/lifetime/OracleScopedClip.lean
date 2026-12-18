@@ -79,7 +79,7 @@ def model (c : Case) : Nat × Bool × Rect × Axis × Axis :=
     | 3 => 16
     | 4 => 17
     | 5 => 18
-    | 6 => if c.cap ≤ c.slot then 16 else drawFailStatus c.preflight
+    | 6 => if c.slot ≥ 16 ∨ c.cap ≤ c.slot then 16 else drawFailStatus c.preflight
     | _ => drawFailStatus c.preflight
   let fail : Nat :=
     if gateVal != 0 then gateVal
@@ -174,14 +174,9 @@ def main : IO Unit := do
     IO.println (formatCase idx ⟨gate, pre, tw, th, orient, ⟨dx, dy, dw, dh⟩, ⟨cx, cy, cw, ch⟩, pl, pt, pr, pb, 16, 0⟩)
     idx := idx + 1
   -- Family F: slot limits. Capacities 0/1/16/17 x ticket slots
-  -- 0/1/16/17/max(u32), Ready slots 0 and 1. The (17, 16) pair is omitted:
-  -- production capacity is capped at MAX_SLOTS=16 by init, and slot 16
-  -- with capacity 17 would index beyond the fixed [16] slot storage
-  -- instead of short-circuiting in ticket_gate.
+  -- 0/1/16/17/max(u32), Ready slots 0 and 1. ticket_gate bounds slots by
+  -- MAX_SLOTS as well as capacity, so (17, 16) short-circuits Stale.
   for cap in [0, 1, 16, 17] do
     for slot in [0, 1, 16, 17, 4294967295] do
-      if cap == 17 ∧ slot == 16 then
-        pure ()
-      else
-        IO.println (formatCase idx ⟨6, 0, 8, 6, 0, baseDest, baseClip, 0, 0, 8, 6, cap, slot⟩)
-        idx := idx + 1
+      IO.println (formatCase idx ⟨6, 0, 8, 6, 0, baseDest, baseClip, 0, 0, 8, 6, cap, slot⟩)
+      idx := idx + 1
