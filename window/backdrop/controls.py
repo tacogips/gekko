@@ -74,7 +74,7 @@ def backdrop_test(name, cwd=None):
 
 def window_test(name, cwd=None):
     return run(name, ["odin", "test", "window", "-vet", "-o:none",
-                      "-define:ODIN_TEST_THREADS=1",
+                      "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_INLINE=true",
                       "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                       f"-out:{EVIDENCE / (name + '-bin')}"], cwd=cwd)
 
@@ -180,7 +180,7 @@ def lean_vectors():
                 f' ++ " " ++ toString (si {nx2}.1) ++ " " ++ toString (ri {nx2}.2))')
     for si_, s in enumerate(surfs):
         lines.append(
-            f'#eval IO.println ("LSETUP {si_} " ++ toString ((setup {s}).map ti))')
+            f'#eval IO.println ("LSETUP {si_}" ++ (setup {s}).foldl (fun acc t => acc ++ " " ++ toString (ti t)) "")')
         for held in ({2, 3, 5, 7}):
             for ok in (0, 1):
                 lines.append(
@@ -537,7 +537,7 @@ def mutation(name, path, old, new, baseline, needle):
 
 def window_mut_cmd(name):
     return ["odin", "test", "window", "-vet", "-o:none",
-            "-define:ODIN_TEST_THREADS=1",
+            "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_INLINE=true",
             f"-out:{EVIDENCE / (name + '-bin')}"]
 
 
@@ -592,7 +592,7 @@ def main():
         mutation("protocol-mutation", "window/classes.odin",
                  "if !class_addProtocol(c, rawptr(protos[i])) {", "if class_addProtocol(c, rawptr(protos[i])) {",
                  ["odin", "test", "window", "-vet", "-o:none",
-                  "-define:ODIN_TEST_THREADS=1",
+                  "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_INLINE=true",
                   f"-out:{EVIDENCE / 'proto-mut-bin'}"],
                  "backdrop_alpha_text_client_class_ime_round_trip")
         mutation("snapshot-gate-mutation", PKG + "/backdrop.odin",

@@ -141,7 +141,7 @@ def verify(base, log, prove):
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('unit-'+mode))],
             r'^Finished [1-9]\d* tests? in .*All tests were successful\.')
-        run(log, ['odin', 'test', 'window', *flags, '-define:ODIN_TEST_THREADS=1',
+        run(log, ['odin', 'test', 'window', *flags, '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_INLINE=true',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('window-'+mode))],
             r'^Finished [1-9]\d* tests? in .*All tests were successful\.')
         run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode))],
