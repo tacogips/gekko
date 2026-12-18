@@ -129,6 +129,19 @@ run = [
 
 [tasks.test]
 depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
+# The caret verifier invokes test:text. Run it after the other Raven users finish.
+run = "mise run verify:window-text"
+
+[tasks."verify:window-text"]
+description = "Verify backing scale restoration and native caret boundaries on the same checkout"
+depends = ["build:raven"]
+run = [
+  "python -B scripts/test_media_gate.py",
+  "python -B .riela/workflows/window-fixture/test_verify.py",
+  "python -B .riela/workflows/caret-boundaries/test_verify.py",
+  "python -B scripts/check_media.py window-fixture",
+  "python -B scripts/check_media.py caret-boundaries",
+]
 
 [tasks."test:ui"]
 depends = ["build:raven"]

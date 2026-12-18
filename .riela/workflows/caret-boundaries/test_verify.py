@@ -33,6 +33,10 @@ class Admission(unittest.TestCase):
             commands = [call.args[1] for call in run.call_args_list[2:]]
             self.assertIn(['.raven/raven', 'quint', 'test', verify.PKG+'/boundary.qnt', 'safe', '100', '60', '12345'], commands)
             self.assertEqual(commands[-1][:3], ['python', '-B', verify.PKG+'/check.py'])
+            controls = Path(commands[-1][-1])
+            self.assertEqual(controls.name, 'controls')
+            self.assertFalse(controls.exists())
+            self.assertTrue(any('-out:'+str(controls.parent/'unit-speed') in cmd for cmd in commands))
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')

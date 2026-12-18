@@ -28,6 +28,33 @@ class MediaGate(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "home mismatch"):
                             active_home()
 
+    def test_window_and_text_use_fresh_private_contracts(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        with scratch_run() as d:
+            home = Path(d)
+            for name in ("window-fixture", "caret-boundaries"):
+                stamp = home / (name + "-contract.json")
+                stamp.write_text("reviewed")
+                calls = []
+
+                def verify(base, log, prove):
+                    self.assertEqual(base.parent, home)
+                    calls.append((base, prove))
+                    local = base / stamp.name
+                    if prove:
+                        self.assertFalse(local.exists())
+                        local.write_text("local")
+                    else:
+                        self.assertEqual(local.read_text(), "local")
+
+                with patch.object(sys, "argv", ["check_media.py", name]), \
+                        patch.object(check_media, "active_home", return_value=home), \
+                        patch.object(check_media.runpy, "run_path", return_value={"verify": verify}) as load:
+                    check_media.main()
+                self.assertEqual(Path(load.call_args.args[0]).parent.name, name)
+                self.assertEqual(calls, [(calls[0][0], True), (calls[0][0], False)])
+                self.assertEqual(stamp.read_text(), "reviewed")
+
     def test_error_preserves_evidence_and_raises(self):
         with scratch_run() as d:
             home = Path(d)

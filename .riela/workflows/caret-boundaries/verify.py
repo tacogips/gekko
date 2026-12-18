@@ -74,7 +74,7 @@ def verify(base, log, prove):
             r'^CARET_EQUIVALENT cases=[1-9]\d{2,} leaks=0 bad_frees=0$')
     run(log, [raven, 'quint', 'test', PKG+'/boundary.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
-    run(log, ['python', '-B', PKG+'/check.py', str(out)], r'^CARET_BOUNDARIES_OK$')
+    run(log, ['python', '-B', PKG+'/check.py', str(out/'controls')], r'^CARET_BOUNDARIES_OK$')
     unchanged(before, snapshot(ROOT, INPUTS))
 
 

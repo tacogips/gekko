@@ -10,7 +10,8 @@ from raven_workflow import active_home
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("workflow", choices=("projected-pass", "window-retirement", "window-backdrop", "copy-stalls"))
+    parser.add_argument("workflow", choices=("projected-pass", "window-retirement", "window-backdrop", "copy-stalls",
+                                             "window-fixture", "caret-boundaries"))
     name = parser.parse_args().workflow
     root = Path(__file__).resolve().parents[1]
     os.chdir(root)
