@@ -5,3 +5,11 @@ Write executable tests and repair coverage gaps in the allowed files. Use the la
 Read .riela/workflows/window-backdrop/README.md in full before acting. All scope, evidence and isolation requirements there apply. Work within the window/ package under the README scope.
 
 Add independent numerical, counterexample, allocation failure, ownership and replay tests. Do not edit design.md, proofs/Backdrop.lean or appearance.qnt. Write tests.md with reproducible evidence. Do not modify production.
+
+On retries, start with the exact compiler, assertion or review findings.
+Preserve prior independent coverage. Add regression cases for uncovered
+behavior in the relevant existing suite. Avoid creating a fresh numbered
+suite just because this is another pass. When the failure is confined to
+a test declaration, import, oracle or harness, repair that cause and
+recheck the affected case. Do not change unrelated working probes or
+claim the new verification ran before the command step.
