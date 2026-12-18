@@ -61,6 +61,19 @@ theorem acquire_fresh (gen op token obs : Nat)
   repeat
     first | omega | split at h
 
+-- No evidence of irrevocable abandonment. Even a current token cannot
+-- release recorded work, including a partially encoded command.
+theorem cancel_refused (ph gen token : Nat) :
+    nextPhase ph gen 2 token 0 = ph ∧ nextGen ph gen 2 token 0 = gen := by
+  have same : nextPhase ph gen 2 token 0 = ph := by
+    unfold nextPhase
+    repeat
+      first | omega | split
+  refine ⟨same, ?_⟩
+  unfold nextGen
+  rw [same]
+  split <;> omega
+
 theorem retirement (gen op token obs : Nat) :
     nextGen 3 gen op token obs = gen ∧
     (nextPhase 3 gen op token obs =

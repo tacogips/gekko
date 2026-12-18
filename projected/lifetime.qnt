@@ -122,9 +122,21 @@ module lifetime {
     .then(applyEvent(ev(4,1,2,1,1))).expect(safe and status == 0)
     .then(applyEvent(ev(6,0,0,1,1))).expect(safe and not(live))
 
+  // A racing commit precludes abandonment. Register submission and
+  // retain the slot until the matching terminal observation.
+  run cancelPendingTest = init
+    .then(applyEvent(ev(0,0,0,2,1))).expect(safe and status == 0)
+    .then(applyEvent(ev(1,0,1,2,1))).expect(safe and status == 0)
+    .then(applyEvent(ev(2,0,1,2,0))).expect(safe and status == 3 and slots.nth(0).ph == 2)
+    .then(applyEvent(ev(0,0,0,1,1))).expect(safe and status == 1 and slots.nth(0).extent == 2)
+    .then(applyEvent(ev(3,0,1,2,1))).expect(safe and status == 0)
+    .then(applyEvent(ev(2,0,1,2,1))).expect(safe and status == 1 and pins.nth(0).gen == 1)
+    .then(applyEvent(ev(4,0,1,2,1))).expect(safe and status == 0 and slots.nth(0).ph == 0)
+
   run discardTest = init
     .then(applyEvent(ev(0,0,0,1,1))).expect(safe)
     .then(applyEvent(ev(5,0,1,1,1))).expect(safe and status == 4)
+    .then(applyEvent(ev(2,0,1,1,0))).expect(safe and status == 3 and slots.nth(0).ph == 4)
     .then(applyEvent(ev(3,0,1,1,1))).expect(safe and status == 1)
     .then(applyEvent(ev(2,0,1,1,1))).expect(safe and status == 0)
     .then(applyEvent(ev(0,0,0,2,0))).expect(safe and status == 3 and slots.nth(0).extent == 1)
