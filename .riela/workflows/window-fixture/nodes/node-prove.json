@@ -1,0 +1,13 @@
+{
+  "nodeType": "command",
+  "command": {
+    "executable": "/usr/bin/env",
+    "arguments": [
+      "python3",
+      "-B",
+      ".riela/workflows/window-fixture/verify.py",
+      "--prove"
+    ]
+  },
+  "id": "prove"
+}
