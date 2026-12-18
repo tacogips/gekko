@@ -23,6 +23,18 @@ def reserve (s : State) : State × Nat :=
 def latch (first next : Nat) := if first = 0 then next else first
 def normalize (raw : Nat) := if raw > 22 then 4 else raw
 
+theorem normalized_status_bounded (raw : Nat) : normalize raw ≤ 22 := by
+  unfold normalize
+  split <;> omega
+
+theorem normalized_status_preserved (raw : Nat) (valid : raw ≤ 22) :
+    normalize raw = raw := by
+  simp [normalize, Nat.not_lt.mpr valid]
+
+theorem normalized_status_invalid (raw : Nat) (invalid : raw > 22) :
+    normalize raw = 4 := by
+  simp [normalize, invalid]
+
 def opened (s : State) (created : Bool) (result : Nat) : State :=
   if s.phase ≠ .opening then s
   else if result ≠ 0 ∨ created = false then
@@ -131,10 +143,60 @@ theorem foreign_probe (s : State) (p : Probe) (body : s.phase = .body)
     admit s p = (1, s.first) := by
   simp [admit, body, main, cell, idOk, intact, foreignOwner]
 
+theorem damaged_cell_latches (s : State) (p : Probe) (body : s.phase = .body)
+    (main : p.main) (cell : p.cell) (idOk : p.serial) (damaged : p.intact = false) :
+    admit s p = (16, latch s.first 16) := by
+  simp [admit, body, main, cell, idOk, damaged]
+
+theorem damaged_renderer_latches (s : State) (p : Probe) (body : s.phase = .body)
+    (main : p.main) (cell : p.cell) (idOk : p.serial) (intact : p.intact)
+    (owner : p.owner) (damaged : p.snapshot = false) :
+    admit s p = (1, latch s.first 1) := by
+  simp [admit, body, main, cell, idOk, intact, owner, damaged]
+
 theorem admission_sticky (s : State) (p : Probe) (bad : s.first ≠ 0) :
     (admit s p).2 = s.first := by
   unfold admit
   (repeat' split) <;> simp [latch, bad]
+
+/-- Child entry first performs admission, including integrity latching. -/
+def enterChild (s : State) (p : Probe) (kind : Phase) : State × Nat :=
+  let observed := admit s p
+  let checked := { s with first := observed.2 }
+  if observed.1 ≠ 0 then (checked, observed.1)
+  else if kind ≠ .painting ∧ kind ≠ .drawing then (checked, 4)
+  else ({ checked with phase := kind }, 0)
+
+def exitChild (s : State) (raw : Nat) : State × Nat :=
+  if s.phase ≠ .painting ∧ s.phase ≠ .drawing then (s, 3)
+  else
+    let next := { s with phase := .body, first := latch s.first (normalize raw) }
+    (next, next.first)
+
+theorem child_entry_preserves_serial_and_end (s : State) (p : Probe) (kind : Phase) :
+    (enterChild s p kind).1.active = s.active ∧
+    (enterChild s p kind).1.last = s.last ∧
+    (enterChild s p kind).1.owed = s.owed := by
+  simp only [enterChild]
+  split <;> simp_all
+  split <;> simp_all
+
+theorem child_exit_preserves_serial_and_end (s : State) (raw : Nat) :
+    (exitChild s raw).1.active = s.active ∧
+    (exitChild s raw).1.last = s.last ∧
+    (exitChild s raw).1.owed = s.owed := by
+  unfold exitChild
+  split <;> simp_all
+
+theorem child_exit_returns_to_body (s : State) (raw : Nat)
+    (child : s.phase = .painting ∨ s.phase = .drawing) :
+    (exitChild s raw).1.phase = .body := by
+  rcases child with h | h <;> simp [exitChild, h]
+
+theorem child_exit_sticky (s : State) (raw : Nat) (bad : s.first ≠ 0) :
+    (exitChild s raw).1.first = s.first := by
+  unfold exitChild
+  split <;> simp_all [latch]
 
 /-- Scalar paint preflight: the result carries status, invocation, and latch. -/
 def preparePaint (s : State) (painter command parent : Bool) : Nat × Bool × Nat :=
