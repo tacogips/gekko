@@ -7,12 +7,11 @@ trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 unset MTL_DEBUG_LAYER MTL_SHADER_VALIDATION METAL_DEVICE_WRAPPER_TYPE
 if [ "$#" -eq 0 ]; then
-    d=$(mktemp -d "$PWD/.raven/pass-benchmark.XXXXXXXX")
+    home=$(python3 -B pixel_buffer/raven_paths.py)
+    d=$(mktemp -d "$home/pass-benchmark.XXXXXXXX")
 else
-    d=$1
     test "$#" -eq 1
-    test "$(cd "$(dirname "$d")" && pwd -P)/benchmark-artifacts" = "$d"
-    case "$d" in "$PWD"/.raven/*) ;; *) exit 2 ;; esac
+    d=$(python3 -B pixel_buffer/raven_paths.py "$1")
     mkdir "$d"
 fi
 echo "$d"

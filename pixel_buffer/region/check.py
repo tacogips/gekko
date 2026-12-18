@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from check_traces import ROOT, REGION, require, run, check_traces
+from check_traces import evidence_path, ROOT, REGION, require, run, check_traces
 from check_vectors import check_vectors
 from check_native import check_native
 from check_benchmark import check_benchmark
@@ -28,8 +28,10 @@ def validate_evidence(value):
     path = Path(value or ".")
     if not path.is_absolute() or path.is_symlink() or not path.is_dir() or any(path.iterdir()):
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory")
-    require(path.resolve().is_relative_to(ROOT / ".raven"), "use a fresh directory under .raven")
-    return path.resolve()
+    try:
+        return evidence_path(ROOT, value)
+    except ValueError as exc:
+        raise ValueError(f"use a fresh directory under .raven: {exc}") from exc
 
 
 def publish(evidence, stages):

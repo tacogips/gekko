@@ -13,6 +13,12 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "pixel_buffer"))
+try:
+    from raven_paths import evidence_path
+finally:
+    sys.path.pop(0)
+
 REGION = ROOT / "pixel_buffer/region"
 SPEC = REGION / "region.qnt"
 RAVEN = ROOT / ".raven/raven"
@@ -251,9 +257,9 @@ def check_traces(evidence):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("evidence", type=Path)
-    out = parser.parse_args().evidence.resolve(strict=True)
-    require(out.is_relative_to(ROOT / ".raven"), "use a fresh directory under .raven")
+    parser.add_argument("evidence")
+    out = evidence_path(ROOT, parser.parse_args().evidence)
+    require(out.is_dir(), "use a fresh directory under .raven")
     base = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
     with tempfile.TemporaryDirectory(dir=base, prefix="run.") as scratch:
         os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch, MISE_JOBS="1")

@@ -12,6 +12,22 @@ spec.loader.exec_module(check)
 
 
 class EvidenceGateTest(unittest.TestCase):
+    def test_accept_raven_alias_and_real_directory_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            home = project / "external drive"
+            run = home / "run"
+            run.mkdir(parents=True)
+            local = project / ".raven"
+            local.symlink_to(home, target_is_directory=True)
+            (home / "alias").symlink_to(run, target_is_directory=True)
+            with mock.patch.object(check, "ROOT", project):
+                for base in (local, home):
+                    self.assertEqual(check.validate_evidence(str(base / "run")), run)
+                    for bad in (base / "alias", base / "run" / ".." / "run", base):
+                        with self.assertRaises(ValueError):
+                            check.validate_evidence(str(bad))
+
     def test_invalid_destinations_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

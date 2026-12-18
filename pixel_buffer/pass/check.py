@@ -14,6 +14,11 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "pixel_buffer"))
+try:
+    from raven_paths import evidence_path
+finally:
+    sys.path.pop(0)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 STAGES = frozenset(('lean', 'vectors', 'quint', 'replay', 'debug', 'speed',
                     'deps', 'native', 'mutations', 'benchmark'))
@@ -70,7 +75,6 @@ def validate_stage_logs(evidence, stages, started_ns, ended_ns):
 def validate_evidence(value):
     if not value:
         raise ValueError('GEKKO_PASS_EVIDENCE is required')
-    from pass_paths import evidence_path
     path = evidence_path(ROOT, value)
     if not path.is_dir() or any(path.iterdir()):
         raise ValueError('evidence must be an existing empty directory')

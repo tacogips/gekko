@@ -405,8 +405,29 @@ class StageLogTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
+    def test_benchmark_accepts_only_new_directories_under_raven(self):
+        from raven_paths import benchmark_path
+        with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+            project = Path(tmp).resolve()
+            home = project / "external drive"
+            run = home / "run"
+            run.mkdir(parents=True)
+            local = project / ".raven"
+            local.symlink_to(home, target_is_directory=True)
+            (home / "alias").symlink_to(run, target_is_directory=True)
+            leaf = "benchmark-artifacts"
+            for base in (local, home):
+                self.assertEqual(benchmark_path(project, str(base / "run" / leaf)), run / leaf)
+                for bad in (base / "alias" / leaf, base / "missing" / leaf, base / "run" / "other",
+                            project / leaf, base / ".." / leaf):
+                    with self.assertRaises(ValueError):
+                        benchmark_path(project, str(bad))
+            (run / leaf).mkdir()
+            with self.assertRaises(ValueError):
+                benchmark_path(project, str(run / leaf))
+
     def test_external_raven_root_and_nested_alias(self):
-        from pass_paths import evidence_path
+        from raven_paths import evidence_path
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
             project = Path(tmp).resolve()
             home = project / "external storage"

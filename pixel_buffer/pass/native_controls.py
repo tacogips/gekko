@@ -9,6 +9,11 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "pixel_buffer"))
+try:
+    from raven_paths import evidence_path
+finally:
+    sys.path.pop(0)
 ENTRY = 'pixel_buffer/pass/readback'
 FLAGS = ['-vet', '-strict-style', '-warnings-as-errors', '-define:PIXEL_BUFFER_COUNTERS=true']
 VALIDATION = {'MTL_DEBUG_LAYER': '1', 'MTL_SHADER_VALIDATION': '1'}
@@ -130,7 +135,6 @@ def main():
     with tempfile.TemporaryDirectory(prefix='run.', dir=_base) as _scratch:
         os.environ.update(TMPDIR=_scratch, TMP=_scratch, TEMP=_scratch)
         mode, directory = sys.argv[1:]
-        from pass_paths import evidence_path
         out = evidence_path(ROOT, directory)
         out.mkdir()
         if mode == 'controls':
