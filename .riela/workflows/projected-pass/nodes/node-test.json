@@ -5,5 +5,5 @@
   "model": "muse-ember-1.1",
   "effort": "high",
   "promptTemplateFile": "prompts/test.md",
-  "variables": {}
+  "variables": {"museAdditionalArgs": ["--disable-shell"]}
 }
