@@ -13,6 +13,11 @@ def prepare_raven(timeout=6500):
                             text=True, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stdout or "Raven build failed")
+    return active_home(), result.stdout or ""
+
+
+def active_home():
+    env = dict(os.environ, MISE_JOBS="1")
     home = subprocess.run([".raven/raven", "home"], env=env, capture_output=True,
                           text=True, timeout=30)
     lines = (home.stdout or "").splitlines()
@@ -21,7 +26,7 @@ def prepare_raven(timeout=6500):
     base = Path(lines[0]).resolve(strict=True)
     if not base.is_dir():
         raise ValueError("Raven home is not a directory")
-    return base, result.stdout or ""
+    return base
 
 
 def scratch_run():
