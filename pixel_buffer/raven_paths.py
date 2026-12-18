@@ -27,7 +27,12 @@ def evidence_path(project, value):
     project = project.resolve(strict=True)
     local = project / ".raven"
     home = active_home(project)
-    bases = (local, home) if local.exists() else (home,)
+    # Reject a checkout alias retargeted since active_home selected the run.
+    bases = (home,)
+    if local.is_symlink() or local.exists():
+        if not local.is_dir() or not local.samefile(home):
+            raise ValueError("Raven home mismatch")
+        bases = (local, home)
     for base in bases:
         if path.is_relative_to(base) and path != base:
             current = home

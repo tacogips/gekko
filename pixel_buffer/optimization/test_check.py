@@ -37,6 +37,19 @@ class EvidenceGateTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "symlink component"):
                         check.validate_evidence(str(base / "link/empty"))
 
+    def test_retargeted_checkout_alias_cannot_select_another_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            home = project / "selected"
+            other = project / "other"
+            for root in (home, other):
+                (root / "run").mkdir(parents=True)
+            alias = project / ".raven"
+            alias.symlink_to(other, target_is_directory=True)
+            with mock.patch.object(check, "ROOT", project), mock.patch("raven_paths.active_home", return_value=home):
+                with self.assertRaisesRegex(ValueError, "home mismatch"):
+                    check.validate_evidence(str(alias / "run"))
+
     def test_invalid_evidence_paths_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
