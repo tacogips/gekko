@@ -570,6 +570,22 @@ def parse_replay(label, text, traces):
     return cov
 
 
+def random_traces(run, spec, qdir):
+    # Use a relative output name because Quint splits at the first dot.
+    # Load mise in the checkout before entering external Raven storage.
+    # Never retry a failed invariant check, even if all traces were written.
+    run_cmd(run, "quint-run", [
+        "mise", "exec", "--", "/bin/sh", "-c", 'cd "$1" && shift && exec quint "$@"',
+        "quint-in-raven", str(qdir), "run", str(ROOT / spec), "--backend", "rust",
+        "--init", "init", "--step", "step", "--invariant", "safe", "--seed", SEED,
+        "--max-samples", 100, "--n-traces", 100, "--max-steps", 50,
+        "--out-itf", "random.itf.json"], timeout=1800, cwd=ROOT)
+    traces = sorted(qdir.glob("random*.itf.json"))
+    if len(traces) != 100:
+        fail(f"quint run wrote {len(traces)} traces, expected 100")
+    return traces
+
+
 def quint_stage(run):
     spec = PKG + "/lifecycle.qnt"
     run_cmd(run, "quint-check", [".raven/raven", "quint", "check", spec])
@@ -584,25 +600,7 @@ def quint_stage(run):
         if len(files) != 1:
             fail(f"{name}: expected exactly one trace, found {len(files)}")
         directed += files
-    # The Rust-backend reader mangles absolute --out-itf paths at the first dot, so run inside qdir
-    # with a bare relative template. Every attempt is logged. Fail unless one writes 100 traces.
-    # Raven storage may be outside this checkout, beyond mise project discovery.
-    # Load the pinned project environment first, then change only the trace writer's cwd.
-    launcher = ["mise", "exec", "--", "/bin/sh", "-c",
-                'cd "$1" && shift && exec quint "$@"', "quint-in-raven", str(qdir)]
-    rand = []
-    for i, tmpl in enumerate(("random.{}.itf.json", "random_{seq}.itf.json", "random.itf.json")):
-        for old_f in qdir.glob("random*itf.json"):
-            old_f.unlink()
-        code, _, _ = run_cmd(run, f"quint-run-{i}", [
-            *launcher, "run", str(ROOT / spec), "--backend", "rust", "--init", "init",
-            "--step", "step", "--invariant", "safe", "--seed", SEED, "--max-samples", 100,
-            "--n-traces", 100, "--max-steps", 50, "--out-itf", tmpl], timeout=1800, cwd=ROOT, ok=(0, 1))
-        rand = sorted(qdir.glob("random*itf.json"))
-        if code == 0 and len(rand) == 100:
-            break
-    else:
-        fail(f"no successful quint run with exactly 100 traces (last exit={code}, traces={len(rand)})")
+    rand = random_traces(run, spec, qdir)
     cov = {}
     for label, group in (("directed", directed), ("random", rand)):
         texts = {}

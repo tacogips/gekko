@@ -254,7 +254,7 @@ run = "python -B text/emphasis/check.py"
 [tasks."verify:pixel-buffer"]
 description = "Verify CoreVideo import, GPU retirement, pixel readback and release faults"
 depends = ["build:raven"]
-run = "python -B pixel_buffer/check.py"
+run = ["python -B pixel_buffer/test_check.py", "python -B pixel_buffer/check.py"]
 
 [tasks."builds:prepare"]
 run = "python -B vendor/raven/cli/build_paths.py --project ."
