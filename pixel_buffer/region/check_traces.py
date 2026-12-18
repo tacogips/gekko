@@ -31,6 +31,15 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def project_tool(name):
+    """Resolve the pinned binary before entering a trace or mutation directory."""
+    selected = subprocess.check_output(["mise", "which", name], cwd=ROOT, text=True, timeout=30)
+    tool = Path(selected.rstrip("\r\n"))
+    require(tool.is_absolute() and tool.is_file() and os.access(tool, os.X_OK),
+            f"invalid mise executable for {name}: {tool}")
+    return tool
+
+
 def run(log, argv, cwd=ROOT, expected=0, timeout=1800):
     args = list(map(str, argv))
     print(json.dumps(dict(argv=args, cwd=str(cwd), log=log.name, expected=expected,
@@ -124,11 +133,11 @@ def generate(work, log):
     names = re.findall(r"^\s*run\s+(\w+)\s*=", SPEC.read_text(), re.M)
     require(sorted(names) == sorted(DIRECTED), "directed trace inventory drift")
     run(log, [RAVEN, "quint", "check", SPEC])
-    quint = ["mise", "exec", "--", "quint"]
+    quint = project_tool("quint")
     files = {}
     for name, length in DIRECTED.items():
         pattern = name + ".{}.itf.json"
-        output = run(log, [*quint, "test", SPEC, "--backend", "rust", "--seed", 41,
+        output = run(log, [quint, "test", SPEC, "--backend", "rust", "--seed", 41,
                            "--match", f"^{name}$", "--max-samples", 1, "--out-itf", pattern], cwd=work)
         paths = list(work.glob(name + "*.itf.json"))
         require(len(paths) == 1, f"missing directed test {name}")
@@ -138,7 +147,7 @@ def generate(work, log):
         folder = work / str(seed)
         folder.mkdir()
         # The pinned Rust evaluator splits output names at dots. Use a relative template.
-        output = run(log, [*quint, "run", SPEC, "--backend", "rust", "--init", "init",
+        output = run(log, [quint, "run", SPEC, "--backend", "rust", "--init", "init",
                            "--step", "step", "--invariant", "safe", "--seed", seed,
                            "--max-samples", 100, "--n-traces", 100, "--max-steps", 50,
                            "--out-itf", "random.{}.itf.json"], cwd=folder)

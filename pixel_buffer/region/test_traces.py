@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("region_traces", Path(__file__).with_name("check_traces.py"))
 traces = importlib.util.module_from_spec(spec)
@@ -21,6 +22,27 @@ def state(op, status=0, binding=None, legal=True, code=0, disposition=0):
 
 
 class TraceAuditTest(unittest.TestCase):
+    def test_quint_uses_checkout_selection_in_external_trace_directory(self):
+        # Stop at the first directed command. The external directory has no
+        # mise.toml and the ITF filename must stay relative even in dotted paths.
+        with tempfile.TemporaryDirectory(prefix="trace set.") as tmp:
+            work = Path(tmp)
+            selected = Path(sys.executable)
+            with patch.object(traces.subprocess, "check_output", return_value=str(selected) + "\n") as lookup, \
+                    patch.object(traces, "run", side_effect=["", RuntimeError("directed")]) as run, \
+                    self.assertRaisesRegex(RuntimeError, "directed"):
+                traces.generate(work, io.StringIO())
+            lookup.assert_called_once_with(["mise", "which", "quint"], cwd=traces.ROOT, text=True, timeout=30)
+            args, kwargs = run.call_args
+            self.assertEqual(args[1][0], selected)
+            self.assertEqual(kwargs["cwd"], work)
+            self.assertFalse(Path(args[1][-1]).is_absolute())
+
+    def test_tool_lookup_rejects_relative_shim(self):
+        with patch.object(traces.subprocess, "check_output", return_value="quint\n"):
+            with self.assertRaisesRegex(ValueError, "invalid mise executable"):
+                traces.project_tool("quint")
+
     def inspect(self, doc, steps):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "trace.json"
