@@ -8,13 +8,18 @@ package window
 // timeout, counter-corruption variants, reentrancy from disposition/close/
 // release, owner/context/renderer identity across the Pending gap with a
 // balanced counting allocator, owner-sized allocation failure consuming a
-// generation, and wrong-thread precedence over stale/bad-config.
+// generation, and wrong-thread precedence over stale/bad-config. The
+// review additions at the end cover concurrent last-access publication,
+// max(u32) driver counters, remaining frame-cycle disposition paths,
+// post-init-entry failures, the combined hook/ledger order,
+// window_native_closed and repeated close.
 
 import rt "base:runtime"
 import "core:mem"
 import "core:sync"
 import "core:testing"
 import "core:thread"
+import "core:time"
 import gm "../metal"
 
 Ind_Probe :: struct {
@@ -75,6 +80,31 @@ Ind_Probe :: struct {
 	owner_at_rel:   ^Retained_Owner,
 	alloc_data_recon: rawptr,
 	alloc_data_rel:   rawptr,
+	// Review additions: ordered hook codes (init 1, close 4, reconcile 5,
+	// release 6), the close reason seen, Fake ledger counts sampled inside
+	// hooks, and scripted behaviours for the omitted-path scenarios.
+	order:            [32]int,
+	order_n:          int,
+	last_close_reason: Reason,
+	ledger_fk:        ^Fake,
+	fk_detach_at_close: int,
+	fk_close_native_at_recon: int,
+	fk_close_native_at_release: int,
+	fk_releases_at_release: int,
+	single_cycle:     bool,
+	sat_in_draw:      bool,
+	worker_payload:   i64,
+	worker_seen_at_recon: i64,
+	worker_seen_at_release: i64,
+	worker_started:   i64,
+	worker_allow:     i64,
+}
+
+ind_note :: proc(p: ^Ind_Probe, code: int) {
+	if p.order_n < len(p.order) {
+		p.order[p.order_n] = code
+		p.order_n += 1
+	}
 }
 
 ind_check_user :: proc(p: ^Ind_Probe, user: rawptr) {
@@ -100,6 +130,7 @@ ind_p_init :: proc(w: ^Window, user: rawptr, native: Native, renderer: ^gm.Rende
 	ind_check_user(p, user)
 	p.win = w
 	p.inits += 1
+	ind_note(p, 1)
 	p.init_renderer = renderer
 	if p.probe_init {
 		prog, entry, ordinary, resident := ind_nested_calls(p)
@@ -126,6 +157,9 @@ ind_p_draw :: proc(w: ^Window, user: rawptr, frame: Frame) -> bool {
 		p.draw_bogus = retirement_progress(Retirement(999999)).status
 		p.draw_zero = retirement_progress(Retirement(0)).status
 	}
+	if p.sat_in_draw && p.draws == 1 {
+		sync.atomic_store(&w.gpu.submitted, max(u32))
+	}
 	if p.draws <= p.defer_first {
 		defer_frame(w)
 	}
@@ -136,6 +170,11 @@ ind_p_close :: proc(w: ^Window, user: rawptr, native: Native, reason: Reason) {
 	p := (^Ind_Probe)(user)
 	ind_check_user(p, user)
 	p.closes += 1
+	ind_note(p, 4)
+	p.last_close_reason = reason
+	if p.ledger_fk != nil {
+		p.fk_detach_at_close = p.ledger_fk.counts[.Detach]
+	}
 	if p.probe_close {
 		prog, entry, ordinary, resident := ind_nested_calls(p)
 		p.close_prog = prog.status
@@ -166,9 +205,14 @@ ind_p_reconcile :: proc(user: rawptr, renderer: ^gm.Renderer, snap: Gpu_Snapshot
 	p := (^Ind_Probe)(user)
 	ind_check_user(p, user)
 	p.recons += 1
+	ind_note(p, 5)
 	p.recon_renderer = renderer
 	p.owner_at_recon = g_ret_owner
 	p.alloc_data_recon = context.allocator.data
+	p.worker_seen_at_recon = p.worker_payload
+	if p.ledger_fk != nil {
+		p.fk_close_native_at_recon = p.ledger_fk.counts[.Close_Native]
+	}
 	return p.recons > p.defer_recons
 }
 
@@ -176,9 +220,15 @@ ind_p_release :: proc(user: rawptr, renderer: ^gm.Renderer) {
 	p := (^Ind_Probe)(user)
 	ind_check_user(p, user)
 	p.releases += 1
+	ind_note(p, 6)
 	p.rel_renderer = renderer
 	p.owner_at_rel = g_ret_owner
 	p.alloc_data_rel = context.allocator.data
+	p.worker_seen_at_release = p.worker_payload
+	if p.ledger_fk != nil {
+		p.fk_close_native_at_release = p.ledger_fk.counts[.Close_Native]
+		p.fk_releases_at_release = p.ledger_fk.counts[.Release]
+	}
 	if p.probe_release {
 		prog, entry, ordinary, resident := ind_nested_calls(p)
 		p.rel_prog = prog.status
@@ -214,6 +264,11 @@ ind_sleeper :: proc(owner: ^Retained_Owner, ns: i64) {
 
 ind_loop_script :: proc(w: ^Window, f: ^Fake) {
 	p := (^Ind_Probe)(w.user)
+	if p.single_cycle {
+		window_frame_cycle(w)
+		request_close(w)
+		return
+	}
 	for p.draws < p.loop_draws {
 		request_display(w)
 		window_frame_cycle(w)
@@ -786,4 +841,697 @@ retained_independent_generation_consumption_by_path :: proc(t: ^testing.T) {
 	testing.expect_value(t, retirement_progress(Retirement(gen0 + 2)).status, Retirement_Status.Stale)
 	testing.expect_value(t, retirement_progress(second.owner).status, Retirement_Status.Done)
 	testing.expect(t, g_ret_owner == nil)
+}
+
+// ---- review additions: omitted driver paths -----------------------------------
+//
+// These pin the scenarios named in window/retirement/review.md that the
+// original suites did not cover: actual concurrent last-access publication,
+// driver counters at max(u32), the remaining window_frame_cycle disposition
+// paths, post-init-entry failures running the full retained protocol, the
+// combined hook/native-effect ledger order, window_native_closed, and
+// repeated close.
+
+ind_order_index :: proc(p: ^Ind_Probe, code: int) -> int {
+	for i in 0 ..< p.order_n {
+		if p.order[i] == code {
+			return i
+		}
+	}
+	return -1
+}
+
+ind_attach_stop :: proc(b: ^Backend, w: ^Window) -> bool {
+	fake_note(fake_of(b), .Frame_Attach)
+	request_close(w) // stop lands after attach, before counter/commit
+	return true
+}
+
+ind_front_close :: proc(w: ^Window, f: ^Fake) {
+	request_close(w)
+}
+
+ind_noop_loop :: proc(w: ^Window, f: ^Fake) {
+}
+
+ind_native_closed_loop :: proc(w: ^Window, f: ^Fake) {
+	window_native_closed(w)
+}
+
+ind_repeated_close_loop :: proc(w: ^Window, f: ^Fake) {
+	request_close(w)
+	request_close(w)
+	window_native_closed(w)
+	request_close(w)
+}
+
+ind_sat_predraw_loop :: proc(w: ^Window, f: ^Fake) {
+	sync.atomic_store(&w.gpu.submitted, max(u32))
+	window_frame_cycle(w)
+	request_close(w)
+}
+
+// Worker thread for the concurrent-publication test: publishes a plain
+// payload, signals, waits until the main thread has taken a progress turn
+// with the completion still outstanding, then records completion exactly as
+// a Metal handler would (Release RMW on `finished` last).
+ind_worker_main :: proc(p: ^Ind_Probe) {
+	p.worker_payload = 42
+	sync.atomic_store(&p.worker_started, i64(1))
+	for sync.atomic_load(&p.worker_allow) == 0 {
+		time.sleep(time.Millisecond)
+	}
+	gpu_record(&p.win.gpu, true, "")
+}
+
+@(test)
+retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
+	fk: Fake
+	p: Ind_Probe
+	p.loop_draws = 1
+	cfg, hooks := ind_setup(&fk, &p)
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect(t, rep.timed_out)
+	th := thread.create_and_start_with_poly_data(&p, ind_worker_main)
+	if th == nil {
+		testing.expect(t, false)
+		fake_complete(p.win, true)
+		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
+		return
+	}
+	started := false
+	for _ in 0 ..< 10000 {
+		if sync.atomic_load(&p.worker_started) != 0 {
+			started = true
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, started)
+	// The worker is mid-callback: payload written, `finished` not yet
+	// released. A progress turn must stay Pending and release nothing.
+	mid := retirement_progress(rep.owner)
+	testing.expect_value(t, mid.status, Retirement_Status.Pending)
+	testing.expect_value(t, mid.result.gpu.finished, u32(0))
+	testing.expect_value(t, p.releases, 0)
+	testing.expect_value(t, fk.counts[.Release], 0)
+	testing.expect_value(t, p.worker_seen_at_recon, i64(42))
+	sync.atomic_store(&p.worker_allow, i64(1))
+	thread.join(th)
+	thread.destroy(th)
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout)
+	testing.expect_value(t, done.result.gpu.finished, u32(1))
+	testing.expect_value(t, done.result.gpu.completed, u32(1))
+	// After Done the worker's pre-`finished` writes are observed safely.
+	testing.expect_value(t, p.worker_seen_at_recon, i64(42))
+	testing.expect_value(t, p.worker_seen_at_release, i64(42))
+	testing.expect_value(t, p.releases, 1)
+	testing.expect_value(t, fk.counts[.Release], 5)
+}
+
+@(test)
+retained_independent_max_u32_pre_draw_saturation :: proc(t: ^testing.T) {
+	// Submitted already at max(u32) before the draw: the cycle refuses
+	// before call_draw, delivers no disposition, and latches Submission.
+	// Draining then observes finished max-1 -> max with no u32 overflow.
+	fk: Fake
+	p: Ind_Probe
+	cfg, hooks := ind_setup(&fk, &p)
+	fk.loop_script = ind_sat_predraw_loop
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect(t, rep.timed_out)
+	testing.expect_value(t, rep.result.failure, Failure.Submission)
+	testing.expect_value(t, rep.result.gpu.submitted, max(u32))
+	testing.expect_value(t, p.draws, 0)
+	testing.expect_value(t, p.disps, 0)
+	testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+	testing.expect_value(t, fk.counts[.Frame_Abandon], 1)
+	testing.expect_value(t, p.releases, 0)
+	if rep.status != .Pending {
+		return
+	}
+	sync.atomic_store(&g_ret_owner.w.gpu.finished, max(u32) - 1)
+	sync.atomic_store(&g_ret_owner.w.gpu.completed, max(u32) - 1)
+	mid := retirement_progress(rep.owner)
+	testing.expect_value(t, mid.status, Retirement_Status.Pending)
+	testing.expect_value(t, mid.result.gpu.finished, max(u32) - 1)
+	testing.expect_value(t, p.releases, 0)
+	sync.atomic_store(&g_ret_owner.w.gpu.finished, max(u32))
+	sync.atomic_store(&g_ret_owner.w.gpu.completed, max(u32))
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, Failure.Submission)
+	testing.expect_value(t, done.result.gpu.submitted, max(u32))
+	testing.expect_value(t, done.result.gpu.finished, max(u32))
+	testing.expect_value(t, done.result.gpu.completed, max(u32))
+	testing.expect_value(t, done.result.gpu.failed, u32(0))
+	testing.expect_value(t, p.releases, 1)
+}
+
+@(test)
+retained_independent_max_u32_post_draw_counter_refusal :: proc(t: ^testing.T) {
+	// The draw itself saturates the counter; counter_inc after attach then
+	// refuses: Submission, exactly one false disposition, no commit.
+	fk: Fake
+	p: Ind_Probe
+	p.loop_draws = 1
+	p.sat_in_draw = true
+	cfg, hooks := ind_setup(&fk, &p)
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect(t, rep.timed_out)
+	testing.expect_value(t, rep.result.failure, Failure.Submission)
+	testing.expect_value(t, rep.result.gpu.submitted, max(u32))
+	testing.expect_value(t, p.draws, 1)
+	testing.expect_value(t, p.disps, 1)
+	testing.expect_value(t, p.disp_seq[0], u32(1))
+	testing.expect(t, !p.disp_ok[0])
+	testing.expect_value(t, fk.counts[.Frame_Attach], 1)
+	testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+	testing.expect_value(t, fk.counts[.Frame_Abandon], 1)
+	testing.expect_value(t, p.releases, 0)
+	if rep.status != .Pending {
+		return
+	}
+	sync.atomic_store(&g_ret_owner.w.gpu.finished, max(u32))
+	sync.atomic_store(&g_ret_owner.w.gpu.completed, max(u32))
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, Failure.Submission)
+	testing.expect_value(t, p.releases, 1)
+	testing.expect_value(t, p.disps, 1)
+}
+
+@(test)
+retained_independent_frame_disposition_attach_and_predraw_paths :: proc(t: ^testing.T) {
+	// fail_attach: Command_Buffer, one false disposition, no commit.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.loop_draws = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.fail_attach = true
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect_value(t, rep.result.failure, Failure.Command_Buffer)
+		testing.expect_value(t, p.disps, 1)
+		testing.expect_value(t, p.disp_seq[0], u32(1))
+		testing.expect(t, !p.disp_ok[0])
+		testing.expect_value(t, rep.result.gpu.submitted, u32(0))
+		testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+		testing.expect_value(t, fk.counts[.Frame_Abandon], 1)
+	}
+	// Stop after attach: abandoned, one false disposition, no failure.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.loop_draws = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.b.frame_attach = ind_attach_stop
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect_value(t, rep.result.failure, Failure.None)
+		testing.expect_value(t, rep.result.reason, Reason.Requested)
+		testing.expect_value(t, p.disps, 1)
+		testing.expect(t, !p.disp_ok[0])
+		testing.expect_value(t, rep.result.gpu.submitted, u32(0))
+		testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+		testing.expect_value(t, fk.counts[.Frame_Abandon], 1)
+	}
+	// Pre-draw Skip: no draw call and zero dispositions.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.single_cycle = true
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.decision = .Skip
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect(t, result_ok(rep.result))
+		testing.expect_value(t, p.draws, 0)
+		testing.expect_value(t, p.disps, 0)
+		testing.expect_value(t, fk.counts[.Frame_Begin], 1)
+		testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+	}
+	// Pre-draw Fail: contract failure, no draw call, zero dispositions.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.single_cycle = true
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.decision = .Fail
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect_value(t, rep.result.failure, Failure.Frame_Contract)
+		testing.expect_value(t, p.draws, 0)
+		testing.expect_value(t, p.disps, 0)
+		testing.expect_value(t, fk.counts[.Frame_Abandon], 1)
+		testing.expect_value(t, fk.counts[.Frame_Commit], 0)
+	}
+}
+
+// Shared expectations for a post-init-entry failure held Pending by one
+// host deferral: full protocol (close, reconcile, release, Destroy) with
+// the recorded first failure/reason preserved to Done.
+ind_expect_full_protocol :: proc(t: ^testing.T, fk: ^Fake, p: ^Ind_Probe, rep: Retirement_Report, want_failure: Failure, want_reason: Reason) {
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect_value(t, rep.result.failure, want_failure)
+	testing.expect_value(t, rep.result.reason, want_reason)
+	testing.expect_value(t, p.inits, 1)
+	testing.expect_value(t, p.closes, 1)
+	testing.expect_value(t, p.recons, 1)
+	testing.expect_value(t, p.releases, 0)
+	testing.expect_value(t, p.draws, 0)
+	testing.expect_value(t, fk.counts[.Release], 0)
+	if rep.status != .Pending {
+		return
+	}
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, want_failure)
+	testing.expect_value(t, done.result.reason, want_reason)
+	testing.expect_value(t, p.closes, 1)
+	testing.expect_value(t, p.recons, 2)
+	testing.expect_value(t, p.releases, 1)
+	testing.expect_value(t, fk.counts[.Release], 5)
+	testing.expect_value(t, fk.counts[.Close_Native], 1)
+	testing.expect_value(t, fk.counts[.Detach], 1)
+}
+
+@(test)
+retained_independent_post_init_failures_full_protocol :: proc(t: ^testing.T) {
+	// fail_front.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.fail_front = true
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		ind_expect_full_protocol(t, &fk, &p, rep, .Front, .Failure)
+		testing.expect_value(t, fk.counts[.Run_Loop], 0)
+	}
+	// front_script: reentrant close during front (no failure recorded).
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.front_script = ind_front_close
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		ind_expect_full_protocol(t, &fk, &p, rep, .None, .Requested)
+		testing.expect_value(t, fk.counts[.Run_Loop], 0)
+	}
+	// fail_sample.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.fail_sample = true
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		ind_expect_full_protocol(t, &fk, &p, rep, .Metrics, .Failure)
+		testing.expect_value(t, fk.counts[.Run_Loop], 0)
+	}
+	// fail_prepare (wake creation in window_loop_begin).
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.fail_prepare = true
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		ind_expect_full_protocol(t, &fk, &p, rep, .Wake, .Failure)
+		testing.expect_value(t, fk.counts[.Run_Loop], 0)
+	}
+	// Loop returns without a stop.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.loop_script = ind_noop_loop
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		ind_expect_full_protocol(t, &fk, &p, rep, .Loop_Exited, .Failure)
+		testing.expect_value(t, fk.counts[.Run_Loop], 1)
+	}
+}
+
+@(test)
+retained_independent_combined_hook_ledger_order :: proc(t: ^testing.T) {
+	fk: Fake
+	p: Ind_Probe
+	cfg, hooks := ind_setup(&fk, &p)
+	p.ledger_fk = &fk
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Done)
+	testing.expect(t, result_ok(rep.result))
+	// Hook order: close (4) before reconcile (5) before release (6).
+	testing.expect(t, ind_order_index(&p, 4) >= 0)
+	testing.expect(t, ind_order_index(&p, 4) < ind_order_index(&p, 5))
+	testing.expect(t, ind_order_index(&p, 5) < ind_order_index(&p, 6))
+	// Cross-domain order sampled inside the hooks themselves: detach
+	// already happened when close ran; Close_Native and slot releases had
+	// not happened yet at reconcile or at host release.
+	testing.expect_value(t, p.fk_detach_at_close, 1)
+	testing.expect_value(t, p.fk_close_native_at_recon, 0)
+	testing.expect_value(t, p.fk_close_native_at_release, 0)
+	testing.expect_value(t, p.fk_releases_at_release, 0)
+	// Native ledger order: Detach, then Close_Native, then slot releases
+	// in reverse acquisition order.
+	detach_i := -1
+	close_i := -1
+	for e, i in fk.ledger {
+		if e.op == .Detach && detach_i < 0 {
+			detach_i = i
+		}
+		if e.op == .Close_Native && close_i < 0 {
+			close_i = i
+		}
+	}
+	testing.expect(t, detach_i >= 0 && close_i > detach_i)
+	want_slots := [5]Slot{.Timer, .Delegates, .View, .Block, .Renderer}
+	rel_n := 0
+	for e, i in fk.ledger {
+		if i > close_i && e.op == .Release {
+			if rel_n < len(want_slots) {
+				testing.expect_value(t, e.slot, want_slots[rel_n])
+			}
+			rel_n += 1
+		}
+	}
+	testing.expect_value(t, rel_n, 5)
+	testing.expect_value(t, fk.counts[.Detach], 1)
+	testing.expect_value(t, fk.counts[.Close_Native], 1)
+	testing.expect_value(t, fk.counts[.Release], 5)
+}
+
+@(test)
+retained_independent_native_closed_and_repeated_close :: proc(t: ^testing.T) {
+	// window_native_closed: reason Native_Closed, no Close_Native at Destroy.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.loop_script = ind_native_closed_loop
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Pending)
+		testing.expect_value(t, rep.result.failure, Failure.None)
+		testing.expect_value(t, rep.result.reason, Reason.Native_Closed)
+		testing.expect_value(t, p.last_close_reason, Reason.Native_Closed)
+		testing.expect_value(t, p.closes, 1)
+		if rep.status != .Pending {
+			return
+		}
+		done := retirement_progress(rep.owner)
+		testing.expect_value(t, done.status, Retirement_Status.Done)
+		testing.expect_value(t, done.result.reason, Reason.Native_Closed)
+		testing.expect_value(t, fk.counts[.Close_Native], 0)
+		testing.expect_value(t, fk.counts[.Release], 5)
+		testing.expect_value(t, p.closes, 1)
+	}
+	// Repeated close: first reason wins, single notification, and repeats
+	// during the Pending gap change nothing.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.defer_recons = 1
+		cfg, hooks := ind_setup(&fk, &p)
+		fk.loop_script = ind_repeated_close_loop
+		defer fake_destroy(&fk)
+		rep := run_retained(cfg, hooks, &p, 0)
+		testing.expect_value(t, rep.status, Retirement_Status.Pending)
+		testing.expect_value(t, rep.result.failure, Failure.None)
+		testing.expect_value(t, rep.result.reason, Reason.Requested)
+		testing.expect_value(t, p.last_close_reason, Reason.Requested)
+		testing.expect_value(t, p.closes, 1)
+		if rep.status != .Pending {
+			return
+		}
+		request_close(p.win)
+		window_native_closed(p.win)
+		request_close(p.win)
+		done := retirement_progress(rep.owner)
+		testing.expect_value(t, done.status, Retirement_Status.Done)
+		testing.expect_value(t, done.result.reason, Reason.Requested)
+		testing.expect_value(t, p.last_close_reason, Reason.Requested)
+		testing.expect_value(t, p.closes, 1)
+		testing.expect_value(t, fk.counts[.Close_Native], 0)
+		testing.expect_value(t, fk.counts[.Release], 5)
+	}
+}
+
+// ---- GPU-error ordering on the discharging / expiring sample ----------------
+//
+// Regression coverage for the fixed polling order in `ret_observe`: the
+// snapshot's acquire load on `finished` happens first, then the published
+// GPU failure is latched onto the owner before any sample is applied, so
+// (a) an error completing every outstanding command is not lost (with its
+// diagnostic text) on the discharging sample, and (b) a `.Gpu` failure
+// already published in an expiring positive-debt sample wins over the
+// drain timeout latched by that same sample.
+
+ind_diag :: proc(t: ^testing.T, r: Result, want: string) {
+	res := r
+	got := result_diag(&res)
+	testing.expectf(t, got == want, "diag: got %q want %q", got, want)
+}
+
+@(test)
+retained_independent_gpu_error_on_discharging_sample_keeps_diag :: proc(t: ^testing.T) {
+	// (a) The sole outstanding command completes with an error during the
+	// first drain sleep; that very sample reaches zero debt and discharges
+	// in the initial turn. Done must carry Failure.Gpu (not None and not a
+	// transient synthesized failure), untimed, with the published text.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.loop_draws = 1
+		p.ind_complete_at = 1
+		p.ind_complete_ok = false
+		cfg, hooks := ind_setup(&fk, &p)
+		defer fake_destroy(&fk)
+		rep := ret_run_retained(cfg, hooks, &p, 10_000_000, ind_clock, ind_sleeper)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect_value(t, rep.result.failure, Failure.Gpu)
+		testing.expect(t, !rep.timed_out)
+		ind_diag(t, rep.result, "fake GPU error")
+		testing.expect_value(t, rep.result.gpu.submitted, u32(1))
+		testing.expect_value(t, rep.result.gpu.finished, u32(1))
+		testing.expect_value(t, rep.result.gpu.completed, u32(0))
+		testing.expect_value(t, rep.result.gpu.failed, u32(1))
+		testing.expect_value(t, p.ind_sleeps, 1)
+		testing.expect_value(t, p.recons, 1)
+		testing.expect_value(t, p.releases, 1)
+		testing.expect_value(t, p.closes, 1)
+		testing.expect_value(t, fk.counts[.Release], 5)
+		testing.expect(t, g_ret_owner == nil)
+	}
+	// (b) Same discharge, but the completing sleep also lands exactly on
+	// the budget: the zero-debt sample is expired, yet expiry at zero debt
+	// never latches timed and the published Gpu failure still wins.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.loop_draws = 1
+		p.ind_complete_at = 1
+		p.ind_complete_ok = false
+		cfg, hooks := ind_setup(&fk, &p)
+		defer fake_destroy(&fk)
+		rep := ret_run_retained(cfg, hooks, &p, 1_000_000, ind_clock, ind_sleeper)
+		testing.expect_value(t, rep.status, Retirement_Status.Done)
+		testing.expect_value(t, rep.result.failure, Failure.Gpu)
+		testing.expect(t, !rep.timed_out)
+		ind_diag(t, rep.result, "fake GPU error")
+		testing.expect_value(t, rep.result.gpu.finished, u32(1))
+		testing.expect_value(t, rep.result.gpu.failed, u32(1))
+		testing.expect_value(t, p.ind_elapsed, i64(1_000_000))
+		testing.expect_value(t, p.releases, 1)
+	}
+	// (c) Same-sample expiry at positive debt: one of two commands errors
+	// during the sleep that reaches the budget. The expiring sample already
+	// carries failed=1, so Gpu must latch before the timeout is applied:
+	// Pending reports timed_out with Failure.Gpu, and the later discharge
+	// keeps Gpu first.
+	{
+		fk: Fake
+		p: Ind_Probe
+		p.loop_draws = 2
+		p.ind_complete_at = 1
+		p.ind_complete_ok = false
+		cfg, hooks := ind_setup(&fk, &p)
+		defer fake_destroy(&fk)
+		rep := ret_run_retained(cfg, hooks, &p, 1_000_000, ind_clock, ind_sleeper)
+		testing.expect_value(t, rep.status, Retirement_Status.Pending)
+		testing.expect(t, rep.timed_out)
+		testing.expect_value(t, rep.result.failure, Failure.Gpu)
+		ind_diag(t, rep.result, "fake GPU error")
+		testing.expect_value(t, rep.result.gpu.submitted, u32(2))
+		testing.expect_value(t, rep.result.gpu.finished, u32(1))
+		testing.expect_value(t, rep.result.gpu.failed, u32(1))
+		testing.expect_value(t, p.releases, 0)
+		if rep.status != .Pending {
+			return
+		}
+		fake_complete(p.win, true)
+		done := retirement_progress(rep.owner)
+		testing.expect_value(t, done.status, Retirement_Status.Done)
+		testing.expect(t, done.timed_out)
+		testing.expect_value(t, done.result.failure, Failure.Gpu)
+		ind_diag(t, done.result, "fake GPU error")
+		testing.expect_value(t, done.result.gpu.finished, u32(2))
+		testing.expect_value(t, done.result.gpu.completed, u32(1))
+		testing.expect_value(t, done.result.gpu.failed, u32(1))
+		testing.expect_value(t, p.releases, 1)
+	}
+}
+
+ind_worker_error_main :: proc(p: ^Ind_Probe) {
+	p.worker_payload = 43
+	sync.atomic_store(&p.worker_started, i64(1))
+	for sync.atomic_load(&p.worker_allow) == 0 {
+		time.sleep(time.Millisecond)
+	}
+	gpu_record(&p.win.gpu, false, "ind worker gpu boom")
+}
+
+@(test)
+retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T) {
+	// Concurrent variant of the ok-completion worker test: the worker's
+	// error completion is the discharging sample on a progress turn. The
+	// zero-budget timeout latched first stays the first failure (the late
+	// error must not overwrite it), the failed count is in the Done
+	// snapshot, nothing is released before the worker's release-RMW
+	// `finished`, and the worker's pre-finished payload write is observed.
+	fk: Fake
+	p: Ind_Probe
+	p.loop_draws = 1
+	cfg, hooks := ind_setup(&fk, &p)
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect_value(t, rep.result.failure, Failure.Drain_Timeout)
+	th := thread.create_and_start_with_poly_data(&p, ind_worker_error_main)
+	if th == nil {
+		testing.expect(t, false)
+		fake_complete(p.win, false)
+		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
+		return
+	}
+	started := false
+	for _ in 0 ..< 10000 {
+		if sync.atomic_load(&p.worker_started) != 0 {
+			started = true
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, started)
+	mid := retirement_progress(rep.owner)
+	testing.expect_value(t, mid.status, Retirement_Status.Pending)
+	testing.expect_value(t, mid.result.gpu.finished, u32(0))
+	testing.expect_value(t, p.releases, 0)
+	testing.expect_value(t, fk.counts[.Release], 0)
+	testing.expect_value(t, p.worker_seen_at_recon, i64(43))
+	sync.atomic_store(&p.worker_allow, i64(1))
+	thread.join(th)
+	thread.destroy(th)
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout)
+	testing.expect(t, done.timed_out)
+	testing.expect_value(t, done.result.gpu.finished, u32(1))
+	testing.expect_value(t, done.result.gpu.completed, u32(0))
+	testing.expect_value(t, done.result.gpu.failed, u32(1))
+	testing.expect_value(t, p.worker_seen_at_release, i64(43))
+	testing.expect_value(t, p.releases, 1)
+	testing.expect_value(t, fk.counts[.Release], 5)
+}
+
+@(test)
+retained_independent_allocator_balance_across_pending_turns :: proc(t: ^testing.T) {
+	// The owner allocation stays outstanding for the whole Pending gap and
+	// no progress turn leaks: outstanding >= 1 after the initial turn and
+	// after every deferral turn, exactly 0 (allocs == frees) after Done.
+	fk: Fake
+	p: Ind_Probe
+	p.defer_recons = 3
+	cfg, hooks := ind_setup(&fk, &p)
+	defer fake_destroy(&fk)
+	reserve(&fk.ledger, 1024) // ledger appends must not pollute the counted allocator
+	ia := Ind_Alloc{backing = context.allocator}
+	saved := context.allocator
+	context.allocator = mem.Allocator{procedure = ind_alloc_proc, data = &ia}
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	testing.expect(t, ia.outstanding >= 1)
+	owner := rep.owner
+	for _ in 0 ..< 2 {
+		rep = retirement_progress(owner)
+		if !testing.expect_value(t, rep.status, Retirement_Status.Pending) {
+			context.allocator = saved
+			return
+		}
+		if !testing.expect(t, ia.outstanding >= 1) {
+			context.allocator = saved
+			// Still restore the guard for later tests even on failure.
+			for g_ret_owner != nil {
+				retirement_progress(owner)
+			}
+			return
+		}
+	}
+	done := retirement_progress(owner)
+	context.allocator = saved
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect(t, result_ok(done.result))
+	testing.expect_value(t, ia.outstanding, 0)
+	testing.expect_value(t, ia.allocs, ia.frees)
+	testing.expect(t, g_ret_owner == nil)
+}
+
+@(test)
+retained_independent_fresh_attempt_after_gpu_error_discharge :: proc(t: ^testing.T) {
+	// A Done attempt ends every borrow: a second retained run on the same
+	// probe/backend starts from a zeroed Window/owner, so the first
+	// attempt's Gpu failure, counters and disposition do not carry over.
+	fk: Fake
+	p: Ind_Probe
+	p.loop_draws = 1
+	cfg, hooks := ind_setup(&fk, &p)
+	fk.complete_on_commit = 2
+	defer fake_destroy(&fk)
+	first := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, first.status, Retirement_Status.Done)
+	testing.expect_value(t, first.result.failure, Failure.Gpu)
+	testing.expect_value(t, p.disps, 1)
+	second := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, second.status, Retirement_Status.Done)
+	testing.expect(t, result_ok(second.result))
+	testing.expect_value(t, second.result.gpu.submitted, u32(0))
+	testing.expect_value(t, second.result.gpu.failed, u32(0))
+	testing.expect(t, !second.timed_out)
+	testing.expect_value(t, p.disps, 1) // no draw in the second attempt
+	testing.expect_value(t, p.inits, 2)
+	testing.expect_value(t, p.closes, 2)
+	testing.expect_value(t, p.releases, 2)
 }

@@ -339,3 +339,42 @@ retirement_independent_delay_monotone_and_saturating :: proc(t: ^testing.T) {
 	// Slot exhaustion dominates even a hugely negative elapsed.
 	testing.expect_value(t, delay(5_000_000_000, -4_000_000_000_000, 0), i64(0))
 }
+
+@(test)
+retirement_independent_delay_exact_sleep_sequences :: proc(t: ^testing.T) {
+	// Exact sleep sequences, not just bounds: a 3ms budget is consumed as
+	// 1ms + 1ms + 1ms and then delay is zero at elapsed == budget.
+	elapsed: i64 = 0
+	for want in ([3]i64{1_000_000, 1_000_000, 1_000_000}) {
+		d := delay(3_000_000, elapsed, 5000)
+		if !testing.expect_value(t, d, want) { return }
+		elapsed += d
+	}
+	testing.expect_value(t, delay(3_000_000, elapsed, 5000), i64(0))
+	// A sub-millisecond remainder is returned exactly, never rounded up.
+	testing.expect_value(t, delay(2_500_000, 2_000_000, 5000), i64(500_000))
+	testing.expect_value(t, delay(2_500_000, 2_499_999, 5000), i64(1))
+	// Exactly 1ms remaining is the cap; 1ns less than that is exact.
+	testing.expect_value(t, delay(5_000_000_000, 4_999_000_000, 1), i64(1_000_000))
+	testing.expect_value(t, delay(5_000_000_000, 4_999_000_001, 1), i64(999_999))
+	// After the caller has spent its slots, delay is zero however much
+	// budget remains.
+	testing.expect_value(t, delay(5_000_000_000, 3_000_000, 0), i64(0))
+}
+
+@(test)
+retirement_independent_adversarial_stale_expiry_trace :: proc(t: ^testing.T) {
+	// Adversarial interleaving: stale/regressing expired samples are
+	// interleaved with honest ones. Only an honest (non-stale) positive
+	// sample may latch timed; stale expiry bits must be dropped even
+	// when they arrive before any honest expiry and after debt hits 0.
+	s := start(2)
+	if !ind_expect_step(t, &s, sample(3, true, true), State{phase = .Waiting, debt = 2, timed = false}, .Hold, "stale expiry before honest") { return }
+	if !ind_expect_step(t, &s, sample(2, false, true), State{phase = .Waiting, debt = 2, timed = false}, .Hold, "honest equal unexpired") { return }
+	if !ind_expect_step(t, &s, sample(max(u32), true, true), State{phase = .Waiting, debt = 2, timed = false}, .Hold, "stale max expiry ignored") { return }
+	if !ind_expect_step(t, &s, sample(2, true, false), State{phase = .Waiting, debt = 2, timed = true}, .Hold, "honest expiry latches") { return }
+	if !ind_expect_step(t, &s, sample(0, true, false), State{phase = .Waiting, debt = 0, timed = true}, .Hold, "zero defer keeps timed") { return }
+	if !ind_expect_step(t, &s, sample(1, true, true), State{phase = .Waiting, debt = 0, timed = true}, .Hold, "regress after zero ignored") { return }
+	if !ind_expect_step(t, &s, sample(0, false, true), State{phase = .Releasing, debt = 0, timed = true}, .Release, "honest zero consent releases") { return }
+	if !ind_expect_step(t, &s, returned(), State{phase = .Done, debt = 0, timed = true}, .Destroy, "destroy preserves timed") { return }
+}

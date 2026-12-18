@@ -82,11 +82,20 @@ caller's original allocator, after the per-turn autorelease pool drains, and
 the run guard is released last. Borrowed `wake_event` is cleared after the
 loop returns; no pool crosses an API return.
 
-GPU failures latch onto the owner: `window_poll` runs first so published
-text wins, then a bare `gpu.failed > 0` latches `.Gpu` before any report is
-built, so a snapshot never returns a transient failure. Expiry at positive
-debt latches `Drain_Timeout` only when no earlier failure exists; late GPU
-errors cannot overwrite it. Impossible counts (`finished > submitted`,
+GPU failures latch onto the owner: each observation first takes the
+`gpu_stats_snapshot` (the acquire load on `finished`), and only then polls
+published errors, so a callback that released `finished` has already
+released its diagnostic text and `failed` increment on that same sample,
+including the discharging one. A bare `gpu.failed > 0` in that snapshot
+latches `.Gpu` (published text first, generic message second) before the
+sample is applied, so an already-published GPU failure wins over a
+same-sample expiry. Reports are built through `ret_snapshot_result`, which
+latches before snapshotting and rebuilds if the snapshot synthesized a
+`.Gpu` failure the owner had not latched, so a report never carries a
+transient failure; on the discharging path the latch also runs before
+final cleanup marks the window Closed (after which polling is a no-op).
+Expiry at positive debt latches `Drain_Timeout` only when no earlier
+failure exists; late GPU errors cannot overwrite it. Impossible counts (`finished > submitted`,
 `completed`/`failed` inconsistent with checked subtraction, inconsistent
 final totals, a sample above the stored debt) latch `.Submission` and set a
 sticky quarantine flag: the owner stays Pending and never reconciles,
