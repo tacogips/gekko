@@ -4,7 +4,7 @@
 module appearance {
   type S = { phase: int, req: int, reduced: int, supported: int, title: int,
     plan: int, mode: int, reason: int, chrome: int, got: int, freed: int,
-    failed: int, nativeClosed: int, closes: int }
+    committed: int, failed: int, nativeClosed: int, closes: int }
   var op: str
   var arg: int
   var phase: int
@@ -18,6 +18,7 @@ module appearance {
   var chrome: int
   var got: int
   var freed: int
+  var committed: int
   var failed: int
   var nativeClosed: int
   var closes: int
@@ -26,10 +27,10 @@ module appearance {
 
   pure val emptyState: S = { phase: 0, req: 0, reduced: 0, supported: 0,
     title: 0, plan: 0, mode: 0, reason: 0, chrome: 0, got: 0, freed: 0,
-    failed: 0, nativeClosed: 0, closes: 0 }
+    committed: 0, failed: 0, nativeClosed: 0, closes: 0 }
   val cur: S = { phase: phase, req: req, reduced: reduced, supported: supported,
     title: title, plan: plan, mode: mode, reason: reason, chrome: chrome,
-    got: got, freed: freed, failed: failed, nativeClosed: nativeClosed, closes: closes }
+    got: got, freed: freed, committed: committed, failed: failed, nativeClosed: nativeClosed, closes: closes }
   pure def total(m: int): int = if (m == 0) 3 else if (m == 1) 5 else 7
   pure def token(m: int, i: int): int =
     if (i == total(m)) 7 else if (m == 1 and i == 4) 6 else i
@@ -39,7 +40,7 @@ module appearance {
     op' = o, arg' = a, phase' = s.phase, req' = s.req, reduced' = s.reduced,
     supported' = s.supported, title' = s.title, plan' = s.plan, mode' = s.mode,
     reason' = s.reason, chrome' = s.chrome, got' = s.got, freed' = s.freed,
-    failed' = s.failed, nativeClosed' = s.nativeClosed, closes' = s.closes,
+    committed' = s.committed, failed' = s.failed, nativeClosed' = s.nativeClosed, closes' = s.closes,
     fx' = e, beforeDepth' = prev
   }
   action init = publish("init", 0, emptyState, 0, 0)
@@ -59,9 +60,13 @@ module appearance {
     }
   }
   action takeNext = all {
-    phase == 1,
-    publish("take", 0, { ...cur, got: got + 1,
-      phase: if (got + 1 == total(plan)) 2 else 1 }, token(plan, got + 1), depth)
+    phase == 1 and got < total(plan),
+    publish("take", 0, { ...cur, got: got + 1 }, token(plan, got + 1), depth)
+  }
+  // Content may already be attached when tracking allocation fails.
+  action commitInstall = all {
+    phase == 1 and got == total(plan),
+    publish("commit", 0, { ...cur, phase: 2, committed: 1 }, 0, depth)
   }
   action reject = all {
     phase == 1 or phase == 2,
@@ -92,15 +97,19 @@ module appearance {
   }
   action step = {
     nondet k = 0.to(23).oneOf()
-    any { start(k), takeNext, reject, reduceNow, stop(k % 2), drained, dropNext, finish }
+    any { start(k), takeNext, commitInstall, reject, reduceNow, stop(k % 2), drained, dropNext, finish }
   }
 
   val safe = and {
     phase >= 0 and phase <= 5,
     0 <= freed and freed <= got and got <= total(plan),
     phase < 4 implies freed == 0,
-    phase == 1 implies got < total(plan),
-    phase == 2 implies depth == total(plan),
+    committed == 0 or committed == 1,
+    phase <= 1 implies committed == 0,
+    committed == 1 implies got == total(plan),
+    phase == 2 implies (depth == total(plan) and committed == 1),
+    phase >= 3 and committed == 0 implies failed == 1,
+    op == "commit" implies (phase == 2 and committed == 1),
     phase == 5 implies depth == 0,
     failed == 1 implies phase >= 3,
     nativeClosed == 1 implies (phase >= 3 and got == total(plan) and closes == 0),
@@ -131,8 +140,17 @@ module appearance {
   run deniedTest = init.then(start(14)).expect(safe and reason == 2 and chrome == 0)
     .then(reject).then(drained).then(finish).expect(safe and closes == 0)
     .then(start(17)).expect(safe and reason == 1 and plan == 0)
+  run trackingFailureTest = init.then(start(1)).then(takeNext).then(takeNext)
+    .then(takeNext).then(takeNext).then(takeNext)
+    .expect(safe and fx == 7 and phase == 1 and committed == 0)
+    .then(reject).then(drained).then(dropNext).expect(safe and fx == 17)
+    .then(dropNext).then(dropNext).then(dropNext).then(dropNext).then(finish)
+    .expect(safe and failed == 1 and committed == 0 and closes == 1)
+    .then(start(0)).then(takeNext).then(takeNext).then(takeNext)
+    .then(commitInstall).then(reject).expect(safe and committed == 1 and failed == 1)
   run nativeTest = init.then(start(20)).then(takeNext).then(takeNext).then(takeNext)
     .then(takeNext).then(takeNext).then(takeNext).then(takeNext)
+    .then(commitInstall).expect(safe and committed == 1)
     .then(reduceNow).expect(safe and mode == 0 and plan == 2 and fx == 8)
     .then(stop(1)).then(drained).then(dropNext).expect(safe and fx == 17)
     .then(dropNext).then(dropNext).then(dropNext).then(dropNext).then(dropNext)

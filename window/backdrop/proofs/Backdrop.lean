@@ -62,6 +62,29 @@ def setup (s : Surface) : List Token :=
   | transparent => [win, metal, root, metalParent, content]
   | blurred => [win, metal, root, effect, effectParent, metalParent, content]
 
+-- A full prefix includes setContentView but does not certify tracking
+-- or window delegate installation. Only the final slot success commits.
+def snapshot (p : Surface × Reason) (heldCount : Nat) (delegatesOK : Bool) :
+    Option (Surface × Reason) :=
+  if heldCount = (setup p.1).length ∧ delegatesOK = true then some p else none
+
+theorem published_iff (p : Surface × Reason) (n : Nat) (ok : Bool) :
+    snapshot p n ok = some p ↔ n = (setup p.1).length ∧ ok = true := by
+  unfold snapshot
+  split
+  · rename_i h
+    exact ⟨fun _ => h, fun _ => rfl⟩
+  · rename_i h
+    constructor
+    · intro he
+      cases he
+    · intro hc
+      exact False.elim (h hc)
+
+theorem trackingFailure (p : Surface × Reason) :
+    snapshot p (setup p.1).length false = none := by
+  simp [snapshot]
+
 def acquire : List Token → List Token → List Token
   | [], held => held
   | t :: ts, held => acquire ts (t :: held)
