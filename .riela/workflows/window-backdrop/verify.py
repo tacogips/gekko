@@ -66,6 +66,8 @@ MUTATIONS = {
     'snapshot-gate': ('backdrop', 'snapshot_gate_counterexamples'),
     'blend-rejection': ('backdrop', 'blend_rejection_counterexamples'),
     'byte-round': ('backdrop', 'byte_oracle_ties_and_bounds'),
+    'darwin-alpha': ('window', 'backdrop_darwin_layer_flags_and_solid_backing'),
+    'darwin-ownership': ('window', 'backdrop_darwin_blurred_hierarchy_downgrade_and_token_unwind'),
 }
 
 
