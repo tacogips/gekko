@@ -10,6 +10,7 @@ package window
 // Bounded test-owned windows/views, no activation or run loop;
 // every +1 is balanced through bd_release_tokens.
 
+import "base:intrinsics"
 import "core:testing"
 import bd "backdrop"
 import gm "../metal"
@@ -117,6 +118,50 @@ backdrop_verify3_darwin_health_recheck_falling_branch :: proc(t: ^testing.T) {
 	testing.expect(t, w.native_state.vis_seeded && !w.native_state.vis_cached, "falling edge cached by health recheck")
 	testing.expect(t, !w.metrics_stale, "falling edge marks nothing stale")
 	testing.expect(t, w.appearance == eff && w.last_appearance == eff, "health recheck moves no snapshot")
+	testing.expect_value(t, w.failure, Failure.None)
+	bd_release_tokens(&w)
+	testing.expect_value(t, bd_held_count(&w), 0)
+}
+
+@(test)
+backdrop_verify3_darwin_order_front_out_occlusion_consistency :: proc(t: ^testing.T) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	r: gm.Renderer
+	if !bdtest_renderer(t, &r) {return}
+	defer gm.renderer_destroy(&r)
+	alpha := bdtest_alpha_cls(t, .Normal)
+	if alpha == nil {return}
+	f: Fake
+	fake_init(&f)
+	defer fake_destroy(&f)
+	w: Window
+	testing.expect(t, v2_make_opaque(&w, &f, alpha, &r), "opaque hierarchy installed")
+	eff := w.appearance
+	w.phase = .Live
+	w.native_state.bound = true
+	window_seed_visibility(&w, false)
+	// Order the test-owned window front without activation, then let
+	// the occlusion path sample it: the cached bit must afterwards
+	// equal a fresh sampler read, stale marking happens iff that
+	// read is a rising edge, and no failure is recorded either way
+	// (the sampled result depends on the host display setup).
+	intrinsics.objc_send(nil, Id(w.native_state.window), "orderFront:", Id(nil))
+	now := bd_sample_visible(&w)
+	bd_occlusion(&w)
+	testing.expect_value(t, w.native_state.vis_cached, now)
+	if now {
+		testing.expect(t, w.metrics_stale, "rising edge from orderFront marks metrics stale")
+	} else {
+		testing.expect(t, !w.metrics_stale, "not-visible orderFront sample marks nothing stale")
+	}
+	testing.expect_value(t, w.failure, Failure.None)
+	testing.expect(t, w.appearance == eff && w.last_appearance == eff, "orderFront sample moves no snapshot")
+	// Ordering back out is a falling (or still-hidden) edge: the
+	// cache follows the sampler, nothing is scheduled or failed.
+	intrinsics.objc_send(nil, Id(w.native_state.window), "orderOut:", Id(nil))
+	bd_occlusion(&w)
+	testing.expect(t, !w.native_state.vis_cached, "orderOut caches not-visible")
 	testing.expect_value(t, w.failure, Failure.None)
 	bd_release_tokens(&w)
 	testing.expect_value(t, bd_held_count(&w), 0)
