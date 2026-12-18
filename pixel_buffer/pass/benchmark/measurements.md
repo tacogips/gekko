@@ -25,3 +25,27 @@ Each run records 10 warm-up pairs and measures 100 pairs per scene, alternating
 submission order. Both runs had 100 valid GPU pairs per scene. Accounting
 uses a separate build. The stage reconstructs report.json from the raw logs
 and requires an exact match. The first printed path contains those artifacts.
+
+## Investigating slow frames
+
+For each arm, `frame.tail_from_p95` contains ranks 95 through 100 in ascending
+frame time with the corresponding measurement from the other arm of each
+pair. Ties retain pair order. Compare the same pair IDs when investigating a
+stall. Adding stage percentiles would combine different frames. GPU intervals
+overlap host work and waits. A missing GPU interval stays absent.
+
+Two further Apple M4 runs under concurrent load gave the following stage
+means in ms for Copy 16. Each row uses the six slowest shared-pass frames
+and their matched controls. Values show separate / shared. The first column
+identifies the SHA-256 prefix of the timing stream.
+
+| Stream | Frame | Acquisition | Encoding | Completion wait | GPU |
+|---|---|---|---|---|---|
+| d71eeb79 | 16.819 / 18.268 | 1.358 / 14.050 | 1.534 / 0.132 | 13.838 / 4.012 | 1.618 / 0.343 |
+| ac0e2fa7 | 7.051 / 27.536 | 2.529 / 11.456 | 0.503 / 0.116 | 3.714 / 15.866 | 1.495 / 0.460 |
+
+This selection favors the control arm and is only useful for locating stalls.
+Both samples show long acquisition times. Acquisition includes buffer access
+and upload before the pass choice. A causal explanation needs a controlled
+repeat with separate measurements for buffer locking and upload. Retain all
+pairs for adoption decisions.

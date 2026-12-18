@@ -29,6 +29,15 @@ def audit_samples(result, times):
         for label, arm, other in (("separate","false","true"),("scoped","true","false")):
             frames = scene["frame"][label]
             ranked = sorted((rows[name,i,arm]["frame"],i) for i in range(100))
+            tail = frames["tail_from_p95"]
+            if len(tail) != 6:
+                raise ValueError("incomplete frame tail")
+            for rank, row in enumerate(tail, 95):
+                _, i = ranked[rank-1]
+                if (row["pair"] != i or row["order"] != ("AB" if i%2 == 0 else "BA")
+                        or row["metrics"] != rows[name,i,arm]
+                        or row["counterpart"] != rows[name,i,other]):
+                    raise ValueError("frame tail lost pair or stage identity")
             for rank in (95,99):
                 sample = frames[f"p{rank}_sample"]
                 value,i = ranked[rank-1]

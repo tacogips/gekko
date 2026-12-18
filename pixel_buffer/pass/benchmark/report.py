@@ -98,11 +98,17 @@ def report(accounting, timing):
         # can overlap CPU stages and is not an additive residual.
         for arm, label in ((False, "separate"), (True, "scoped")):
             ranked = sorted(enumerate(pairs), key=lambda item: item[1][arm]["frame"])
-            for percentile in (95, 99):
-                index, pair = ranked[math.ceil(percentile * len(ranked)/100) - 1]
-                f[label][f"p{percentile}_sample"] = {
-                    "pair": index, "order": "BA" if index % 2 else "AB",
-                    "metrics": pair[arm], "counterpart": pair[not arm]}
+            # Keep the entire tail with its paired control. The slowest
+            # acquire, wait and GPU intervals can be on different frames.
+            first = math.ceil(.95 * len(ranked))
+            tail = []
+            for index, pair in ranked[first-1:]:
+                sample = {"pair": index, "order": "BA" if index % 2 else "AB",
+                          "metrics": pair[arm], "counterpart": pair[not arm]}
+                tail.append(sample)
+            f[label]["tail_from_p95"] = tail
+            f[label]["p95_sample"] = tail[0]
+            f[label]["p99_sample"] = tail[math.ceil(.99 * len(ranked)) - first]
         diffs = sorted(p[True]["frame"]-p[False]["frame"] for p in pairs)
         f["median_interval"] = [diffs[39], diffs[60]]
         f["candidate_for_replication"] = (diffs[60] < 0 and f["AB"]["p50"] < 0
