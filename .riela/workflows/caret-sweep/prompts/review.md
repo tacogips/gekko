@@ -1,0 +1,2 @@
+Read .riela/workflows/caret-sweep/README.md in full and follow it. Neon: independently inspect the full diff and untracked files, fresh verify log and raw results. Check direct equivalence to line_stops, absence of font and position queries, paired speed measurements, evidence integrity, success and failure fixtures, resource lifetime and interpretation. Reject omissions. Write only review.md under text/sweep.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.

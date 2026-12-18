@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-sweep/README.md in full and follow it. Neon: implement the approved linear scan, paired benchmarks, replay and check.py. Resolve every prior verification and review issue. Write implementation.md under text/sweep. Keep design and proofs unchanged.

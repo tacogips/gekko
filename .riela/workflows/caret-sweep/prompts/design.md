@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-sweep/README.md in full and follow it. Astra: write design.md, Sweep.lean and sweep.qnt under text/sweep only. Prove exact intersection, ordering, endpoints and scalar alignment with usable Lean theorems, no sorry or custom axioms. Address prior findings.
