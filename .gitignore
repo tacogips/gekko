@@ -1,2 +1,4 @@
-.raven/
-/.riela/
+.raven
+/_apalache-out
+/.riela/*
+!/.riela/workflows/

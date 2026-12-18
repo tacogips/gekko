@@ -1,0 +1,12 @@
+{
+  "nodeType": "command",
+  "command": {
+    "executable": "/usr/bin/env",
+    "arguments": [
+      "python3",
+      "-B",
+      ".riela/workflows/projected-pass/verify.py"
+    ]
+  },
+  "id": "verify"
+}
