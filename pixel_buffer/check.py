@@ -586,19 +586,24 @@ def quint_stage(run):
         directed += files
     # The Rust-backend reader mangles absolute --out-itf paths at the first dot, so run inside qdir
     # with a bare relative template. Every attempt is logged. Fail unless one writes 100 traces.
+    # Raven storage may be outside this checkout, beyond mise project discovery.
+    _, output, _ = run_cmd(run, "quint-path", ["mise", "which", "quint"])
+    quint = Path(output.splitlines()[0].strip())
+    if not quint.is_absolute() or not quint.is_file():
+        fail("mise did not resolve the project Quint executable")
     rand = []
     for i, tmpl in enumerate(("random.{}.itf.json", "random_{seq}.itf.json", "random.itf.json")):
         for old_f in qdir.glob("random*itf.json"):
             old_f.unlink()
         code, _, _ = run_cmd(run, f"quint-run-{i}", [
-            "mise", "exec", "--", "quint", "run", str(ROOT / spec), "--backend", "rust", "--init", "init",
+            quint, "run", str(ROOT / spec), "--backend", "rust", "--init", "init",
             "--step", "step", "--invariant", "safe", "--seed", SEED, "--max-samples", 100,
             "--n-traces", 100, "--max-steps", 50, "--out-itf", tmpl], timeout=1800, cwd=qdir, ok=(0, 1))
         rand = sorted(qdir.glob("random*itf.json"))
-        if code == 0 and len(rand) >= 100:
+        if code == 0 and len(rand) == 100:
             break
-    if len(rand) < 100:
-        fail(f"quint run wrote {len(rand)} traces with every template, expected 100")
+    else:
+        fail(f"no successful quint run with exactly 100 traces (last exit={code}, traces={len(rand)})")
     cov = {}
     for label, group in (("directed", directed), ("random", rand)):
         texts = {}
