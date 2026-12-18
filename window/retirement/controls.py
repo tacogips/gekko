@@ -70,7 +70,7 @@ class Controls:
     def window_test(self, src, label, expect=0):
         out_bin = self.bin / (label + '-window')
         return self.run(tool('odin') + ['test', 'window', '-vet', '-o:none',
-                                        '-define:ODIN_TEST_THREADS=1',
+                                        '-define:ODIN_TEST_INLINE=true',
                                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
                                         '-out:' + str(out_bin)],
                         src, label + '-window', expect=expect)

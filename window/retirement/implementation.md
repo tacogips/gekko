@@ -45,6 +45,8 @@ carry zero payload and leave any owner untouched.
 
 ## Driver behavior
 
+Window tests run inline on the main thread and exercise the public entry points.
+A separate worker verifies rejection before any state change.
 Thread check (`NS.Thread.isMainThreadStatic`) precedes slot state, the
 process run guard, and any pool. The guard is then held from entry until the
 owner is freed, across the whole Pending gap, excluding ordinary and

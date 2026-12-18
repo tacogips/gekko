@@ -167,7 +167,7 @@ run = [
 [tasks."test:window"]
 depends = ["build:raven"]
 run = [
-  "odin test window -vet -out:.raven/window-test",
+  "odin test window -vet -define:ODIN_TEST_INLINE=true -out:.raven/window-test",
   "odin build window/demo -vet -out:.raven/window-demo",
   ".raven/raven lean prove window/Coordinates.lean",
   ".raven/raven quint check window/lifecycle.qnt",

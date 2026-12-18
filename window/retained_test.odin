@@ -566,6 +566,11 @@ retained_stale_handle_across_reuse_and_nested_admission :: proc(t: ^testing.T) {
 	p.loop_draws = 1
 	second := run_retained(cfg, hooks, &p, 0)
 	testing.expect_value(t, second.status, Retirement_Status.Pending)
+	// Without a pending owner the ordinary run below would actually start
+	// and wait forever for the deliberately withheld fake GPU completion.
+	if second.status != .Pending {
+		return
+	}
 	testing.expect(t, second.owner != gen1)
 	testing.expect_value(t, retirement_progress(gen1).status, Retirement_Status.Stale)
 	// Neither admission path may run while the owner is pending.

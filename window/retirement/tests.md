@@ -5,7 +5,7 @@ Executable evidence is produced by
 complete log to `.raven/window-retirement-verify.log` (prove gate:
 `.raven/window-retirement-prove.log`). The verify step runs, in order: the
 Lean axiom audit, Quint typecheck, the dependency-closure check for the
-consumer, `odin test window/retirement` and serialized `odin test window`
+consumer, `odin test window/retirement` and main-thread `odin test window -define:ODIN_TEST_INLINE=true`
 under `-vet -o:none` and `-o:speed` with bad-memory allocation checks, the
 consumer under `MTL_DEBUG_LAYER=1` in both modes, the 100-trace Quint replay
 (seed 12345, 60 steps) through `window/retirement/replay`, and
@@ -120,7 +120,7 @@ verify step uses; the verify step also runs `-o:speed`):
 
 ```sh
 odin test window/retirement -vet -o:none
-odin test window -vet -o:none
+odin test window -vet -o:none -define:ODIN_TEST_INLINE=true
 ```
 
 ### Decision package (`window/retirement/retirement_independent_test.odin`)
