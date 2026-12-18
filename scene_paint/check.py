@@ -384,8 +384,8 @@ CLOSURES = {
     "smoke": SCENE_PACKAGES | {"scene_paint/smoke"},
     "bench": SCENE_PACKAGES | {"scene_paint/bench"},
     "replay": SCENE_PACKAGES | {"scene_paint/replay", "vendor/raven/quint-odin"},
-    # odin test enables dependency tests too. text/interleave_test.odin imports paths.
-    "test": SCENE_PACKAGES | {"paths"},
+    # odin test enables dependency tests too. Text tests import paths and backdrop tests import ime.
+    "test": SCENE_PACKAGES | {"paths", "ime"},
 }
 
 
@@ -847,7 +847,7 @@ def mutation_copy(h, case):
     root.mkdir(parents=True)
     shutil.copytree(REPO / PKG, root / PKG, ignore=shutil.ignore_patterns("__pycache__", "*.olean"))
     # text/interleave_test.odin imports "../paths", so the sibling must resolve inside the copy too.
-    for name in ("bridge", "metal", "paths", "text", "ui", "window", "vendor", "scripts", "lean-odin"):
+    for name in ("bridge", "ime", "metal", "paths", "text", "ui", "window", "vendor", "scripts", "lean-odin"):
         if (REPO / name).exists():
             (root / name).symlink_to(REPO / name)
     return root

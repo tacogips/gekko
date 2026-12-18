@@ -66,7 +66,8 @@ class Controls:
     def copy_sources(self, dest):
         dest.mkdir(parents=True, exist_ok=True)
         ignore = shutil.ignore_patterns('__pycache__', '*.olean')
-        for name in ('window', 'metal', 'gpu'):
+        # The native backdrop test exercises IME. Its text tests also import paths.
+        for name in ('window', 'metal', 'gpu', 'ime', 'text', 'paths'):
             shutil.copytree(ROOT / name, dest / name, ignore=ignore)
         qdir = dest / 'vendor' / 'raven' / 'quint-odin'
         qdir.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,7 @@ class Controls:
     def window_test(self, src, label, expect=0, target=None):
         out_bin = self.bin / (label + '-window')
         return self.run(tool('odin') + ['test', 'window', '-vet', '-o:none',
-                                        '-define:ODIN_TEST_INLINE=true',
+                                        '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
                                         *(['-define:ODIN_TEST_NAMES=' + target] if target else []),
                                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
                                         '-out:' + str(out_bin)],

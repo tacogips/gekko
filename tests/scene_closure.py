@@ -11,7 +11,7 @@ gate = runpy.run_path(str(ROOT / "scene_paint/check.py"))
 PROD = ["bridge/bridge.odin", "metal/renderer.odin", "scene_paint/decide.odin",
         "text/composite.odin", "ui/scene.odin", "window/session.odin",
         "window/backdrop/backdrop.odin", "window/retirement/retirement.odin"]
-IMPORTED = ["bridge/boundary_test.odin", "text/interleave_test.odin", "paths/geometry.odin"]
+IMPORTED = ["bridge/boundary_test.odin", "text/interleave_test.odin", "paths/geometry.odin", "ime/session.odin"]
 
 
 class ReplayEvidence(unittest.TestCase):
@@ -54,8 +54,9 @@ class CompilerInputs(unittest.TestCase):
                 for leak in ["bridge/boundary_test.odin", "scene_paint/adapter_test.odin"]:
                     with self.assertRaisesRegex(gate["Gate"], "includes a test source"):
                         self.check(kind, PROD + extra + [leak])
-                with self.assertRaisesRegex(gate["Gate"], "unexpected packages"):
-                    self.check(kind, PROD + extra + ["paths/geometry.odin"])
+                for source in ("paths/geometry.odin", "ime/session.odin"):
+                    with self.subTest(source=source), self.assertRaisesRegex(gate["Gate"], "unexpected packages"):
+                        self.check(kind, PROD + extra + [source])
 
 
 if __name__ == "__main__":
