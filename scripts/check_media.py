@@ -25,7 +25,11 @@ def main():
         path = base / (stage + ".log")
         print(path, flush=True)
         with path.open("w") as log:
-            verify(base, log, stage == "prove")
+            try:
+                verify(base, log, stage == "prove")
+            except Exception as error:
+                print("FAIL", error, file=log)
+                raise
 
 
 if __name__ == "__main__":

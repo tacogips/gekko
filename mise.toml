@@ -101,6 +101,7 @@ run = "python -B status_item/check.py"
 description = "Verify projected Metal textures and rollback with Lean, Quint and native checks"
 depends = ["build:raven"]
 run = [
+  "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/projected-pass/test_verify.py",
   "python -B scripts/check_media.py projected-pass",
 ]

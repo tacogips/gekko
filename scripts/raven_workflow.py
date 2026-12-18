@@ -26,6 +26,8 @@ def active_home():
     base = Path(lines[0]).resolve(strict=True)
     if not base.is_dir():
         raise ValueError("Raven home is not a directory")
+    if not base.samefile(".raven"):
+        raise ValueError("Raven home mismatch")
     return base
 
 
