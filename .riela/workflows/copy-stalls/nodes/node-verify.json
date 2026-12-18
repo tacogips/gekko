@@ -1,0 +1,12 @@
+{
+  "nodeType": "command",
+  "command": {
+    "executable": "/usr/bin/env",
+    "arguments": [
+      "python3",
+      "-B",
+      ".riela/workflows/copy-stalls/verify.py"
+    ]
+  },
+  "id": "verify"
+}

@@ -1,0 +1,1 @@
+Read .riela/workflows/copy-stalls/README.md in full and follow it. Astra: write design.md and Timing.lean under pixel_buffer/pass/stalls only. Prove stage containment, residual accounting and sample selection with usable Lean theorems, no sorry or custom axioms. Address prior findings.
