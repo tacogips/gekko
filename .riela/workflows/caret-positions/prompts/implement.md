@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-positions/README.md in full and follow it. Neon: implement the approved batched position lookup, paired benchmarks, replay and check.py. Resolve every prior verification and review issue. Write implementation.md under text/positions. Keep design and proofs unchanged.

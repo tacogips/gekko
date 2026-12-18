@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-positions/README.md in full and follow it. Astra: write design.md, Positions.lean and positions.qnt under text/positions only. Prove safe projection of leading and trailing edges, coverage, fallback and order preservation with usable Lean theorems, no sorry or custom axioms. Address prior findings.

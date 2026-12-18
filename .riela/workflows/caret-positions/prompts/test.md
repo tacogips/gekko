@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-positions/README.md in full and follow it. Ember: add independent regression and mutation tests, hook them into check.py and write tests.md under text/positions. Do not weaken evidence requirements or edit design or probes.
