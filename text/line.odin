@@ -308,6 +308,16 @@ native_boundaries :: proc(s: CF.StringRef, total16: int, allocator: runtime.Allo
 
 @(private)
 build_stops :: proc(line: ^Line, total16: int) -> Error {
+	return build_stops_with_lookup(line, total16, rawptr(line.ct_line), direct_ct_lookup)
+}
+
+@(private)
+build_stops_with_lookup :: proc(
+	line: ^Line,
+	total16: int,
+	direct_ctx: rawptr,
+	direct_lookup: Position_Lookup_Proc,
+) -> Error {
 	alloc := line.allocator
 	if total16 == 0 {
 		stops, serr := make([]Stop, 1, alloc)
@@ -328,30 +338,28 @@ build_stops :: proc(line: ^Line, total16: int) -> Error {
 	}
 	defer delete(units, alloc)
 
+	rng := CT.LineGetStringRange(line.ct_line)
+	base, span, rerr := validate_line_range(rng)
+	if rerr != .None {
+		return rerr
+	}
+	if base != 0 || span != total16 {
+		return .Inconsistent_Ranges
+	}
+	if cerr := validate_stop_count(len(units)); cerr != .None {
+		return cerr
+	}
+	if verr := validate_local_units(units, span); verr != .None {
+		return verr
+	}
+
 	stops, serr := make([]Stop, len(units), alloc)
 	if serr != nil {
 		return .Allocation
 	}
-	for u, i in units {
-		k, ok := scalar_for_unit(&line.table, u)
-		if !ok {
-			delete(stops, alloc)
-			return .Inconsistent_Ranges
-		}
-		secondary: CG.Float
-		primary := CT.LineGetOffsetForStringIndex(line.ct_line, CF.Index(u), &secondary)
-		p, s := f64(primary), f64(secondary)
-		if !finite(p) || !finite(s) {
-			delete(stops, alloc)
-			return .Native
-		}
-		stops[i] = Stop {
-			byte_offset   = line.table.bytes[k],
-			utf16_offset  = u,
-			primary       = p,
-			secondary     = s,
-			has_secondary = abs(s - p) > 1e-6,
-		}
+	if ferr := fill_caret_positions(line.ct_line, 0, total16, units, stops, &line.table, direct_ctx, direct_lookup); ferr != .None {
+		delete(stops, alloc)
+		return ferr
 	}
 	line.stops = stops
 	return .None
