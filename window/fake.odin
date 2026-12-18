@@ -5,6 +5,7 @@ package window
 // ordered ledger of every native effect so tests can assert acquisition and release
 // order, and it lets tests script failures at each step.
 
+import bd "backdrop"
 import gm "../metal"
 
 Fake_Op :: enum u8 {
@@ -46,6 +47,12 @@ Fake :: struct {
 	fail_sample:     bool,
 	fail_attach:     bool,
 	fail_wake:       bool,
+	// Appearance simulation: capabilities sampled at .View, and a tracking
+	// failure after the content edge that must never publish a snapshot.
+	reduced:         bool,
+	material_supported: bool,
+	fail_tracking:   bool,
+	visible:         bool, // sampled visibility for the fake front seed
 	decision:        Frame_Decision, // frame_begin result
 	metrics:         Metrics, // sampled and frame metrics
 	complete_on_commit: int, // 0 none, 1 completes ok during commit, 2 completes with an error
@@ -62,6 +69,8 @@ fake_init :: proc(f: ^Fake) {
 	f^ = {}
 	f.metrics = DEFAULT_METRICS
 	f.decision = .Draw
+	f.material_supported = true
+	f.visible = true
 	f.b = fake_backend(f)
 }
 
@@ -92,11 +101,36 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			if f.fail_acquire && f.fail_slot == slot {
 				return false // a failed acquisition owns nothing and is not recorded
 			}
+			if slot == .Delegates && f.fail_tracking {
+				return false // content attached, snapshots stay invalid
+			}
 			fake_note(f, .Acquire, slot)
+			ns := &w.native_state
+			if slot == .View {
+				ns.candidate = bd.resolve(w.config.appearance, f.reduced, f.material_supported)
+				ns.plan_surface = ns.candidate.surface
+				for i in 0 ..< bd.setup_count(ns.plan_surface) {
+					tok, ok := bd.setup_token(ns.plan_surface, i)
+					if ok && ns.n_tokens < len(ns.tokens) {
+						ns.tokens[ns.n_tokens] = tok
+						ns.n_tokens += 1
+					}
+				}
+			} else if slot == .Delegates {
+				// Tests with a fake backend explicitly simulate installation.
+				window_publish_appearance(w, ns.candidate, ns.n_tokens, true)
+			}
 			return true
 		},
 		release = proc(b: ^Backend, w: ^Window, slot: Slot) {
 			fake_note(fake_of(b), .Release, slot)
+			if slot == .View {
+				w.native_state.n_tokens = 0
+				w.native_state.vis_seeded = false
+				w.native_state.vis_cached = false
+				w.native_state.root = nil
+				w.native_state.effect = nil
+			}
 		},
 		quiesce = proc(b: ^Backend, w: ^Window) {
 			fake_note(fake_of(b), .Quiesce)
@@ -117,6 +151,9 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			fake_note(f, .Front)
 			if f.front_script != nil {
 				f.front_script(w, f)
+			}
+			if !f.fail_front {
+				window_seed_visibility(w, f.visible)
 			}
 			return !f.fail_front
 		},

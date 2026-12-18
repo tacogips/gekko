@@ -184,6 +184,91 @@ view_class_for :: proc(mode: Key_Mode, installer: Class_Installer) -> (NS.Class,
 	return cls, .None
 }
 
+// ---- alpha-capable subclass ---------------------------------------------------
+//
+// For transmitting surfaces the MTKView must report isOpaque == false.
+// NSView has no setOpaque: setter, so a cached subclass of the actual
+// registered base class overrides only isOpaque. Ivars, installer methods,
+// responder and input behavior are inherited; the installer never reruns.
+// Direct protocols are copied explicitly because ime's exact-class
+// NSTextInputClient conformance check walks the object's own class.
+
+Alpha_Class_Entry :: struct {
+	mode:      Key_Mode,
+	installer: Class_Installer,
+	base:      NS.Class,
+	cls:       NS.Class,
+}
+
+@(private = "file")
+g_alpha_classes: [16]Alpha_Class_Entry
+@(private = "file")
+g_alpha_count: int
+@(private = "file")
+g_alpha_serial: int
+
+imp_is_opaque_false :: proc "c" (self: ^NS.Object, _: NS.SEL) -> bool {
+	return false
+}
+
+build_alpha_view_class :: proc(base: NS.Class, mode: Key_Mode, name: cstring) -> (cls: NS.Class, err: Class_Error) {
+	if base == nil {return nil, .Alloc}
+	c := ObjC.objc_allocateClassPair(base, name, 0)
+	if c == nil {return nil, .Alloc}
+	ok := true
+	// Copy the base's direct protocols before registration; the C array is
+	// freed on every path.
+	count: uint
+	protos := class_copyProtocolList(base, &count)
+	if protos != nil {
+		defer bd_free(rawptr(protos))
+		for i in 0 ..< int(count) {
+			if !class_addProtocol(c, rawptr(protos[i])) {
+				ok = false
+			}
+		}
+	}
+	if !bool(ObjC.class_addMethod(c, ObjC.sel_registerName("isOpaque"), auto_cast imp_is_opaque_false, "B@:")) {
+		ok = false
+	}
+	if mode == .Text_Client {
+		proto := objc_getProtocol("NSTextInputClient")
+		if proto == nil || !class_conformsToProtocol(base, proto) || !class_conformsToProtocol(c, proto) {
+			ok = false
+		}
+	}
+	if !ok {
+		ObjC.objc_disposeClassPair(c)
+		return nil, .Verify
+	}
+	ObjC.objc_registerClassPair(c)
+	return c, .None
+}
+
+// The cached alpha-capable subclass for (mode, installer, base), built and
+// registered once on the main thread. Only successful classes are cached
+// and a registered class is never disposed.
+alpha_view_class_for :: proc(base: NS.Class, mode: Key_Mode, installer: Class_Installer) -> (NS.Class, Class_Error) {
+	for i in 0 ..< g_alpha_count {
+		e := g_alpha_classes[i]
+		if e.mode == mode && e.installer == installer && e.base == base {
+			return e.cls, .None
+		}
+	}
+	if g_alpha_count == len(g_alpha_classes) {
+		return nil, .Cache_Full
+	}
+	g_alpha_serial += 1
+	name := fmt.ctprintf("GekkoAlphaView%d", g_alpha_serial)
+	cls, err := build_alpha_view_class(base, mode, name)
+	if err != .None {
+		return nil, err
+	}
+	g_alpha_classes[g_alpha_count] = Alpha_Class_Entry{mode, installer, base, cls}
+	g_alpha_count += 1
+	return cls, .None
+}
+
 // Reusable NSObject delegate class with a per-instance session slot.
 window_delegate_class :: proc() -> NS.Class {
 	if g_delegate_class != nil {
@@ -209,6 +294,7 @@ window_delegate_class :: proc() -> NS.Class {
 	ok = add(c, "windowDidMiniaturize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidDeminiaturize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidEndLiveResize:", auto_cast imp_geometry) && ok
+	ok = add(c, "windowDidChangeOcclusionState:", auto_cast imp_occlusion) && ok
 	if !ok {
 		ObjC.objc_disposeClassPair(c)
 		return nil
@@ -294,6 +380,23 @@ imp_did_resign_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notificat
 	focus_sync(w)
 }
 
+imp_occlusion :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
+	context = runtime.default_context()
+	if note == nil {
+		return
+	}
+	w := delegate_window(self)
+	if w == nil {
+		return
+	}
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	if !note_is_window(w, note) {
+		return
+	}
+	bd_occlusion(w)
+}
+
 imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -308,6 +411,7 @@ imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	if !note_is_window(w, note) {
 		return
 	}
+	bd_geometry_recheck(w)
 	window_geometry_changed(w)
 }
 

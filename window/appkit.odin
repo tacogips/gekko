@@ -6,6 +6,7 @@ package window
 // Typed C entry points restore an Odin context before touching runtime services.
 
 import "core:sync"
+import bd "backdrop"
 import gm "../metal"
 import AK "vendor:darwin/AppKit"
 import CA "vendor:darwin/QuartzCore"
@@ -15,8 +16,18 @@ import NS "core:sys/darwin/Foundation"
 
 foreign import objc_lib "system:objc"
 
+foreign import backdrop_libc "system:c"
+
+@(private = "package", default_calling_convention = "c")
+foreign backdrop_libc {
+	@(link_name = "free")
+	bd_free :: proc(p: rawptr) ---
+}
+
 @(private = "package", default_calling_convention = "c")
 foreign objc_lib {
+	class_copyProtocolList :: proc(cls: NS.Class, count: ^uint) -> [^]rawptr ---
+	class_getSuperclass :: proc(cls: NS.Class) -> NS.Class ---
 	class_addIvar :: proc(cls: NS.Class, name: cstring, size: uint, alignment: u8, types: cstring) -> bool ---
 	class_getInstanceVariable :: proc(cls: NS.Class, name: cstring) -> rawptr ---
 	class_getInstanceSize :: proc(cls: NS.Class) -> uint ---
@@ -39,7 +50,19 @@ Native_State :: struct {
 	renderer:        gm.Renderer,
 	window:          ^AK.Window,
 	view:            ^MTK.View,
+	root:            ^NS.Object, // wrapper content root for transmitting plans, +1 token 3
+	effect:          ^NS.Object, // NSVisualEffectView for the blurred plan, +1 token 4
 	cls:             NS.Class,
+	// Appearance installation bookkeeping (Darwin backend).
+	plan_surface:    bd.Surface, // ownership-plan surface, kept across a live downgrade
+	candidate:       Appearance, // verified privately, published only at .Delegates completion
+	tokens:          [7]bd.Token, // acquired prefix stack, newest last
+	n_tokens:        int,
+	layer_id:        rawptr, // borrowed MTK layer identity while valid
+	vis_seeded:      bool,
+	vis_cached:      bool,
+	in_appearance:   bool, // reentrancy guard for appearance rechecks
+	native_close_issued: bool,
 	window_delegate: ^NS.Object,
 	tracking:        ^AK.TrackingArea,
 	view_delegate:   MTK.OdinViewDelegate, // stable until detached
