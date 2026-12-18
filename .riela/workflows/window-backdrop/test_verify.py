@@ -23,6 +23,24 @@ class Admission(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
 
+    def test_portable_package_excludes_parent_but_allows_nested_consumer(self):
+        file = self.pkg / 'portable.odin'
+        file.write_text('import "core:math"')
+        (self.pkg / 'consumer').mkdir()
+        (self.pkg / 'consumer/native.odin').write_text('#+build darwin\nimport NS "vendor:darwin/Foundation"')
+        with patch.object(verify, 'run', return_value='window/backdrop\n') as run:
+            verify.check_isolation(self.log)
+            self.assertEqual(run.call_count, 2)
+            for dirs in ('', 'window/backdrop/consumer\n', 'window\nwindow/backdrop\n'):
+                run.return_value = dirs
+                with self.assertRaisesRegex(ValueError, 'dependency on parent'):
+                    verify.check_isolation(self.log)
+            for line in ('import "core:sys/darwin/Foundation"', 'import NS "vendor:darwin/Foundation"',
+                         'foreign import ns "system:objc"', 'import "framework:AppKit"'):
+                file.write_text(line)
+                with self.assertRaisesRegex(ValueError, 'native import'):
+                    verify.check_isolation(self.log)
+
     def test_mutations_require_precise_ordered_results(self):
         events = []
         clean = 'Finished 12 tests in 11ms. All tests were successful.'
@@ -47,7 +65,7 @@ class Admission(unittest.TestCase):
         for label in ('alpha-mutation-mutated', 'alpha-mutation-restored', 'staged-baseline-window'):
             path = self.root / (label + '.log')
             original = path.read_text()
-            for invalid in ('', original + '\n' + clean, 'FAILED arithmetic_bounds_and_bytes',
+            for invalid in ('', original.replace('12 tests', '1 test'), original + '\n' + clean, 'FAILED arithmetic_bounds_and_bytes',
                             original.replace('bytes()', 'bytes_other()').replace('successful.', 'ignored.')):
                 path.write_text(invalid)
                 with self.assertRaises(ValueError):
@@ -60,9 +78,10 @@ class Admission(unittest.TestCase):
                 verify.verify(self.root, self.log, False)
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
-            with patch.object(verify, 'check_mutations') as check:
+            with patch.object(verify, 'check_isolation') as isolation, patch.object(verify, 'check_mutations') as check:
                 verify.verify(self.root, self.log, False)
                 check.assert_called_once()
+                isolation.assert_called_once()
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')

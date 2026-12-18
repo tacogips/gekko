@@ -39,6 +39,26 @@ def run(log, command, required=None, **extra):
     if result.returncode or (required and not re.search(required, result.stdout, re.M)):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
+    return result.stdout
+
+
+def check_isolation(log):
+    scripts = '.agents/skills/odin-package-design/scripts/'
+    sources = sorted((ROOT / PKG).glob('*.odin'))
+    if not sources:
+        raise ValueError('no portable backdrop sources')
+    for path in sources:
+        text = path.read_text()
+        if re.search(r'(?m)^\s*foreign\s+import\b|["\x60](?:vendor:darwin|core:sys/darwin|framework:|system:)|\.framework["\x60]', text):
+            raise ValueError('native import in ' + path.name)
+    print('Portable backdrop sources checked:', len(sources), file=log)
+    output = run(log, ['python', '-B', scripts+'deps.py', PKG, '--forbid-tests-under', PKG])
+    directories = set(output.splitlines())
+    if PKG not in directories or 'window' in directories:
+        raise ValueError('missing portable package or dependency on parent window')
+    run(log, ['python', '-B', scripts+'darwin_imports.py', '.'],
+        r'^Darwin imports checked in [1-9]\d* production files$')
+
 
 MUTATIONS = {
     'alpha': 'arithmetic_bounds_and_bytes',
@@ -54,26 +74,37 @@ def check_mutations(directory):
     """Require an actual assertion failure, even when the controls script reports success."""
     events = (directory / 'controls.log').read_text().splitlines()
     cursor = -1
+    counts = {}
 
-    def report(label, status):
+    def report(label, status, target=None):
         nonlocal cursor
         entries = [(i, line) for i, line in enumerate(events) if line.startswith(label + ': exit ')]
         if len(entries) != 1 or entries[0][0] <= cursor or entries[0][1] != f'{label}: exit {status}':
             raise ValueError(f'missing, ambiguous or unexpected exit for {label}')
         cursor = entries[0][0]
-        text = (directory / (label + '.log')).read_text()
-        summaries = [line for line in text.splitlines() if line.startswith('Finished ')]
+        assertion = re.compile(r'^\[ERROR\] [^\n]*? \[\w+_test\.odin:\d+:' + re.escape(target) + r'\(\)\] ') if target else None
+        found = False
+        summaries = []
+        with (directory / (label + '.log')).open() as stream:
+            for line in stream:
+                if line.startswith('Finished '):
+                    summaries.append(line.rstrip('\n'))
+                elif assertion and not found and assertion.match(line):
+                    found = True
+        if target and not found:
+            raise ValueError(f'missing assertion failure in {target}')
         ending = r'[1-9]\d* tests? failed\.' if status else r'All tests were successful\.'
         if len(summaries) != 1 or not re.fullmatch(r'Finished [1-9]\d* tests? in .+\. ' + ending, summaries[0]):
             raise ValueError(f'invalid test summary for {label}')
-        return text
+        package = 'window' if label == 'staged-baseline-window' or label.startswith('protocol-') else 'backdrop'
+        count = int(summaries[0].split()[1])
+        if counts.setdefault(package, count) != count:
+            raise ValueError(f'test count changed for {label}')
 
     for package in ('backdrop', 'window'):
         report('staged-baseline-' + package, 0)
     for name, target in MUTATIONS.items():
-        output = report(name + '-mutation-mutated', 1)
-        if not re.search(r'^\[ERROR\] .* \[\w+_test\.odin:\d+:' + re.escape(target) + r'\(\)\] ', output, re.M):
-            raise ValueError(f'missing assertion failure in {target}')
+        report(name + '-mutation-mutated', 1, target)
         report(name + '-mutation-restored', 0)
 
 
@@ -101,6 +132,7 @@ def verify(base, log, prove):
     for name in ('implementation.md', 'tests.md', 'design-review.md'):
         if not (ROOT / PKG / name).read_text().strip():
             raise ValueError('missing ' + name)
+    check_isolation(log)
     run(log, ['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
               PKG+'/consumer', '--require', PKG, '--require', 'window', '--require', 'scene_paint',
               '--forbid-tests-under', 'window'])
