@@ -138,8 +138,8 @@ act_sample :: proc(s: ^Sut, row: q.Row) -> bool {
 		ready := s.arg >= 2 // bit 1, masked by the decision at positive debt
 		next, fx := retdec.step(s.dec, retdec.sample(u32(remaining), expired, ready))
 		s.dec = next
+		s.fx = i64(retdec.vector_effect(fx))
 		if fx == .Release {
-			s.fx = 1
 			s.releases += 1
 		}
 	}
@@ -151,8 +151,8 @@ act_returned :: proc(s: ^Sut, row: q.Row) -> bool {
 	if s.closed {
 		next, fx := retdec.step(s.dec, retdec.returned())
 		s.dec = next
+		s.fx = i64(retdec.vector_effect(fx))
 		if fx == .Destroy {
-			s.fx = 2
 			s.destroys += 1
 		}
 	}

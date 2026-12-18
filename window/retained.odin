@@ -315,19 +315,31 @@ Ret_Obs :: struct {
 
 // Latches a published GPU failure onto the owner itself (never a transient
 // synthesized result): poll first so published text wins, then a bare
-// failed count observed before its text lands.
-ret_latch_gpu :: proc(o: ^Retained_Owner) {
+// failed count observed before its text lands. The `failed` argument is the
+// count from a snapshot already taken (its acquire load on `finished`
+// happened first); zero means read the live counter here.
+ret_latch_gpu :: proc(o: ^Retained_Owner, failed: u32 = 0) {
 	w := &o.w
 	window_poll(w)
-	if w.failure == .None && sync.atomic_load(&w.gpu.failed) > 0 {
-		window_fail(w, .Gpu, "GPU command buffer failed")
+	if w.failure == .None && (failed > 0 || sync.atomic_load(&w.gpu.failed) > 0) {
+		// The failed increment is published after the diagnostic text, so a
+		// second poll can still claim the text before falling back to the
+		// generic message.
+		window_poll(w)
+		if w.failure == .None {
+			window_fail(w, .Gpu, "GPU command buffer failed")
+		}
 	}
 }
 
 ret_observe :: proc(o: ^Retained_Owner) -> Ret_Obs {
 	w := &o.w
-	ret_latch_gpu(o)
+	// Acquire `finished` BEFORE polling published errors: a callback that
+	// released `finished` has already released its diagnostic text and its
+	// `failed` increment, so observing the finished count first makes both
+	// visible here, including on the discharging sample.
 	snap := gpu_stats_snapshot(&w.gpu)
+	ret_latch_gpu(o, snap.failed)
 	obs := Ret_Obs{snap = snap}
 	sub := o.submitted
 	if snap.submitted != sub || snap.finished > sub {
@@ -375,12 +387,28 @@ ret_apply :: proc(o: ^Retained_Owner, e: retdec.Event) -> retdec.Effect {
 	return fx
 }
 
-ret_pending_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
+// Builds a report result from owner state only: latch any published GPU
+// failure first, then let `window_result` snapshot. If that snapshot still
+// synthesizes a `.Gpu` failure the owner did not latch (a callback landed
+// between the latch and the snapshot), latch it onto the owner and rebuild,
+// so a report never carries a transient failure that disappears next turn.
+// The latch must run while the phase is not yet Closed; `window_poll` is a
+// no-op then, so callers latch before final cleanup (see `ret_feed`).
+ret_snapshot_result :: proc(o: ^Retained_Owner) -> Result {
 	ret_latch_gpu(o)
+	r := window_result(&o.w)
+	if r.failure == .Gpu && o.w.failure == .None {
+		ret_latch_gpu(o, r.gpu.failed)
+		r = window_result(&o.w)
+	}
+	return r
+}
+
+ret_pending_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
 	return Retirement_Report{
 		status = .Pending,
 		owner = Retirement(o.gen),
-		result = window_result(&o.w),
+		result = ret_snapshot_result(o),
 		timed_out = o.state.timed || o.w.drain_timed_out,
 	}
 }
@@ -453,11 +481,16 @@ ret_feed :: proc(o: ^Retained_Owner, e: retdec.Event) -> (Retirement_Report, boo
 	if fx == .Release {
 		ret_release_hook(o)
 		if fx2 := ret_apply(o, retdec.returned()); fx2 == .Destroy {
+			// Latch any published GPU failure before cleanup marks the
+			// window Closed (after which polling is a no-op), so the Done
+			// result keeps the failure and its diagnostic text.
+			ret_latch_gpu(o)
+			res := ret_snapshot_result(o)
 			ret_final_cleanup(o)
 			return Retirement_Report{
 				status = .Done,
 				owner = 0,
-				result = window_result(&o.w),
+				result = res,
 				timed_out = o.state.timed || o.w.drain_timed_out,
 			}, true
 		}

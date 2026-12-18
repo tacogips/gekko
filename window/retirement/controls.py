@@ -95,6 +95,7 @@ class Controls:
                 raise Fail(f'missing preserved control test {name}')
         print('preserved timeout/allocation controls inventoried', flush=True)
         self.vectors(src)
+        self.deps_checks(src)
         self.clean_builds(src)
         trace = self.directed_trace(src)
         self.corrupted_replay(trace)
@@ -168,6 +169,40 @@ main :: proc() {
             raise Fail('vector row count mismatch')
         print('vectors: 1200 lean/odin rows identical', flush=True)
 
+    def deps_checks(self, src):
+        # Compiler dependency closure on the copied sources: the portable
+        # package and the replay must not pull in window/metal/gpu (hence no
+        # Darwin imports), and the consumer must reach the real window and
+        # retirement packages without test sources.
+        deps = ROOT / '.agents' / 'skills' / 'odin-package-design' / 'scripts' / 'deps.py'
+        odin_dir = str(Path(tool('odin')[0]).resolve().parent)
+        path = self.env.get('PATH', '')
+        if odin_dir not in path.split(os.pathsep):
+            self.env['PATH'] = odin_dir + (os.pathsep + path if path else '')
+        script = [sys.executable, '-B', str(deps)]
+        # `window` cannot be a --forbid dir for the two packages nested
+        # under it (their own directory is relative to it), so their exact
+        # printed closure directory sets are asserted instead; metal/gpu
+        # are forbidden outright.
+        cases = [
+            ('deps-retirement', [PKG, '--require', PKG,
+                                 '--forbid', 'metal', '--forbid', 'gpu'],
+             {PKG}),
+            ('deps-replay', [PKG + '/replay', '--require', PKG,
+                             '--require', 'vendor/raven/quint-odin',
+                             '--forbid', 'metal', '--forbid', 'gpu'],
+             {PKG, PKG + '/replay', 'vendor/raven/quint-odin'}),
+            ('deps-consumer', [PKG + '/consumer', '--require', PKG, '--require', 'window',
+                               '--forbid-tests-under', 'window'], None),
+        ]
+        for label, args, want_dirs in cases:
+            _, out, log = self.run(script + args, src, label)
+            if want_dirs is not None:
+                got = {line.strip() for line in out.splitlines() if line.strip()}
+                if got != want_dirs:
+                    raise Fail(f'{label}: closure dirs {sorted(got)}, expected {sorted(want_dirs)}; see {log}')
+            print(f'{label}: closure ok (see {log})', flush=True)
+
     def clean_builds(self, src):
         _, out, _ = self.window_test(src, 'clean')
         if 'All tests were successful' not in out:
@@ -197,45 +232,50 @@ main :: proc() {
             raise Fail('consumer did not print RETIREMENT_CONSUMER_OK')
 
     def directed_trace(self, src):
+        # Quint 0.35.0 executes named `run ...Test` definitions via
+        # `quint test --match <name>` and exports each trace through the
+        # `{test}` out-itf template. A bare relative template with cwd set
+        # to the trace directory avoids the Rust backend splitting absolute
+        # templates at dots. Exit 0 is required: no silent fallback.
         traces = self.ev / 'traces'
         traces.mkdir(exist_ok=True)
         spec = str(ROOT / PKG / 'lifetime.qnt')
         chosen = None
         for name in ('lateTest', 'hostTest'):
+            self.run(tool('quint') + ['test', spec, '--backend', 'rust',
+                                      '--match', '^' + name + '$',
+                                      '--max-samples', '1', '--seed', '12345',
+                                      '--out-itf', '{test}.itf.json'],
+                     traces, 'quint-' + name)
             out_file = traces / (name + '.itf.json')
-            rc, out, _ = self.run(tool('quint') + ['run', spec, '--run', name,
-                                                  '--out-itf', str(out_file)],
-                                  ROOT, 'quint-' + name, expect=None)
-            if rc == 0 and out_file.exists():
-                _, rout, _ = self.run([str(self.replay_bin), str(out_file)],
-                                      self.ev, 'replay-' + name)
-                if 'Replayed 1 traces' not in rout:
-                    raise Fail(f'directed trace {name} was not replayed')
-                chosen = out_file
-            else:
-                print(f'quint --run {name} unavailable; see log, falling back to a seeded trace', flush=True)
-        if chosen is None:
-            pattern = traces / 'seeded-{seq}.itf.json'
-            self.run(tool('quint') + ['run', spec, '--backend', 'rust', '--invariant', 'safe',
-                                      '--max-samples', '1', '--n-traces', '1',
-                                      '--max-steps', '60', '--seed', '12345',
-                                      '--out-itf', str(pattern), '--verbosity', '1'],
-                       ROOT, 'quint-seeded')
-            found = sorted(traces.glob('seeded-*.itf.json'))
-            if not found:
-                raise Fail('quint produced no seeded trace to replay')
-            chosen = found[0]
-            _, rout, _ = self.run([str(self.replay_bin), str(chosen)], self.ev, 'replay-seeded')
+            if not out_file.exists():
+                raise Fail(f'directed trace {name} was not produced')
+            _, rout, _ = self.run([str(self.replay_bin), str(out_file)],
+                                  self.ev, 'replay-' + name)
             if 'Replayed 1 traces' not in rout:
-                raise Fail('seeded trace was not replayed')
+                raise Fail(f'directed trace {name} was not replayed')
+            if name == 'lateTest':
+                chosen = out_file
         return chosen
 
     def corrupted_replay(self, trace):
         data = json.loads(Path(trace).read_text())
         states = data.get('states') or []
         target = None
+        seen_close = False
         for i, row in enumerate(states):
-            if isinstance(row, dict) and 'timed' in row:
+            if not isinstance(row, dict):
+                continue
+            op = row.get('op')
+            if isinstance(op, dict):
+                op = next((v for v in op.values() if isinstance(v, str)), None)
+            if op == 'close':
+                seen_close = True
+            # Corrupt a non-init, post-close sample row of the directed
+            # lateTest trace (its first expiry sample), never row 0.
+            if i == 0 or not seen_close or op != 'sample':
+                continue
+            if 'timed' in row:
                 v = row['timed']
                 if isinstance(v, dict) and '#bigint' in v:
                     row['timed'] = {'#bigint': str(int(v['#bigint']) + 1)}
@@ -279,8 +319,8 @@ main :: proc() {
         print(f'{label} caught by {target}', flush=True)
 
     def mutations(self, src):
-        # 1. Premature renderer release: treat positive debt as zero in the
-        # initial drain, bypassing the host-debt gate.
+        # 1. Premature renderer release: treat positive GPU debt as zero in
+        # the initial drain, releasing while a completion is outstanding.
         anchor1 = 'if obs.remaining == 0 {\n\t\t\tready := ret_reconcile(o, obs.snap)'
         work1 = self.mutate('mut-premature', 'window/retained.odin', anchor1,
                             'if true {\n\t\t\tready := ret_reconcile(o, obs.snap)', src)
@@ -292,6 +332,14 @@ main :: proc() {
                             '/* control mutation: finished deliberately not incremented */', src)
         self.reject_mutant(work2, 'mut-late', 'retained_never_completing_across_turns_then_discharge',
                            'expected done.status to be Done, got Pending')
+        # 3. Host-debt bypass: feed consent to the zero-debt sample in the
+        # initial drain regardless of the host reconcile answer, so a host
+        # deferral discharges (and releases) immediately at zero GPU debt.
+        anchor3 = 'ready := ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, ready))'
+        work3 = self.mutate('mut-host', 'window/retained.odin', anchor3,
+                            '_ = ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, true))', src)
+        self.reject_mutant(work3, 'mut-host', 'retained_host_deferral_at_zero_debt',
+                           'expected rep.status to be Pending, got Done')
 
     def restored(self, src):
         work = self.ev / 'restored' / 'src'

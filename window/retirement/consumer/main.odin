@@ -159,14 +159,23 @@ native_scenario :: proc() {
 	check(app.closes == 1, "native: close still exactly once")
 	check(app.disps == 0, "native: no draws before close in init")
 
-	// A second successful run after complete retirement.
+	// A second successful run after complete retirement. Ownership flags
+	// reset first, so they prove the second run independently.
 	rel_before := app.releases
 	app.defer_recons = 0
+	app.ready_at_init = false
+	app.ready_at_recon = false
+	app.owns_at_recon = false
+	app.ready_at_release = false
+	app.owns_at_release = false
 	rep2 := win.run_retained(cfg, hooks_for(), &app, 1_000_000)
 	done2 := drive_to_done(rep2, "native: second run must reach Done")
 	check(win.result_ok(done2.result), "native: second run result ok")
 	check(app.releases == rel_before + 1, "native: second run released exactly once")
 	check(app.tex == nil, "native: second texture released")
+	check(app.ready_at_init, "native: second run renderer ready in init")
+	check(app.ready_at_recon && app.owns_at_recon, "native: second run owned the texture at reconcile")
+	check(app.ready_at_release && app.owns_at_release, "native: second run renderer valid at release")
 }
 
 fake_scenario :: proc() {
