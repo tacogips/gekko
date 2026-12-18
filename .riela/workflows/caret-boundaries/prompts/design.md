@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-boundaries/README.md in full and follow it. Astra: write design.md, Caret.lean and boundary.qnt under text/boundaries only. Prove exact intersection, ordering, endpoints and scalar alignment with usable Lean theorems, no sorry or custom axioms. Address prior findings.

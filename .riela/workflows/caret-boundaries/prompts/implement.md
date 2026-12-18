@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-boundaries/README.md in full and follow it. Neon: implement the approved boundary API, paired benchmarks, replay and check.py. Resolve every prior verification and review issue. Write implementation.md under text/boundaries. Keep design and proofs unchanged.
