@@ -686,14 +686,19 @@ def gate_normal_builds(h):
             [sys.executable, "-B", DEPS, entry, "--require", "text", "--forbid", "ime", "--forbid", "window",
              "--forbid", "bridge", "--forbid", "ui", *extra],
         )
-    negative = h.evidence / "neg"
-    (negative / "main.odin").write_text(
-        'package main\n\nimport pb "../../../pasteboard"\n\nmain :: proc() {\n\t_ = pb.acquire_board()\n}\n'
-    )
-    out = h.run("negative-private-consumer", ["odin", "build", negative, "-vet", "-o:none", f"-out:{negative}/bin"],
-                expect_fail=True)
-    errors = [line for line in out.splitlines() if "Error:" in line]
-    if not errors or any("acquire_board" not in e for e in errors) or not re.search(r"(?i)not exported|private", out):
+    # The Raven home can be outside the checkout. Resolve both probes from
+    # Harness.run's repository cwd, never by walking up from generated code.
+    probe = h.evidence / "neg"
+    source = probe / "main.odin"
+    public = 'package main\n\nimport pb "gekko:pasteboard"\n\nmain :: proc() {\n\t_ = pb.write_text("")\n}\n'
+    argv = ["odin", "build", probe, "-collection:gekko=.", "-vet", "-o:none"]
+    source.write_text(public)
+    h.run("positive-public-consumer", [*argv, f"-out:{probe}/public"])
+    source.write_text(public.replace('write_text("")', 'acquire_board()'))
+    out = h.run("negative-private-consumer", [*argv, f"-out:{probe}/private"], expect_fail=True)
+    errors = [line.strip() for line in out.splitlines() if "Error:" in line]
+    if (h.commands[-1]["exit"] != 1 or len(errors) != 1 or
+            not errors[0].endswith("main.odin(6:6) Error: 'acquire_board' is not exported by 'pb'")):
         raise Gate("negative consumer did not fail with the specific private-visibility diagnostic")
 
 
