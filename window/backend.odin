@@ -7,6 +7,7 @@ package window
 
 import "base:intrinsics"
 import "base:runtime"
+import bd "backdrop"
 import gm "../metal"
 import AK "vendor:darwin/AppKit"
 import MTK "vendor:darwin/MetalKit"
@@ -234,18 +235,40 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		return true
 
 	case .View:
-		cls, cerr := view_class_for(w.config.key_mode, w.config.installer)
+		// Sample capabilities and resolve before installing anything.
+		req := w.config.appearance
+		candidate := bd.resolve(req, bd_reduced_transparency(), bd_material_supported())
+		ns.candidate = candidate
+		ns.plan_surface = candidate.surface
+		ns.n_tokens = 0
+		ns.root = nil
+		ns.effect = nil
+		ns.layer_id = nil
+		ns.native_close_issued = false
+		base_cls, cerr := view_class_for(w.config.key_mode, w.config.installer)
 		if cerr != .None {
 			record_diag(w, "view class registration failed")
 			return false
 		}
-		ns.cls = cls
+		ns.cls = base_cls
+		eff_cls := base_cls
+		if req.surface != .Opaque {
+			// Transmitting request (including an initial fallback over
+			// solid backing) needs an alpha-capable MTKView subclass.
+			acls, aerr := alpha_view_class_for(base_cls, w.config.key_mode, w.config.installer)
+			if aerr != .None {
+				record_diag(w, "alpha view class registration failed")
+				return false
+			}
+			eff_cls = acls
+		}
 		frame := NS.Rect{{0, 0}, {NS.Float(w.config.width), NS.Float(w.config.height)}}
 		win := AK.Window.alloc()->initWithContentRect(frame, {.Titled, .Closable, .Resizable, .Miniaturizable}, .Buffered, false)
 		if win == nil {
 			return false
 		}
 		ns.window = win
+		bd_token_push(w, .Window)
 		win->setReleasedWhenClosed(false)
 		if len(w.config.title) > 0 {
 			title := NS.String.alloc()->initWithOdinString(w.config.title)
@@ -254,20 +277,87 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 				title->release()
 			}
 		}
-		raw := intrinsics_alloc_view(cls)
+		raw := intrinsics_alloc_view(eff_cls)
 		if raw == nil {
 			return false
 		}
 		view := raw->initWithFrame(frame, ns.renderer.device)
 		if view == nil {
-			return false
+			return false // a nil initializer consumes its receiver: no token
 		}
 		ns.view = view
+		bd_token_push(w, .Metal)
 		view->setColorPixelFormat(gm.PIXEL_FORMAT)
 		view->setSampleCount(1)
 		view->setAutoResizeDrawable(true)
 		view->setPaused(true)
 		view->setEnableSetNeedsDisplay(true)
+		if candidate.surface == .Opaque && req.surface == .Opaque {
+			// Default opaque path: original class, direct content.
+			intrinsics.objc_send(nil, win, "setTitlebarAppearsTransparent:", candidate.transparent_titlebar)
+			if bool(intrinsics.objc_send(bool, win, "titlebarAppearsTransparent")) != candidate.transparent_titlebar {
+				return false
+			}
+			// Seed layer identity so the first recheck cannot mistake
+			// the existing layer for a replacement.
+			if layer := bd_view_layer(w); layer != nil {
+				ns.layer_id = rawptr(layer)
+			}
+			return true
+		}
+		// Transmitting request: alpha channel through window, layer and view.
+		if candidate.surface != .Opaque {
+			if !bd_set_window_backing(w, false, bd_clear_color()) {
+				return false
+			}
+		} else {
+			// Initial fallback: solid backing beneath the alpha MTKView.
+			if !bd_set_window_backing(w, true, bd_solid_backing_color()) {
+				return false
+			}
+		}
+		intrinsics.objc_send(nil, win, "setTitlebarAppearsTransparent:", candidate.transparent_titlebar)
+		if bool(intrinsics.objc_send(bool, win, "titlebarAppearsTransparent")) != candidate.transparent_titlebar {
+			return false
+		}
+		if !bd_apply_layer_flags(w) {
+			return false
+		}
+		if candidate.surface == .Opaque {
+			return true // fallback uses direct content and the solid plan
+		}
+		// Wrapper hierarchy: clear root, effect first for blur, MTK last.
+		root_raw := intrinsics.objc_send(Id, Id(intrinsics.objc_find_class("NSView")), "alloc")
+		if root_raw == nil {return false}
+		root := intrinsics.objc_send(Id, root_raw, "initWithFrame:", frame)
+		if root == nil {return false} // receiver consumed, no token
+		ns.root = root
+		bd_token_push(w, .Root)
+		intrinsics.objc_send(nil, root, "setAutoresizingMask:", NS.UInteger(2 | 16))
+		intrinsics.objc_send(nil, view, "setAutoresizingMask:", NS.UInteger(2 | 16))
+		if candidate.surface == .Blurred {
+			ve_cls := intrinsics.objc_find_class("NSVisualEffectView")
+			if ve_cls == nil {return false}
+			e_raw := intrinsics.objc_send(Id, Id(ve_cls), "alloc")
+			if e_raw == nil {return false}
+			eff := intrinsics.objc_send(Id, e_raw, "initWithFrame:", frame)
+			if eff == nil {return false}
+			ns.effect = eff
+			bd_token_push(w, .Effect)
+			intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(12))
+			intrinsics.objc_send(nil, eff, "setBlendingMode:", NS.Integer(0))
+			intrinsics.objc_send(nil, eff, "setState:", NS.Integer(1))
+			intrinsics.objc_send(nil, eff, "setAutoresizingMask:", NS.UInteger(2 | 16))
+			if int(intrinsics.objc_send(NS.Integer, eff, "material")) != 12 ||
+			   int(intrinsics.objc_send(NS.Integer, eff, "blendingMode")) != 0 ||
+			   int(intrinsics.objc_send(NS.Integer, eff, "state")) != 1 {
+				return false
+			}
+			intrinsics.objc_send(nil, root, "addSubview:", eff)
+			bd_token_push(w, .Effect_Parent)
+		}
+		intrinsics.objc_send(nil, root, "addSubview:", Id(view))
+		bd_token_push(w, .Metal_Parent)
 		return true
 
 	case .Delegates:
@@ -296,7 +386,21 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		}
 		MTK.View_setOdinDelegate(ns.view, &ns.view_delegate)
 		ns.view_delegate_set = true
-		ns.window->setContentView(ns.view)
+		// Install content (root for transmitting plans, the view itself
+		// otherwise) and record token 7 immediately. Hierarchy and
+		// properties are verified privately; nothing publishes yet.
+		content_obj: Id = Id(ns.view)
+		if ns.plan_surface != .Opaque {
+			content_obj = ns.root
+		}
+		intrinsics.objc_send(nil, ns.window, "setContentView:", content_obj)
+		bd_token_push(w, .Content)
+		if intrinsics.objc_send(Id, ns.window, "contentView") != content_obj {
+			return false
+		}
+		if !bd_verify_install(w) {
+			return false
+		}
 		ns.window->setAcceptsMouseMovedEvents(true)
 		area := AK.TrackingArea.alloc()->initWithRect(
 			ns.view->bounds(),
@@ -305,11 +409,19 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			nil,
 		)
 		if area == nil {
-			return false
+			return false // tracking failure: snapshots stay invalid
 		}
 		ns.tracking = area
 		ns.view->addTrackingArea(area)
 		ns.window->setDelegate((^AK.WindowDelegate)(del))
+		if !bd_verify_install(w) {
+			return false
+		}
+		// Commit both snapshots as the last successful step: no fallible
+		// install work follows publication.
+		if !window_publish_appearance(w, ns.candidate, bd_held_count(w), true) {
+			return false
+		}
 		return true
 
 	case .Timer:
@@ -353,21 +465,26 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 			ns.window_delegate = nil
 		}
 	case .View:
+		// Unbind MTK before disconnecting content, then pop the exact
+		// token prefix in reverse: detach edges, then balance +1s.
 		if ns.view != nil {
 			unbind_view(ns.view)
 		}
-		if ns.window != nil {
-			// Also on the native-close path, where ak_close_native is skipped.
-			ns.window->setDelegate(nil)
-			ns.window->setContentView(nil)
-		}
-		if ns.view != nil {
-			ns.view->release()
-			ns.view = nil
-		}
-		if ns.window != nil {
-			ns.window->release()
-			ns.window = nil
+		if ns.n_tokens > 0 {
+			bd_release_tokens(w)
+		} else {
+			if ns.window != nil {
+				ns.window->setDelegate(nil)
+				ns.window->setContentView(nil)
+			}
+			if ns.view != nil {
+				ns.view->release()
+				ns.view = nil
+			}
+			if ns.window != nil {
+				ns.window->release()
+				ns.window = nil
+			}
 		}
 	case .Block:
 		if ns.gpu_block != nil {
@@ -424,8 +541,14 @@ ak_close_native :: proc(b: ^Backend, w: ^Window) {
 	}
 	if ns.window != nil {
 		ns.window->setDelegate(nil)
-		ns.window->setContentView(nil)
+		// Consume token 7 here and close once; .View release consumes
+		// the remainder and skips the explicit close.
+		if bd_has_token(w, .Content) {
+			intrinsics.objc_send(nil, ns.window, "setContentView:", Id(nil))
+			bd_token_remove(w, .Content)
+		}
 		ns.window->close()
+		ns.native_close_issued = true
 	}
 }
 
@@ -470,7 +593,11 @@ ak_renderer :: proc(b: ^Backend, w: ^Window) -> ^gm.Renderer {
 // rechecks key and responder state.
 ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
 	ns := &w.native_state
+	if !bd_front_recheck(w) {
+		return false // .View was recorded by the recheck; first failure wins
+	}
 	ns.window->makeKeyAndOrderFront(nil)
+	window_seed_visibility(w, bd_sample_visible(w))
 	if w.stopped { // a reentrant focus hook may have requested close
 		return true
 	}
@@ -534,6 +661,7 @@ ak_drawable_size_will_change :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MT
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	bd_geometry_recheck(w)
 	window_geometry_changed(w)
 }
 
@@ -553,11 +681,15 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	window_health_tick(w)
+	bd_health_recheck(w)
 }
 
 // ---- frame ---------------------------------------------------------------------
 
 ak_frame_begin :: proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision {
+	if w.appearance.valid && !bd_recheck(w) {
+		return .Fail // .View already recorded; first failure wins
+	}
 	ns := &w.native_state
 	ns.cmd = nil
 	ns.drawable = nil

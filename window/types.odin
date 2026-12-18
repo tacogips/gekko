@@ -6,10 +6,11 @@ package window
 // the Metal renderer, GPU completion accounting, display on demand and input
 // conversion. It never owns documents, selection, composition or layout.
 //
-// Dependencies: ../metal and toolchain bindings only.
+// Dependencies: backdrop, ../metal and toolchain bindings.
 
 import "base:runtime"
 import "core:time"
+import bd "backdrop"
 import gm "../metal"
 import AK "vendor:darwin/AppKit"
 import MTK "vendor:darwin/MetalKit"
@@ -33,6 +34,13 @@ Key_Mode :: enum u8 {
 // registration. It must not touch instance state. False rejects the pair.
 Class_Installer :: proc(cls: NS.Class) -> bool
 
+// Composited-background value types, owned by the portable backdrop
+// package and re-exported here by alias.
+Surface :: bd.Surface
+Backdrop_Request :: bd.Backdrop_Request
+Backdrop_Fallback :: bd.Backdrop_Fallback
+Appearance :: bd.Appearance
+
 Config :: struct {
 	title:     string, // borrowed through run
 	width:     f64, // initial content size in logical points; finite and positive
@@ -41,6 +49,7 @@ Config :: struct {
 	key_mode:  Key_Mode,
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
 	backend:   ^Backend, // nil selects AppKit. Tests inject a fake.
+	appearance: Backdrop_Request, // zero value keeps the opaque window unchanged
 }
 
 Native :: struct {
@@ -183,6 +192,7 @@ Result :: struct {
 	gpu:      Gpu_Snapshot,
 	diag:     [DIAG_CAPACITY]u8, // owned bounded bytes
 	diag_len: int,
+	appearance: Appearance, // last verified snapshot; invalid if installation never committed
 }
 
 result_ok :: proc(r: Result) -> bool {
@@ -302,6 +312,12 @@ Window :: struct {
 	gpu:           Gpu_Stats,
 	drain_timed_out: bool,
 	next_seq:      u32,
+	// Appearance snapshots. `appearance` is the live value visible to
+	// hooks through current_appearance; `last_appearance` is the last
+	// verified value preserved for window_result. Both reset in
+	// window_begin and publish together at .Delegates completion.
+	appearance:      Appearance,
+	last_appearance: Appearance,
 	native_state:  Native_State,
 	// Retained retirement (window/retirement): nil for every non-retained
 	// caller, so `run` and `run_resident` see no disposition calls. Set only

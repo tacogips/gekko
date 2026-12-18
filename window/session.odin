@@ -7,6 +7,7 @@ package window
 import "base:runtime"
 import "core:sync"
 import "core:time"
+import bd "backdrop"
 import gm "../metal"
 
 MAX_TITLE_BYTES :: 4096
@@ -21,6 +22,9 @@ config_valid :: proc(c: Config, h: Hooks) -> bool {
 		return false
 	}
 	if c.key_mode == .Text_Client && c.installer == nil {
+		return false
+	}
+	if !bd.surface_valid(c.appearance.surface) {
 		return false
 	}
 	if h.draw == nil {
@@ -256,6 +260,98 @@ window_poll :: proc(w: ^Window) {
 		msg := string(buf[:n])
 		window_fail(w, .Gpu, msg if n > 0 else "GPU command buffer failed")
 	}
+}
+
+// ---- appearance ---------------------------------------------------------------
+
+// Main-thread value snapshot of the verified appearance, from installation
+// through close (including paint callbacks). Nil or unpublished windows
+// return the invalid zero value.
+current_appearance :: proc(w: ^Window) -> Appearance {
+	if w == nil {return {}}
+	return w.appearance
+}
+
+// Publishes a candidate only when the full ownership prefix is held and the
+// .Delegates slot completed; both snapshots move together.
+window_publish_appearance :: proc(w: ^Window, candidate: Appearance, held_count: int, delegates_ok: bool) -> bool {
+	pub, ok := bd.snapshot(candidate, held_count, delegates_ok)
+	if !ok {return false}
+	w.appearance = pub
+	w.last_appearance = pub
+	return true
+}
+
+// Schedules display for an actual appearance change. While the host is
+// deferring (.Waiting) this only marks dirty: .Waiting is preserved,
+// deferred_display stays clear and neither geometry nor display requests
+// fire; the next explicit request wakes the host under the existing rules.
+window_appearance_invalidate :: proc(w: ^Window) {
+	if w.frame_deferral == .Waiting {
+		w.dirty = true
+		return
+	}
+	if w.in_draw {
+		// Fold into the current eligible draw (ak_frame_begin rechecks
+		// before encoding): no deferred extra frame after this draw.
+		return
+	}
+	window_request_display(w)
+}
+
+// Publishes an already-verified appearance to both snapshots without
+// scheduling. The Darwin recheck verifies the target first and calls
+// window_appearance_invalidate once, so simultaneous downgrade, layer
+// replacement and visibility changes coalesce into one request; a failed
+// verification leaves both snapshots at the last verified result.
+window_publish_verified_appearance :: proc(w: ^Window, next: Appearance) -> bool {
+	if w == nil || !w.appearance.valid || !next.valid {return false}
+	if next == w.appearance {return false}
+	w.appearance = next
+	w.last_appearance = next
+	return true
+}
+
+// Applies the sticky refresh decision for a freshly sampled reduced-
+// transparency setting. Native backing is supplied by the Darwin helper
+// before this publishes a downgrade. Returns whether anything changed;
+// unchanged ticks add no invalidation.
+window_apply_appearance_refresh :: proc(w: ^Window, reduced: bool) -> bool {
+	if w == nil || !w.appearance.valid {return false}
+	next := bd.refresh(w.appearance, reduced)
+	if next == w.appearance {return false}
+	w.appearance = next
+	w.last_appearance = next
+	window_appearance_invalidate(w)
+	return true
+}
+
+// A replacement layer was revalidated and re-flagged by the backend.
+window_layer_replaced :: proc(w: ^Window) {
+	if w == nil || !w.appearance.valid {return}
+	window_appearance_invalidate(w)
+}
+
+// One visibility sample (isVisible && Visible occlusion bit), shared by
+// windowDidChangeOcclusionState: and the health tick. The cached bit is
+// updated before any scheduling so repeats coalesce; a rising edge marks
+// metrics stale for the next draw. Falling edges schedule nothing.
+window_visibility_sampled :: proc(w: ^Window, now_visible: bool) {
+	if w == nil {return}
+	ns := &w.native_state
+	edge := bd.visibility_transition(ns.vis_seeded, ns.vis_cached, now_visible)
+	ns.vis_seeded = true
+	ns.vis_cached = now_visible
+	if edge == .Rising && w.appearance.valid {
+		w.metrics_stale = true
+		window_appearance_invalidate(w)
+	}
+}
+
+window_seed_visibility :: proc(w: ^Window, now_visible: bool) {
+	if w == nil {return}
+	w.native_state.vis_seeded = true
+	w.native_state.vis_cached = now_visible
 }
 
 // Periodic health check shared by ak_health_tick and windowless tests.
@@ -624,6 +720,9 @@ window_cleanup :: proc(w: ^Window) -> bool {
 			w.depth -= 1
 		}
 	}
+	// The close hook has seen the live snapshot; clear only it before the
+	// views disconnect. last_appearance survives for window_result.
+	w.appearance = {}
 	if .View in w.acquired && !w.native_closed {
 		w.native_closed = true
 		w.b.close_native(w.b, w)
@@ -664,6 +763,7 @@ window_result :: proc(w: ^Window) -> Result {
 	r.gpu = gpu_stats_snapshot(&w.gpu)
 	r.diag_len = w.diag_len
 	copy(r.diag[:], w.diag[:w.diag_len])
+	r.appearance = w.last_appearance
 	if r.failure == .None && r.gpu.failed > 0 {
 		r.failure = .Gpu
 	}
