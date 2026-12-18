@@ -315,9 +315,60 @@ glue_allowed :: proc(text: string, count: int, allocator: runtime.Allocator) -> 
 	return a, .None
 }
 
+@(private)
+SWEEP_COUNT_ADVANCES :: #config(SWEEP_COUNT_ADVANCES, false)
+
+when SWEEP_COUNT_ADVANCES {
+	@(private)
+	sweep_last_advances: int
+}
+
+@(private)
+Sweep_Step :: enum u8 {
+	Advance,
+	Hit,
+	Reject,
+}
+
+// Validates table and native endpoint preconditions before any allocation.
+@(private)
+caret_sweep_check_header :: proc(table: ^Index_Table, native: []int) -> (count: int, err: Error) {
+	if table == nil {
+		return 0, .Bad_Input
+	}
+	if len(table.units) == 0 || len(native) == 0 {
+		return 0, .Inconsistent_Ranges
+	}
+	count = len(table.units) - 1
+	total := table.units[count]
+	if native[0] != 0 || native[len(native) - 1] != total {
+		return 0, .Inconsistent_Ranges
+	}
+	return count, .None
+}
+
+// Performs one checked comparison between native offset `u` (strictly greater than
+// previous accepted offset `prev`) and `units[cursor]`. Uses ordinary checked reads
+// and direct signed comparisons without arithmetic on untrusted offsets.
+@(private)
+caret_sweep_compare :: #force_inline proc(units: []int, cursor: int, prev: int, u: int) -> Sweep_Step {
+	if u <= prev || cursor < 0 || cursor >= len(units) {
+		return .Reject
+	}
+	cur := units[cursor]
+	if cur < u {
+		return .Advance
+	}
+	if cur == u {
+		return .Hit
+	}
+	return .Reject
+}
+
 // Intersects the native composed-character boundaries (UTF-16 units, strictly
-// increasing, from 0 to the total) with the glue rules. The result always contains 0
-// and the total. Fails closed when the native list is not aligned with scalar starts.
+// increasing, from 0 to the total) with the glue rules using a monotone cursor
+// over `table.units`. The result always contains 0 and the total. Fails closed
+// when the native list is not strictly ordered or not aligned with scalar starts.
 caret_stop_units :: proc(
 	text: string,
 	table: ^Index_Table,
@@ -327,16 +378,12 @@ caret_stop_units :: proc(
 	units: []int,
 	err: Error,
 ) {
-	if table == nil {
-		return nil, .Bad_Input
+	when SWEEP_COUNT_ADVANCES {
+		sweep_last_advances = 0
 	}
-	if len(table.units) == 0 || len(native) == 0 {
-		return nil, .Inconsistent_Ranges
-	}
-	count := len(table.units) - 1
-	total := table.units[count]
-	if native[0] != 0 || native[len(native) - 1] != total {
-		return nil, .Inconsistent_Ranges
+	count, herr := caret_sweep_check_header(table, native)
+	if herr != .None {
+		return nil, herr
 	}
 	allowed, gerr := glue_allowed(text, count, allocator)
 	if gerr != .None {
@@ -348,32 +395,37 @@ caret_stop_units :: proc(
 	if oerr != nil {
 		return nil, .Allocation
 	}
+	defer delete(out)
+
+	tunits := table.units
+	k := 0
 	prev := -1
 	for u in native {
-		if u <= prev {
-			delete(out)
-			return nil, .Inconsistent_Ranges
-		}
-		k, ok := scalar_for_unit(table, u)
-		if !ok {
-			delete(out)
-			return nil, .Inconsistent_Ranges
-		}
-		prev = u
-		if allowed[k] {
-			_, aerr := append(&out, u)
-			if aerr != nil {
-				delete(out)
-				return nil, .Allocation
+		step_loop: for {
+			switch caret_sweep_compare(tunits, k, prev, u) {
+			case .Advance:
+				k += 1
+				when SWEEP_COUNT_ADVANCES {
+					sweep_last_advances += 1
+				}
+			case .Hit:
+				prev = u
+				if allowed[k] {
+					_, aerr := append(&out, u)
+					if aerr != nil {
+						return nil, .Allocation
+					}
+				}
+				break step_loop
+			case .Reject:
+				return nil, .Inconsistent_Ranges
 			}
 		}
 	}
 	result, rerr := make([]int, len(out), allocator)
 	if rerr != nil {
-		delete(out)
 		return nil, .Allocation
 	}
 	copy(result, out[:])
-	delete(out)
 	return result, .None
 }
