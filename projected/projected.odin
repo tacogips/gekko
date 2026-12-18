@@ -153,10 +153,12 @@ State :: struct {
 }
 
 // Test-only fault seams (in-package tests only). When set, the next encode
-// fails at that stage exactly as a native failure there would.
-@(private)
+// on the setting thread fails at that stage exactly as a native failure
+// there would. Thread-local so parallel test threads cannot steal or be
+// hit by another test's armed fault.
+@(private, thread_local)
 fault_begin_overlay: bool
-@(private)
+@(private, thread_local)
 fault_after_open: bool
 
 @(private)
@@ -410,18 +412,30 @@ make_depth_state :: proc(device: ^gpu.Device, compare: MTL.CompareFunction, writ
 }
 
 @(private)
-build_pipeline :: proc(device: ^gpu.Device, vname: cstring, fname: cstring, src: ^NS.String) -> ^MTL.RenderPipelineState {
+build_pipeline :: proc(device: ^gpu.Device, is_plane: bool, src: ^NS.String) -> ^MTL.RenderPipelineState {
 	lib, _ := device->newLibraryWithSource(src, nil)
 	if lib == nil {
 		return nil
 	}
 	defer lib->release()
-	vfn := lib->newFunctionWithName(NS.AT(vname))
+	// NS.AT requires a constant string, so the literal names are selected
+	// here rather than passed in as variables.
+	vfn: ^MTL.Function
+	ffn: ^MTL.Function
+	if is_plane {
+		vfn = lib->newFunctionWithName(NS.AT("projected_plane_vertex"))
+	} else {
+		vfn = lib->newFunctionWithName(NS.AT("projected_link_vertex"))
+	}
 	if vfn == nil {
 		return nil
 	}
 	defer vfn->release()
-	ffn := lib->newFunctionWithName(NS.AT(fname))
+	if is_plane {
+		ffn = lib->newFunctionWithName(NS.AT("projected_plane_fragment"))
+	} else {
+		ffn = lib->newFunctionWithName(NS.AT("projected_link_fragment"))
+	}
 	if ffn == nil {
 		return nil
 	}
@@ -579,12 +593,12 @@ init :: proc(p: ^Pass, r: ^gpu.Renderer, capacity: int, allocator: mem.Allocator
 		return .Unavailable
 	}
 	defer src_obj->release()
-	st.plane_pipe = build_pipeline(st.device, "projected_plane_vertex", "projected_plane_fragment", src_obj)
+	st.plane_pipe = build_pipeline(st.device, true, src_obj)
 	if st.plane_pipe == nil {
 		rollback(st, allocator)
 		return .Unavailable
 	}
-	st.link_pipe = build_pipeline(st.device, "projected_link_vertex", "projected_link_fragment", src_obj)
+	st.link_pipe = build_pipeline(st.device, false, src_obj)
 	if st.link_pipe == nil {
 		rollback(st, allocator)
 		return .Unavailable

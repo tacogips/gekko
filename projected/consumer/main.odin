@@ -471,7 +471,7 @@ scene_concurrent :: proc(c: ^Ctx) {
 		proj.cancel(&c.pass, tok1)
 		return
 	}
-	enc, st := gt.open(&k, .Clear, {0, 0, 0, 1})
+	_, st := gt.open(&k, .Clear, {0, 0, 0, 1})
 	check(c, st == .Ok, "concurrent open: %v", st)
 	check(c, gt.end(&k) == .Ok, "concurrent end clear")
 	frame := proj.Frame{renderer = gt.renderer(&c.fx), command = gt.handle(&k), target = gt.target(&c.dst16), pixels = size}

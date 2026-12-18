@@ -72,30 +72,67 @@ with directed Quint witnesses (`reverseTest`, `cancelPendingTest`,
 `RAVEN_RUNNER=projected/replay`, and `controls.py` mutations (Lean vector,
 replay `slots[0].ph`, pixel `bgra[0]`) each rejected at the named field.
 
-This step used file tools only: no shell commands were run, so builds,
-tests, the Metal consumer, replay and controls are **unchecked here** and
-remain pending the separate Riela verify step
+The separate Riela verify step
 (`.riela/workflows/projected-pass/verify.py`, logging to
-`.raven/projected-pass-verify.log`), including the package-boundary checks
+`.raven/projected-pass-verify.log`) reruns the package-boundary checks
 (`deps.py` for `projected/consumer`, `darwin_imports.py --portable
-projected/lifetime`) and both `-vet` optimization modes. The consumer
-prints `PROJECTED_CONSUMER_OK` only after all pixel, counter, error-path
-and teardown checks pass on a real device under `MTL_DEBUG_LAYER=1`.
-Private fault seams (`fault_begin_overlay`, `fault_after_open`) exist only
-for the in-package tests; they are not reachable from external consumers.
+projected/lifetime`) and both `-vet` optimization modes unsandboxed. The
+consumer prints `PROJECTED_CONSUMER_OK` only after all pixel, counter,
+error-path and teardown checks pass on a real device under
+`MTL_DEBUG_LAYER=1`. Private fault seams (`fault_begin_overlay`,
+`fault_after_open`) exist only for the in-package tests; they are not
+reachable from external consumers.
 
-Compile fixes from the first verify log (`.raven/projected-pass-verify.log`,
-dependency build of `projected/consumer`): mapped instance writes now index
-via `transmute([^]Instance)` instead of a single `^Instance`; the depth
-descriptor leaves clip mode at the documented default `MTLDepthClipModeClip`
-(0), because this Odin binding exposes no `setDepthClipMode` setter;
-`build_pipeline` takes `cstring` function names for `NS.AT`; and the
-consumer's wrong-thread probe matches the current `core:thread` signature
-`proc(rawptr)`.
+Compile fixes from the verify logs (dependency build of
+`projected/consumer`, then `odin test`/`odin build -vet`): mapped instance
+writes now index via `cast([^]Instance)` (vet rejects `transmute` for
+pointer-like types); the depth descriptor leaves clip mode at the documented
+default `MTLDepthClipModeClip` (0), because this Odin binding exposes no
+`setDepthClipMode` setter; `build_pipeline` selects literal
+`NS.AT("projected_plane_vertex")`-style names internally (`NS.AT` requires a
+constant string, so variable `cstring` names were rejected); the consumer's
+wrong-thread probe matches the current `core:thread` signature
+`proc(rawptr)`; the independent test's allocator switch is `#partial`; the
+consumer's unused clear-pass encoder variable is discarded; and
+`controls.py` builds with the package before `-vet` (the flag-first order is
+rejected) and parses the ITF `#bigint` wrapper when corrupting
+`slots[0].ph`, so the corrupted replay is rejected at that named field.
 
-Remaining unverified-by-reading risks for the verify step: the other exact
-Odin Metal selector spellings used once (`setDepthAttachmentPixelFormat`,
-`setClearDepth`, `isSparse`, `heap`, `iosurface`, `hazardTrackingMode`),
-nested-proc literal idioms, and line rasterization/perspective probe pixels
-on the real device. No performance results are claimed; paired measurement
-belongs to the performance owner.
+Verification evidence from the worker sandbox (Raven home redirected to a
+writable scratch directory; the three pinned design inputs unchanged):
+`raven lean prove` passes (60 declarations, 46 theorems, exit 0);
+`raven quint check` passes; `deps.py projected/consumer --require projected
+--require gpu --forbid-tests-under projected` passes; `odin test projected
+-vet` in both modes compiles and the 17 non-device tests pass — the 7
+Metal-device tests and the consumer scenes cannot run inside the seatbelt
+sandbox (`MTLCreateSystemDefaultDevice` returns nil there:
+`gputest.init: stage device: no Metal device available`), so those remain
+pending the coordinator's unsandboxed verify rerun
+(`.raven/projected-pass-verify.log` via
+`.riela/workflows/projected-pass/verify.py`), which also compiles the
+consumer with `-vet` in both modes (both build clean here) and runs
+`PROJECTED_CONSUMER_OK`/`PROJECTED_CONTROLS_OK`. Quint directed tests pass
+4/4 and `Replayed 100 traces` passes; `controls.py` passes its Lean-vector,
+directed-Quint and corrupted-replay controls here, with only the pixel
+control blocked by the same sandbox device absence. No performance results
+are claimed; paired measurement belongs to the performance owner.
+
+Latest verify log (`.raven/projected-pass-verify.log`, attempt 3): Lean,
+Quint check and `deps.py` pass; `odin test projected -vet -o:none` ran 32
+tests with 3 failures, all from one race. The test-only fault seams
+`fault_begin_overlay` / `fault_after_open` were process-global bools, so
+under the parallel test runner one test's arming was consumed by another
+test's encode on a different `Pass`:
+`test_ind_submit_after_completion` received the armed begin-overlay fault
+(`Unavailable`), `test_ind_alias_precedence_repeated_source` received the
+armed after-open fault (`Discard_Required`), and
+`test_ind_fault_batch_atomicity` then saw `None` for both of its own
+fault encodes. Fix: `projected.odin` declares both seams
+`@(private, thread_local)`, so a fault is consumed only by an encode on
+the thread that armed it (the arming test and its encode run on the same
+thread). No public API, fault semantics, or test assertion changes; the
+independent tests are unchanged. The remaining verify stages (package
+tests in both modes, consumer under `MTL_DEBUG_LAYER=1`, 100 replay
+traces, controls) are pending the coordinator's rerun of
+`.riela/workflows/projected-pass/verify.py`; this step ran no shell
+commands, so no new execution evidence is claimed here.

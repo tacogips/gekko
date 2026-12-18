@@ -102,8 +102,8 @@ def control_replay():
     shutil.copyfile(traces[0], original)
 
     replay_bin = SCRATCH / 'replay'
-    code, out = run('build-replay', ['mise', 'exec', '--', 'odin', 'build', '-vet',
-                                     'projected/replay', f'-out:{replay_bin}'])
+    code, out = run('build-replay', ['mise', 'exec', '--', 'odin', 'build',
+                                     'projected/replay', '-vet', f'-out:{replay_bin}'])
     require(code == 0, 'replay build failed', out)
     code, out = run('replay-original', [str(replay_bin), str(original)])
     require(code == 0 and 'Replayed 1 traces' in out, 'original replay failed', out)
@@ -111,9 +111,10 @@ def control_replay():
     data = json.loads(original.read_text())
     states = data['states']
     idx = len(states) - 1
-    orig_ph = states[idx]['slots'][0]['ph']
+    raw_ph = states[idx]['slots'][0]['ph']
+    orig_ph = int(raw_ph['#bigint']) if isinstance(raw_ph, dict) else int(raw_ph)
     mut_ph = 1 if orig_ph == 0 else 0
-    states[idx]['slots'][0]['ph'] = mut_ph
+    states[idx]['slots'][0]['ph'] = {'#bigint': str(mut_ph)}
     corrupt = SCRATCH / 'corrupt.itf.json'
     corrupt.write_text(json.dumps(data))
     code, out = run('replay-corrupt', [str(replay_bin), str(corrupt)])
@@ -128,8 +129,8 @@ def control_replay():
 
 def control_pixels():
     consumer_bin = SCRATCH / 'consumer'
-    code, out = run('build-consumer', ['mise', 'exec', '--', 'odin', 'build', '-vet',
-                                       'projected/consumer', f'-out:{consumer_bin}'])
+    code, out = run('build-consumer', ['mise', 'exec', '--', 'odin', 'build',
+                                       'projected/consumer', '-vet', f'-out:{consumer_bin}'])
     require(code == 0, 'consumer build failed', out)
     env = {'MTL_DEBUG_LAYER': '1'}
     expect = SCRATCH / 'expect.txt'

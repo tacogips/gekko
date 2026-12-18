@@ -267,7 +267,7 @@ encode :: proc(p: ^Pass, t: Token, f: Frame, planes: []Plane, links: []Segment) 
 		sat_add(st, &st.unsafe_reuse, 1)
 		failed = true
 	} else {
-		recs := transmute([^]Instance)st.mapped[slot]
+		recs := cast([^]Instance)st.mapped[slot]
 		for i in 0 ..< pn {
 			rec: Instance
 			rec.lanes[0] = planes[i].corners[0]

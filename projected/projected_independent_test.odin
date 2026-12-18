@@ -18,6 +18,7 @@ import gpu "../gpu"
 import lt "lifetime"
 import m "../metal"
 import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
 
 // ---- independent oracles -------------------------------------------------
 
@@ -807,7 +808,7 @@ Ind_Alloc_Ctx :: struct {
 
 ind_factx_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_ptr: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
 	c := (^Ind_Alloc_Ctx)(data)
-	switch mode {
+	#partial switch mode {
 	case .Alloc:
 		idx := c.calls
 		c.calls += 1
@@ -1250,4 +1251,776 @@ test_ind_reducer_ceiling_wrap :: proc(t: ^testing.T) {
 	testing.expect_value(t, lt.apply(&st4, lt.Event{op = 0, i = 0, size = 1, obs = 1}), 6)
 	testing.expect_value(t, lt.apply(&st4, lt.Event{op = 0, i = 1, size = 2, obs = 1}), 0)
 	testing.expect(t, st4.slots[1].gen == 1 && st4.slots[0].gen == 4)
+}
+
+// ---- numerical: boundary edges not in the grids above -----------------------
+
+@(test)
+test_ind_numerical_boundary_edges :: proc(t: ^testing.T) {
+	// A non-positive axis size can never contain a pixel, for any edges.
+	for size in ([?]i64{-5, -1, 0}) {
+		for a in ([?]i64{-3, 0, 5}) {
+			for b in ([?]i64{-1, 0, 7}) {
+				testing.expectf(t, checked_axis(a, b, size) == 0, "axis a=%d b=%d size=%d", a, b, size)
+			}
+		}
+	}
+	// Zero extent on either axis makes every clip empty.
+	_, ok_w := clamp_box(gpu.Pixel_Box{0, 0, 8, 8}, {0, 8})
+	_, ok_h := clamp_box(gpu.Pixel_Box{0, 0, 8, 8}, {8, 0})
+	testing.expect(t, !ok_w && !ok_h)
+
+	// One-ulp excursions on y, z and w (x is covered in the bit-class test);
+	// negative z inside the range is the near-plane crossing input and passes.
+	testing.expect(t, !corner_ok({0, f32_bits(0x47800001), 0, 1}))
+	testing.expect(t, !corner_ok({0, 0, f32_bits(0xc7800001), 1}))
+	testing.expect(t, corner_ok({0, 0, -65536, 1}))
+	testing.expect(t, corner_ok({0, 0, -0.5, 1}))
+	testing.expect(t, !corner_ok({0, 0, 0, f32_bits(0x80000000)})) // w = -0
+
+	// Opacity exactly zero is admission-valid (every fragment discards);
+	// a blue-channel premultiplied counterexample joins the r/g ones above.
+	pl := test_plane(nil)
+	pl.opacity = 0
+	testing.expect(t, plane_ok(pl))
+	seg := Segment{endpoints = {{0, 0, 0, 1}, {1, 0, 0, 1}}, rgba = {0, 0, 0.75, 0.5}, clip = {0, 0, 8, 8}}
+	testing.expect(t, !segment_ok(seg))
+
+	// Code 3 is Allocation for acquire (op 0) and Pending for every later op.
+	for op in 0 ..= 6 {
+		want := Error.Allocation if op == 0 else Error.Pending
+		testing.expectf(t, map_code(3, op) == want, "map_code(3,%d)=%v want %v", op, map_code(3, op), want)
+	}
+	// Extent codes are distinct and ordered inside the acquire domain
+	// (each axis in 1..8192, so the x*16384+y packing cannot collide there).
+	testing.expect(t, extent_code({2, 1}) > extent_code({1, 8192}))
+	testing.expect(t, extent_code({8192, 8192}) > extent_code({8192, 1}))
+	testing.expect(t, extent_code({1, 1}) != extent_code({1, 2}))
+}
+
+// ---- identity: pass-id issuance is monotonic and never wraps ----------------
+
+@(test)
+test_ind_pass_id_monotonic_exhaustion :: proc(t: ^testing.T) {
+	saved := next_pass_id
+	if saved < max(u64) - 1 {
+		a, ea := issue_pass_id()
+		b, eb := issue_pass_id()
+		testing.expect(t, ea == .None && eb == .None)
+		testing.expect(t, a == saved + 1 && b == a + 1)
+	}
+	// At the ceiling the issuer refuses instead of wrapping to a live id,
+	// then the saved counter is restored for later tests.
+	next_pass_id = max(u64)
+	zid, zerr := issue_pass_id()
+	testing.expect(t, zid == 0 && zerr == .Exhausted)
+	testing.expect_value(t, next_pass_id, max(u64))
+	next_pass_id = saved
+}
+
+// ---- replay: recorded events replay deterministically, prefix-exact ---------
+// Mimics the ITF replay property in-package: events recorded from one run,
+// replayed from a fresh reducer, reproduce the state at every step, and
+// the state after k steps equals a from-scratch run truncated at k.
+
+@(test)
+test_ind_replay_prefix_determinism :: proc(t: ^testing.T) {
+	evs: [192]lt.Event
+	prod := lt.fresh(4)
+	s := u64(0x5eed1234)
+	for step in 0 ..< 192 {
+		i := int(ind_rand(&s) % 2)
+		op := int(ind_rand(&s) % 7)
+		g := prod.slots[i].gen
+		tok := u64(0)
+		switch ind_rand(&s) % 5 {
+		case 0:
+			tok = 0
+		case 1:
+			tok = g
+		case 2:
+			tok = g - 1 if g > 0 else 0
+		case 3:
+			tok = g + 1
+		case:
+			tok = 99
+		}
+		obs := int(ind_rand(&s) % 2)
+		if op == 4 && ind_rand(&s) % 3 == 0 {
+			obs = 2
+		}
+		ev := lt.Event{op = op, i = i, token = tok, size = 1 + int(ind_rand(&s) % 2), obs = obs}
+		evs[step] = ev
+		lt.apply(&prod, ev)
+	}
+	rep := lt.fresh(4)
+	for idx in 0 ..< 192 {
+		lt.apply(&rep, evs[idx])
+		pre := lt.fresh(4)
+		for k in 0 ..= idx {
+			lt.apply(&pre, evs[k])
+		}
+		testing.expectf(t, pre == rep, "replay prefix diverged at step %d: %v vs %v", idx, pre, rep)
+	}
+	testing.expect(t, rep == prod)
+}
+
+// ---- texture helper with caller-chosen storage (test_texture is Shared) -----
+
+@(private)
+ind_texture_mode :: proc(r: ^m.Renderer, size: [2]int, usage: MTL.TextureUsage, storage: MTL.StorageMode) -> ^gpu.Texture {
+	desc := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(size.x), NS.UInteger(size.y), false)
+	desc->setUsage(usage)
+	desc->setStorageMode(storage)
+	return r.device->newTextureWithDescriptor(desc)
+}
+
+// ---- preflight stage order: first failure wins, counters never move --------
+// Stage 1 (shape/capacity/empty/nil-texture) before stage 2 (device and
+// command status), stage 3 (extent) before stage 4 (alias), stage 4 before
+// stages 5/6 (classes), stage 6 before stage 7 (geometry), stage 7 before
+// the Empty decision. Every rejection leaves the reservation Reserved with
+// zero counter movement, proven by the counters snapshot and a clean
+// encode+cancel on the same token afterwards.
+
+@(test)
+test_ind_preflight_stage_order :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+	src := test_texture(&r, {4, 4}, {.ShaderRead, .RenderTarget})
+	src_bad := test_texture(&r, {4, 4}, {.RenderTarget}) // no ShaderRead: stage 6
+	dst := test_texture(&r, {8, 8}, {.RenderTarget})
+	dst16 := test_texture(&r, {16, 16}, {.RenderTarget})
+	if !testing.expect(t, src != nil && src_bad != nil && dst != nil && dst16 != nil) {return}
+	defer gpu.release_texture(&src)
+	defer gpu.release_texture(&src_bad)
+	defer gpu.release_texture(&dst)
+	defer gpu.release_texture(&dst16)
+
+	p: Pass
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	defer destroy(&p)
+	tok, _ := acquire(&p, 0, {8, 8})
+	good := test_plane(src)
+	seg := Segment{endpoints = {{-1, 0, 0.5, 1}, {1, 0, 0.5, 1}}, rgba = {1, 1, 1, 1}, clip = {0, 0, 8, 8}}
+	cmd := r.queue->commandBuffer()
+	frame := Frame{renderer = &r, command = cmd, target = dst, pixels = {8, 8}}
+	before, _ := stats(&p)
+
+	// Empty (stage 1) beats Device (stage 2): a foreign renderer pointer is
+	// never dereferenced because the empty-batch decision comes first.
+	other: m.Renderer
+	fr := frame
+	fr.renderer = &other
+	testing.expect_value(t, encode(&p, tok, fr, nil, nil), Error.Empty)
+	// Capacity (stage 1) beats Device (stage 2) and Alias (stage 4).
+	testing.expect_value(t, encode(&p, tok, fr, []Plane{good, good, good, good, good}, nil), Error.Capacity)
+	alias_pl := good
+	alias_pl.texture = dst
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{alias_pl, good, good, good, good}, nil), Error.Capacity)
+	// Nil texture (stage 1 scan) beats Device (stage 2).
+	no_tex := good
+	no_tex.texture = nil
+	testing.expect_value(t, encode(&p, tok, fr, []Plane{no_tex}, nil), Error.Bad_Input)
+	// Reserved-extent mismatch (stage 3) beats Alias (stage 4).
+	fm := frame
+	fm.pixels = {16, 16}
+	testing.expect_value(t, encode(&p, tok, fm, []Plane{alias_pl}, nil), Error.Bad_Input)
+	// Raw target extent mismatch (stage 3) is Bad_Input even when the
+	// reserved pixels match: the 16x16 target is rejected before narrowing.
+	ft := frame
+	ft.target = dst16
+	testing.expect_value(t, encode(&p, tok, ft, []Plane{good}, nil), Error.Bad_Input)
+	// Source class (stage 6: no ShaderRead) beats geometry (stage 7).
+	bad_src := good
+	bad_src.texture = src_bad
+	bad_src.opacity = 2
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{bad_src}, nil), Error.Unsupported)
+	// Geometry (stage 7) beats Empty: bad opacity wins over an offscreen clip.
+	bad_off := good
+	bad_off.opacity = 2
+	bad_off.clip = {20, 20, 30, 30}
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{bad_off}, nil), Error.Bad_Input)
+	// All clips empty (planes and links) is Empty, after full validation.
+	off_pl := good
+	off_pl.clip = {20, 20, 30, 30}
+	off_seg := seg
+	off_seg.clip = {20, 20, 30, 30}
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{off_pl}, []Segment{off_seg}), Error.Empty)
+	// A malformed last link (premultiplied counterexample r > a) rejects the
+	// whole batch in stage 7, after the good plane and link.
+	bad_seg := seg
+	bad_seg.rgba = {0.75, 0, 0, 0.5}
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{good}, []Segment{seg, bad_seg}), Error.Bad_Input)
+
+	after, _ := stats(&p)
+	testing.expect(t, after.uploaded_bytes == before.uploaded_bytes && after.plane_draws == before.plane_draws && after.link_draws == before.link_draws && after.submitted == before.submitted)
+	_, busy_err := acquire(&p, 0, {8, 8})
+	testing.expect_value(t, busy_err, Error.Busy) // reservation intact through every rejection
+
+	// Command evidence (stage 2 Busy) beats Alias (stage 4): encode slot 0
+	// for real, commit the shared command, then slot 1 with an aliasing
+	// plane on the committed command is Busy, and so is a good plane.
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{good}, nil), Error.None)
+	cmd->commit()
+	tok1, _ := acquire(&p, 1, {8, 8})
+	testing.expect_value(t, encode(&p, tok1, frame, []Plane{alias_pl}, nil), Error.Busy)
+	testing.expect_value(t, encode(&p, tok1, frame, []Plane{good}, nil), Error.Busy)
+	sx, _ := stats(&p)
+	testing.expect(t, sx.plane_draws == before.plane_draws + 1 && sx.uploaded_bytes == before.uploaded_bytes + 128)
+	// Retire slot 0 properly, then the still-Reserved slot 1 cancels.
+	testing.expect_value(t, submitted(&p, tok), Error.None)
+	cmd->waitUntilCompleted()
+	testing.expect_value(t, complete(&p, tok), Error.None)
+	testing.expect_value(t, cancel(&p, tok1), Error.None)
+}
+
+// ---- view / buffer-backing alias forms and storage classification ----------
+// Direct aliases() cases both ways, sibling views sharing a root, and an
+// unrelated view; encode-level Alias for view-of-target in both directions
+// and for a clipped view source; Unsupported for a view source against an
+// unrelated target, a buffer-backed source, and Memoryless target/source.
+// View and buffer-backed idioms copied from atlas/review_test.odin and
+// pixel_buffer/pool_test.odin (newTextureViewWithPixelFormat,
+// newTextureWithDescriptor on a buffer).
+
+@(test)
+test_ind_view_alias_and_classification :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+	src := test_texture(&r, {4, 4}, {.ShaderRead, .RenderTarget})
+	dst := test_texture(&r, {8, 8}, {.RenderTarget})
+	if !testing.expect(t, src != nil && dst != nil) {return}
+	defer gpu.release_texture(&src)
+	defer gpu.release_texture(&dst)
+
+	view_dst := dst->newTextureViewWithPixelFormat(.BGRA8Unorm)
+	view_dst2 := dst->newTextureViewWithPixelFormat(.BGRA8Unorm)
+	view_src := src->newTextureViewWithPixelFormat(.BGRA8Unorm)
+	if !testing.expect(t, view_dst != nil && view_dst2 != nil && view_src != nil) {return}
+	defer view_dst->release()
+	defer view_dst2->release()
+	defer view_src->release()
+
+	// Predicate level: parent in both directions, siblings via the shared
+	// root, unrelated textures (and an unrelated view) are not aliases.
+	testing.expect(t, aliases(view_dst, dst))
+	testing.expect(t, aliases(dst, view_dst))
+	testing.expect(t, aliases(view_dst, view_dst2))
+	testing.expect(t, !aliases(view_src, dst))
+	testing.expect(t, !aliases(src, dst))
+
+	// Buffer-backed textures over one buffer alias each other (buffer
+	// equality) but not an unrelated target; both fail the class gate.
+	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, 64, 4, false)
+	td->setUsage({.RenderTarget, .ShaderRead})
+	td->setStorageMode(.Shared)
+	backing := r.device->newBufferWithLength(NS.UInteger(256 * 4), {})
+	bt: ^gpu.Texture
+	bt2: ^gpu.Texture
+	if testing.expect(t, backing != nil) {
+		bt = backing->newTextureWithDescriptor(td, 0, 256)
+		bt2 = backing->newTextureWithDescriptor(td, 0, 256)
+		if testing.expect(t, bt != nil && bt2 != nil) {
+			testing.expect(t, aliases(bt, bt2) && !common_class_ok(bt))
+			testing.expect(t, !aliases(bt, dst))
+		}
+	}
+
+	// Memoryless storage classification (atlas/review_test.odin creates
+	// one successfully): rejected by storage_ok on either side.
+	mem_tgt := ind_texture_mode(&r, {8, 8}, {.RenderTarget}, .Memoryless)
+	mem_src := ind_texture_mode(&r, {4, 4}, {.ShaderRead, .RenderTarget}, .Memoryless)
+	prv_src := ind_texture_mode(&r, {4, 4}, {.ShaderRead, .RenderTarget}, .Private)
+	if !testing.expect(t, mem_tgt != nil && mem_src != nil && prv_src != nil) {return}
+	defer gpu.release_texture(&mem_tgt)
+	defer gpu.release_texture(&mem_src)
+	defer gpu.release_texture(&prv_src)
+	testing.expect(t, !storage_ok(mem_tgt) && !storage_ok(mem_src))
+	testing.expect(t, storage_ok(prv_src) && storage_ok(src))
+
+	// A source at the exact unsigned stage-6 boundary (16384 wide) passes
+	// the dimension gate and encodes on the reservation below.
+	big_src := ind_texture_mode(&r, {16384, 1}, {.ShaderRead, .RenderTarget}, .Shared)
+
+	p: Pass
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	defer destroy(&p)
+	tok, _ := acquire(&p, 0, {8, 8})
+	good := test_plane(src)
+	cmd := r.queue->commandBuffer()
+	frame := Frame{renderer = &r, command = cmd, target = dst, pixels = {8, 8}}
+	before, _ := stats(&p)
+
+	// Source is a view of the target: Alias (stage 4), including clipped.
+	vp := good
+	vp.texture = view_dst
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{vp}, nil), Error.Alias)
+	vp_clip := vp
+	vp_clip.clip = {20, 20, 30, 30}
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{vp_clip}, nil), Error.Alias)
+	// Sibling views of one root alias at encode level too.
+	fs := frame
+	fs.target = view_dst2
+	testing.expect_value(t, encode(&p, tok, fs, []Plane{vp}, nil), Error.Alias)
+	// Target is a view of the source: source is the base texture, target
+	// its view, Alias the other way (t->parentTexture == s).
+	dp := good
+	dp.texture = dst
+	fv := frame
+	fv.target = view_dst
+	testing.expect_value(t, encode(&p, tok, fv, []Plane{dp}, nil), Error.Alias)
+	// An unrelated view as source is not an alias, so the class gate
+	// rejects the view itself as Unsupported (stage 6).
+	uv := good
+	uv.texture = view_src
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{uv}, nil), Error.Unsupported)
+	// Buffer-backed source against an unrelated target: Unsupported.
+	if bt != nil {
+		bp := good
+		bp.texture = bt
+		testing.expect_value(t, encode(&p, tok, frame, []Plane{bp}, nil), Error.Unsupported)
+	}
+	// Memoryless target (stage 5 storage) and source (stage 6 storage).
+	fmem := frame
+	fmem.target = mem_tgt
+	testing.expect_value(t, encode(&p, tok, fmem, []Plane{good}, nil), Error.Unsupported)
+	mp := good
+	mp.texture = mem_src
+	testing.expect_value(t, encode(&p, tok, frame, []Plane{mp}, nil), Error.Unsupported)
+
+	after, _ := stats(&p)
+	testing.expect(t, after.uploaded_bytes == before.uploaded_bytes && after.plane_draws == before.plane_draws && after.link_draws == before.link_draws)
+	_, busy_err := acquire(&p, 0, {8, 8})
+	testing.expect_value(t, busy_err, Error.Busy) // reservation intact
+
+	// Boundary source encodes cleanly on the same reservation.
+	if big_src != nil {
+		defer gpu.release_texture(&big_src)
+		big_pl := good
+		big_pl.texture = big_src
+		testing.expect_value(t, encode(&p, tok, frame, []Plane{big_pl}, nil), Error.None)
+		sbig, _ := stats(&p)
+		testing.expect(t, sbig.uploaded_bytes == before.uploaded_bytes + 128 && sbig.plane_draws == before.plane_draws + 1)
+	}
+	testing.expect_value(t, cancel(&p, tok), Error.None)
+	if bt != nil {bt->release()}
+	if bt2 != nil {bt2->release()}
+	if backing != nil {backing->release()}
+}
+
+// ---- fault seams: batch atomicity for multi-item encodes --------------------
+// Before opening: Unavailable, zero writes, still Reserved. After opening:
+// the full mapped batch (planes + links) is counted, no draw is counted,
+// the slot is Discard (encode/submitted/complete Busy, destroy Busy) until
+// cancel, and the discarded batch still counts as the slot's first mapped
+// batch, so the next successful encode is a buffer reuse.
+
+@(test)
+test_ind_fault_batch_atomicity :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+	src := test_texture(&r, {4, 4}, {.ShaderRead, .RenderTarget})
+	dst := test_texture(&r, {8, 8}, {.RenderTarget})
+	if !testing.expect(t, src != nil && dst != nil) {return}
+	defer gpu.release_texture(&src)
+	defer gpu.release_texture(&dst)
+
+	p: Pass
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	defer destroy(&p)
+	good := test_plane(src)
+	seg := Segment{endpoints = {{-1, 0, 0.5, 1}, {1, 0, 0.5, 1}}, rgba = {1, 1, 1, 1}, clip = {0, 0, 8, 8}}
+
+	// Descriptor-stage failure on a 3-record batch: nothing counted.
+	tok, _ := acquire(&p, 0, {8, 8})
+	{
+		cmd := r.queue->commandBuffer()
+		frame := Frame{renderer = &r, command = cmd, target = dst, pixels = {8, 8}}
+		before, _ := stats(&p)
+		fault_begin_overlay = true
+		testing.expect_value(t, encode(&p, tok, frame, []Plane{good, good}, []Segment{seg}), Error.Unavailable)
+		after, _ := stats(&p)
+		testing.expect(t, after.uploaded_bytes == before.uploaded_bytes && after.plane_draws == before.plane_draws && after.link_draws == before.link_draws && after.buffer_reuses == before.buffer_reuses)
+		_, busy_err := acquire(&p, 0, {8, 8})
+		testing.expect_value(t, busy_err, Error.Busy) // still Reserved
+	}
+	testing.expect_value(t, cancel(&p, tok), Error.None)
+
+	// After-open failure on a 3-record batch: full batch counted, no draws,
+	// slot Discard until cancel releases it.
+	tok2, _ := acquire(&p, 0, {8, 8})
+	{
+		cmd := r.queue->commandBuffer()
+		frame := Frame{renderer = &r, command = cmd, target = dst, pixels = {8, 8}}
+		before, _ := stats(&p)
+		fault_after_open = true
+		testing.expect_value(t, encode(&p, tok2, frame, []Plane{good, good}, []Segment{seg}), Error.Discard_Required)
+		after, _ := stats(&p)
+		testing.expect(t, after.uploaded_bytes == before.uploaded_bytes + 384 && after.plane_draws == before.plane_draws && after.link_draws == before.link_draws)
+		// Discard rejects every forward transition; destroy stays Busy.
+		testing.expect_value(t, encode(&p, tok2, frame, []Plane{good}, nil), Error.Busy)
+		testing.expect_value(t, submitted(&p, tok2), Error.Busy)
+		testing.expect_value(t, complete(&p, tok2), Error.Busy)
+		testing.expect_value(t, destroy(&p), Error.Busy)
+	}
+	testing.expect_value(t, cancel(&p, tok2), Error.None)
+
+	// The discarded batch was mapped once, so the next success is reuse #1.
+	tok3, _ := acquire(&p, 0, {8, 8})
+	testing.expect(t, tok3.gen == tok2.gen + 1)
+	{
+		cmd := r.queue->commandBuffer()
+		frame := Frame{renderer = &r, command = cmd, target = dst, pixels = {8, 8}}
+		before, _ := stats(&p)
+		testing.expect_value(t, encode(&p, tok3, frame, []Plane{good}, []Segment{seg}), Error.None)
+		after, _ := stats(&p)
+		testing.expect(t, after.uploaded_bytes == before.uploaded_bytes + 256 && after.plane_draws == before.plane_draws + 1 && after.link_draws == before.link_draws + 1 && after.buffer_reuses == before.buffer_reuses + 1)
+	}
+	testing.expect_value(t, cancel(&p, tok3), Error.None)
+}
+
+// ---- copied handle after teardown -------------------------------------------
+// A copy taken while live is Owner after the original is destroyed (its
+// self pointer names the original address, not the copy), for every entry
+// including init; the zeroed original is Closed. Design guard-precedence
+// case not covered by the live-copy check in test_ind_dispatch_precedence.
+
+@(test)
+test_ind_copied_handle_after_teardown :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+
+	p: Pass
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	tok, _ := acquire(&p, 0, {8, 8})
+	cp := p
+	testing.expect_value(t, cancel(&p, tok), Error.None)
+	testing.expect_value(t, destroy(&p), Error.None)
+
+	// The stale copy never reaches its (freed) state: Owner everywhere.
+	cs, cerr := stats(&cp)
+	testing.expect(t, cerr == .Owner && cs == Stats{})
+	testing.expect_value(t, cancel(&cp, tok), Error.Owner)
+	testing.expect_value(t, encode(&cp, tok, Frame{}, nil, nil), Error.Owner)
+	testing.expect_value(t, init(&cp, &r, 4, context.allocator), Error.Owner)
+	testing.expect_value(t, destroy(&cp), Error.Owner)
+	// The destroyed original is a clean zero handle: Closed, and re-initable.
+	_, zerr := stats(&p)
+	testing.expect_value(t, zerr, Error.Closed)
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	testing.expect_value(t, destroy(&p), Error.None)
+}
+
+// ---- acquire extent boundaries ----------------------------------------------
+// Bad extents on an idle slot are Bad_Input with a zero token and no
+// generation advance (the first good acquire is gen 1); the extreme valid
+// extents 1x1, 8192x1 and 1x8192 each allocate a fresh depth. The full
+// 8192x8192 extent (256 MiB of depth) is deliberately not allocated here.
+
+@(test)
+test_ind_acquire_extent_boundaries :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+
+	p: Pass
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	defer destroy(&p)
+
+	for bad_px in ([?][2]int{{0, 8}, {8, 0}, {-1, 8}, {8, -1}, {8193, 8}, {8, 8193}, {8193, 8193}}) {
+		btok, berr := acquire(&p, 0, bad_px)
+		testing.expectf(t, berr == .Bad_Input && btok == Token{}, "extent %v: err %v tok %v", bad_px, berr, btok)
+	}
+	tok1, _ := acquire(&p, 0, {1, 1})
+	testing.expect_value(t, tok1.gen, u64(1)) // bad attempts advanced nothing
+	testing.expect_value(t, cancel(&p, tok1), Error.None)
+	tok2, _ := acquire(&p, 0, {8192, 1})
+	testing.expect_value(t, tok2.gen, u64(2))
+	testing.expect_value(t, cancel(&p, tok2), Error.None)
+	tok3, _ := acquire(&p, 0, {1, 8192})
+	testing.expect_value(t, tok3.gen, u64(3))
+	testing.expect_value(t, cancel(&p, tok3), Error.None)
+
+	s0, _ := stats(&p)
+	testing.expect(t, s0.depth_allocations == 3 && s0.depth_reuses == 0)
+	// Returning to a previous extent allocates again (cache holds one depth).
+	tok4, _ := acquire(&p, 0, {1, 1})
+	testing.expect_value(t, cancel(&p, tok4), Error.None)
+	s1, _ := stats(&p)
+	testing.expect(t, s1.depth_allocations == 4 && s1.depth_reuses == 0)
+}
+
+// ---- regression: fault seams are thread-local (last verify failure) --------
+// The three verify failures before the production fix were one race: the
+// test-only fault bools were process-global, so under the parallel test
+// runner one test's armed fault was consumed by another test's encode on a
+// different Pass (stolen begin-overlay fault in
+// test_ind_submit_after_completion, stolen after-open fault in
+// test_ind_alias_precedence_repeated_source, then None for both faults in
+// test_ind_fault_batch_atomicity). The seams are now
+// @(private, thread_local): a fault is consumed only by an encode on the
+// arming thread. This device-free probe pins that declaration directly:
+// if the seams revert to globals the child thread sees the parent's armed
+// faults before doing anything, and its clearing disarms the parent.
+
+Ind_Fault_Arg :: struct {
+	seen_begin: bool,
+	seen_after: bool,
+	set_seen:   bool,
+}
+
+ind_fault_probe :: proc(data: rawptr) {
+	arg := (^Ind_Fault_Arg)(data)
+	arg.seen_begin = fault_begin_overlay
+	arg.seen_after = fault_after_open
+	fault_begin_overlay = true
+	arg.set_seen = fault_begin_overlay
+	fault_begin_overlay = false
+	fault_after_open = true
+	fault_after_open = false
+}
+
+@(test)
+test_ind_fault_thread_isolation :: proc(t: ^testing.T) {
+	fault_begin_overlay = true
+	fault_after_open = true
+	arg := Ind_Fault_Arg{}
+	th := thread.create_and_start_with_data(&arg, ind_fault_probe)
+	testing.expect(t, th != nil)
+	if th != nil {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	testing.expect(t, !arg.seen_begin && !arg.seen_after) // child TLS starts clear
+	testing.expect(t, arg.set_seen) // child can arm its own seam
+	testing.expect(t, fault_begin_overlay && fault_after_open) // parent arm untouched
+	fault_begin_overlay = false
+	fault_after_open = false
+	testing.expect(t, !fault_begin_overlay && !fault_after_open)
+}
+
+// ---- ownership: zero handle on every entry, cross-Pass token confusion -----
+// A zero handle is Closed from encode/submitted/complete too (check_handle
+// precedes any token dereference). A token minted by one live Pass presented
+// to a different live Pass (same thread) is Owner by owner field; the same
+// owner field with the other Pass's identity in pass_id is Stale even when
+// slot and generation match the receiving Pass exactly. The donor Pass and
+// the receiver's slot are both unaffected.
+
+@(test)
+test_ind_cross_pass_and_zero_handle :: proc(t: ^testing.T) {
+	zp: Pass
+	testing.expect_value(t, encode(&zp, Token{}, Frame{}, nil, nil), Error.Closed)
+	testing.expect_value(t, submitted(&zp, Token{}), Error.Closed)
+	testing.expect_value(t, complete(&zp, Token{}), Error.Closed)
+	testing.expect_value(t, cancel(&zp, Token{}), Error.Closed)
+
+	st_a: State
+	st_a.capacity = 4
+	st_a.pass_id = 41
+	st_a.life = lt.fresh(max(u64))
+	st_a.life.slots[0] = lt.Slot{ph = 1, gen = 7, extent = 1}
+	st_b: State
+	st_b.capacity = 4
+	st_b.pass_id = 99
+	st_b.life = lt.fresh(max(u64))
+	st_b.life.slots[0] = lt.Slot{ph = 1, gen = 7, extent = 1}
+
+	pa: Pass
+	pa.self = rawptr(&pa)
+	pa.thread = thread_id()
+	pa.state = rawptr(&st_a)
+	pb: Pass
+	pb.self = rawptr(&pb)
+	pb.thread = thread_id()
+	pb.state = rawptr(&st_b)
+
+	tok_a := Token{owner = rawptr(&pa), pass_id = 41, slot = 0, gen = 7}
+	testing.expect_value(t, cancel(&pb, tok_a), Error.Owner)
+	testing.expect_value(t, submitted(&pb, tok_a), Error.Owner)
+	tok_x := Token{owner = rawptr(&pb), pass_id = 41, slot = 0, gen = 7}
+	testing.expect_value(t, cancel(&pb, tok_x), Error.Stale) // pass_id, not gen/slot
+	testing.expect_value(t, submitted(&pb, tok_x), Error.Stale)
+	testing.expect_value(t, complete(&pb, tok_x), Error.Stale)
+	testing.expect_value(t, encode(&pb, tok_x, Frame{}, nil, nil), Error.Stale)
+	testing.expect(t, st_b.life.slots[0] == lt.Slot{ph = 1, gen = 7, extent = 1})
+
+	// Donor Pass unaffected by the foreign presentations: its token still
+	// cancels exactly once, and the receiver slot is still Reserved.
+	testing.expect_value(t, cancel(&pa, tok_a), Error.None)
+	testing.expect_value(t, cancel(&pa, tok_a), Error.Busy)
+	testing.expect(t, st_a.life.slots[0] == lt.Slot{ph = 0, gen = 7, extent = 1})
+	testing.expect(t, st_b.life.slots[0] == lt.Slot{ph = 1, gen = 7, extent = 1})
+	testing.expect_value(t, cancel(&pb, Token{owner = rawptr(&pb), pass_id = 99, slot = 0, gen = 7}), Error.None)
+}
+
+// ---- allocation failure: rollback is retryable under the same fault --------
+// test_ind_allocation_failure_rollback retries each refused index with a
+// healthy allocator. This pins the stronger retry contract: the same
+// failing allocator, presented twice in a row on the same handle, leaves
+// the handle exactly zero and memory balanced after every attempt, and a
+// healthy init on that handle still succeeds afterwards.
+
+@(test)
+test_ind_allocation_failure_repeated_retry :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	r: m.Renderer
+	if reason := m.renderer_init(&r); reason != "" {
+		defer delete(reason)
+		testing.expectf(t, false, "renderer: %s", reason)
+		return
+	}
+	defer m.renderer_destroy(&r)
+
+	p: Pass
+	for fail_on in 0 ..< 3 {
+		for attempt in 0 ..< 2 {
+			ctx := Ind_Alloc_Ctx{backing = context.allocator, fail_on = fail_on}
+			a := mem.Allocator{procedure = ind_factx_allocator, data = &ctx}
+			testing.expectf(t, init(&p, &r, 4, a) == .Allocation, "fail_on=%d attempt=%d handle=%v", fail_on, attempt, p)
+			testing.expectf(t, p == Pass{}, "fail_on=%d attempt=%d handle=%v", fail_on, attempt, p)
+			testing.expectf(t, ctx.allocs_ok == ctx.frees, "fail_on=%d attempt=%d allocs=%d frees=%d", fail_on, attempt, ctx.allocs_ok, ctx.frees)
+			_, serr := stats(&p)
+			testing.expect_value(t, serr, Error.Closed)
+		}
+	}
+	testing.expect_value(t, init(&p, &r, 4, context.allocator), Error.None)
+	testing.expect_value(t, destroy(&p), Error.None)
+}
+
+// ---- numerical: signed-zero alpha and non-finite w counterexamples ---------
+// Premultiplied rule with a = -0: a zero rgb channel satisfies rgb <= a
+// (0 == -0), any positive rgb violates it. Negative reserved extents make
+// every clip empty. Subnormal, infinite and NaN w are rejected through
+// corner_ok itself, not only through float_ok in isolation.
+
+@(test)
+test_ind_regression_numerical_edges :: proc(t: ^testing.T) {
+	_, ok_neg_w := clamp_box(gpu.Pixel_Box{0, 0, 8, 8}, {-8, 8})
+	_, ok_neg_h := clamp_box(gpu.Pixel_Box{0, 0, 8, 8}, {8, -8})
+	testing.expect(t, !ok_neg_w && !ok_neg_h)
+
+	zero_alpha := Segment {
+		endpoints = {{0, 0, 0, 1}, {1, 0, 0, 1}},
+		rgba = {0, 0, 0, f32_bits(0x80000000)},
+		clip = {0, 0, 8, 8},
+	}
+	testing.expect(t, segment_ok(zero_alpha)) // 0 <= -0 holds
+	pos_over_zero_alpha := zero_alpha
+	pos_over_zero_alpha.rgba = {0.5, 0, 0, f32_bits(0x80000000)}
+	testing.expect(t, !segment_ok(pos_over_zero_alpha)) // 0.5 <= -0 fails
+
+	testing.expect(t, !corner_ok({0, 0, 0, f32_bits(1)})) // subnormal w
+	testing.expect(t, !corner_ok({0, 0, 0, f32_bits(0x7f800000)})) // +inf w
+	testing.expect(t, !corner_ok({0, 0, 0, f32_bits(0xff800000)})) // -inf w
+	testing.expect(t, !corner_ok({0, 0, 0, f32_bits(0x7fc00000)})) // NaN w
+	testing.expect(t, corner_ok({0, 0, 0, 1})) // positive control
+}
+
+// ---- replay: one-event tampering diverges at exactly that step -------------
+// In-package counterpart of the corrupted-ITF control: flip the obs bit of
+// the submit event in a recorded 4-event trace. The original replays
+// 0,0,0,0 to Idle with no pin held; the corrupted copy diverges first at
+// step 2 (submit obs 0 -> Pending 3, no pin), its complete is then Busy,
+// and the final state differs. Same stream under the replay ceiling (4)
+// vs the production ceiling (u64 max) diverges at the fifth acquire.
+
+@(test)
+test_ind_replay_tamper_counterexample :: proc(t: ^testing.T) {
+	evs: []lt.Event = {
+		{op = 0, i = 0, size = 1, obs = 1},
+		{op = 1, i = 0, token = 1, size = 1, obs = 1},
+		{op = 3, i = 0, token = 1, size = 1, obs = 1},
+		{op = 4, i = 0, token = 1, size = 1, obs = 1},
+	}
+	orig := lt.fresh(4)
+	orig_codes: [4]int
+	for ev, i in evs {
+		orig_codes[i] = lt.apply(&orig, ev)
+	}
+	testing.expect(t, orig_codes == [4]int{0, 0, 0, 0})
+	testing.expect(t, orig.slots[0].ph == 0 && orig.pins[0] == lt.NONE_HELD && orig.live)
+
+	bad_evs: [4]lt.Event
+	for ev, i in evs {
+		bad_evs[i] = ev
+	}
+	bad_evs[2].obs = 0 // the single targeted mutation: submit evidence withdrawn
+	bad := lt.fresh(4)
+	bad_codes: [4]int
+	for ev, i in bad_evs {
+		bad_codes[i] = lt.apply(&bad, ev)
+	}
+	testing.expect(t, bad_codes == [4]int{0, 0, 3, 1})
+	diverge := -1
+	for i in 0 ..< 4 {
+		if diverge < 0 && bad_codes[i] != orig_codes[i] {
+			diverge = i
+		}
+	}
+	testing.expect_value(t, diverge, 2) // first divergence is the mutated step
+	testing.expect(t, bad != orig && bad.slots[0].ph == 2 && bad.pins[0] == lt.NONE_HELD)
+
+	// Ceiling is replay-relevant state: five acquire/cancel cycles exhaust
+	// ceiling 4 at the fifth acquire (index 8) but not the production one.
+	cyc_evs: [10]lt.Event
+	rec := lt.fresh(4)
+	for g in 1 ..= 5 {
+		acq := lt.Event{op = 0, i = 0, size = 1, obs = 1}
+		cyc_evs[2 * (g - 1)] = acq
+		lt.apply(&rec, acq)
+		can := lt.Event{op = 2, i = 0, token = u64(g), obs = 1}
+		cyc_evs[2*(g-1) + 1] = can
+		lt.apply(&rec, can)
+	}
+	at4 := lt.fresh(4)
+	codes4: [10]int
+	for ev, i in cyc_evs {
+		codes4[i] = lt.apply(&at4, ev)
+	}
+	atmax := lt.fresh(max(u64))
+	codesmax: [10]int
+	for ev, i in cyc_evs {
+		codesmax[i] = lt.apply(&atmax, ev)
+	}
+	testing.expect_value(t, codes4[8], 6) // fifth acquire: Exhausted at ceiling 4
+	testing.expect_value(t, codesmax[8], 0) // same event replays fine unbounded
+	prefix_same := true
+	for i in 0 ..< 8 {
+		if codes4[i] != codesmax[i] {
+			prefix_same = false
+		}
+	}
+	testing.expect(t, prefix_same) // identical until the ceiling bites
+	testing.expect(t, atmax.slots[0] == lt.Slot{ph = 0, gen = 5, extent = 1} && at4.slots[0].gen == 4)
 }
