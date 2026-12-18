@@ -9,6 +9,7 @@ package window
 // Dependencies: ../metal and toolchain bindings only.
 
 import "base:runtime"
+import "core:time"
 import gm "../metal"
 import AK "vendor:darwin/AppKit"
 import MTK "vendor:darwin/MetalKit"
@@ -165,6 +166,7 @@ Failure :: enum u8 {
 	Gpu,
 	Drain_Timeout,
 	Loop_Exited,
+	Allocation,
 }
 
 Gpu_Snapshot :: struct {
@@ -301,4 +303,11 @@ Window :: struct {
 	drain_timed_out: bool,
 	next_seq:      u32,
 	native_state:  Native_State,
+	// Retained retirement (window/retirement): nil for every non-retained
+	// caller, so `run` and `run_resident` see no disposition calls. Set only
+	// by `run_retained` after `window_begin`, and only while the owner lives.
+	disposition_proc: proc(user: rawptr, sequence: u32, committed: bool),
+	is_retained:      bool, // legacy `window_cleanup` refuses retained sessions
+	stop_tick:        time.Tick, // monotonic origin captured at the first stop
+	stop_tick_set:    bool,
 }

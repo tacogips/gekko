@@ -114,6 +114,47 @@ ak_resident_detach :: proc(b: ^Backend, w: ^Window) {
 	}
 }
 
+// Retained variant: the same production backend except detach also clears the
+// view ivar and orders a still-open window out, so synchronous resign and
+// tracking callbacks during orderOut see no bound session. `ak_detach` itself
+// is unchanged for ordinary and resident callers.
+retained_backend := Backend {
+	preflight    = ak_preflight,
+	acquire      = ak_acquire,
+	release      = ak_release,
+	quiesce      = ak_quiesce,
+	detach       = ak_retained_detach,
+	close_native = ak_close_native,
+	prepare_loop = ak_prepare_loop,
+	front        = ak_front,
+	sample       = ak_sample,
+	display      = ak_display,
+	run_loop     = ak_run_loop,
+	loop_stop    = ak_loop_stop,
+	loop_wake    = ak_loop_wake,
+	native       = ak_native,
+	renderer     = ak_renderer,
+	frame_begin  = ak_frame_begin,
+	frame_attach = ak_frame_attach,
+	frame_commit = ak_frame_commit,
+	frame_abandon = ak_frame_abandon,
+}
+
+// Ordinary detach first (delegates off, tracking removed, delegate ivar nil),
+// then clear the view backlink `ak_detach` leaves set, then order a still-open
+// window out. Nil native objects (partial acquisition or an injected fake
+// view) are tolerated.
+ak_retained_detach :: proc(b: ^Backend, w: ^Window) {
+	ak_detach(b, w)
+	ns := &w.native_state
+	if ns.view != nil {
+		unbind_view(ns.view)
+	}
+	if .View in w.acquired && !w.native_closed && ns.window != nil {
+		ns.window->orderOut(nil)
+	}
+}
+
 ak_update :: proc(b: ^Backend, w: ^Window) {
 	if app := existing_app(); app != nil {
 		intrinsics.objc_send(nil, app, "updateWindows")

@@ -1,0 +1,311 @@
+"""Executable controls for retained window retirement.
+
+Receives a private evidence directory. Every source tree used here is copied
+into that directory first; the checkout is never written. Runs clean,
+mutated and restored builds with full logs, checks the 1200 Lean/Odin
+decision vectors, replays directed Quint witnesses, and requires a corrupted
+trace to fail on the corrupted column. Prints RETIREMENT_CONTROLS_OK alone
+only on full success.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = 'window/retirement'
+VALS = [0, 1, 2, 4294967294, 4294967295]
+
+
+class Fail(Exception):
+    pass
+
+
+def tool(name):
+    found = shutil.which(name)
+    return [found] if found else ['mise', 'exec', '--', name]
+
+
+class Controls:
+    def __init__(self, evidence):
+        self.ev = Path(evidence).resolve()
+        self.logs = self.ev / 'logs'
+        self.tmp = self.ev / 'tmp'
+        self.bin = self.ev / 'bin'
+        for d in (self.logs, self.tmp, self.bin):
+            d.mkdir(parents=True, exist_ok=True)
+        self.env = {**os.environ, 'TMPDIR': str(self.tmp), 'TMP': str(self.tmp),
+                    'TEMP': str(self.tmp), 'MTL_DEBUG_LAYER': '1', 'MISE_JOBS': '1'}
+        self.n = 0
+
+    def run(self, cmd, cwd, label, expect=0, timeout=900):
+        self.n += 1
+        log = self.logs / f'{self.n:02d}-{label}.log'
+        try:
+            r = subprocess.run(cmd, cwd=cwd, env=self.env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=timeout)
+            out, rc = r.stdout or '', r.returncode
+        except subprocess.TimeoutExpired as exc:
+            out, rc = (exc.stdout.decode() if isinstance(exc.stdout, bytes) else (exc.stdout or '')), 'timeout'
+        log.write_text('$ ' + ' '.join(cmd) + f'\n(cwd {cwd})\n' + out + f'\nexit {rc}\n')
+        print(f'[{self.n}] {label}: exit {rc} (log {log})', flush=True)
+        if expect is not None and rc != expect:
+            raise Fail(f'{label}: exit {rc}, expected {expect}; see {log}')
+        return rc, out, log
+
+    def copy_sources(self, dest):
+        dest.mkdir(parents=True, exist_ok=True)
+        ignore = shutil.ignore_patterns('__pycache__', '*.olean')
+        for name in ('window', 'metal', 'gpu'):
+            shutil.copytree(ROOT / name, dest / name, ignore=ignore)
+        qdir = dest / 'vendor' / 'raven' / 'quint-odin'
+        qdir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(ROOT / 'vendor' / 'raven' / 'quint-odin', qdir, ignore=ignore)
+        return dest
+
+    def window_test(self, src, label, expect=0):
+        out_bin = self.bin / (label + '-window')
+        return self.run(tool('odin') + ['test', 'window', '-vet', '-o:none',
+                                        '-define:ODIN_TEST_THREADS=1',
+                                        '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                                        '-out:' + str(out_bin)],
+                        src, label + '-window', expect=expect)
+
+    def check(self):
+        src = self.copy_sources(self.ev / 'src')
+        # Timeout and allocation controls live in the retained window tests;
+        # inventory them in the copied sources before running anything.
+        test_src = (src / 'window' / 'retained_test.odin').read_text()
+        for name in ('retained_budget_zero_pending_until_late_completion',
+                     'retained_never_completing_across_turns_then_discharge',
+                     'retained_allocation_failure_is_done',
+                     'retained_injected_clock_exact_expiry_and_slot_exhaustion'):
+            if name not in test_src:
+                raise Fail(f'missing preserved control test {name}')
+        print('preserved timeout/allocation controls inventoried', flush=True)
+        self.vectors(src)
+        self.clean_builds(src)
+        trace = self.directed_trace(src)
+        self.corrupted_replay(trace)
+        self.mutations(src)
+        self.restored(src)
+
+    def vectors(self, src):
+        tuples = [(p, d, n, t, op, late, ready)
+                  for p in (0, 1, 2) for d in VALS for n in VALS
+                  for t in (0, 1) for op in (0, 1) for late in (0, 1) for ready in (0, 1)]
+        if len(tuples) != 1200 or len(set(tuples)) != 1200:
+            raise Fail('vector tuple generation is not 1200 distinct inputs')
+        # Lean side: private copy of the audited proof source plus #eval lines.
+        lean_dir = self.ev / 'lean'
+        lean_dir.mkdir(exist_ok=True)
+        proof = (src / PKG / 'proofs' / 'Retirement.lean').read_text()
+        driver = lean_dir / 'vectors.lean'
+        lines = [proof.rstrip()]
+        for (p, d, n, t, op, late, ready) in tuples:
+            lines.append(f'#eval Retirement.vector {p} {d} {t} {op} {n} {late} {ready}')
+        driver.write_text('\n'.join(lines) + '\n')
+        _, out, _ = self.run(tool('lean') + [str(driver)], self.ev, 'lean-vectors')
+        lean_rows = []
+        for line in out.splitlines():
+            nums = re.findall(r'-?\d+', line)
+            if len(nums) == 4 and line.strip().startswith('['):
+                lean_rows.append(tuple(int(x) for x in nums))
+        if len(lean_rows) != 1200:
+            raise Fail(f'lean vectors: parsed {len(lean_rows)} rows, expected 1200')
+        # Odin side: production step through a private vector_check program.
+        vc = src / PKG / 'vector_check'
+        vc.mkdir(parents=True, exist_ok=True)
+        (vc / 'main.odin').write_text('''package main
+import "core:fmt"
+import retdec ".."
+main :: proc() {
+\tvals := [5]u32{0, 1, 2, 4294967294, 4294967295}
+\tfor p in ([3]u32{0, 1, 2}) {
+\t\tfor d in vals {
+\t\t\tfor n in vals {
+\t\t\t\tfor t in ([2]u32{0, 1}) {
+\t\t\t\t\tfor op in ([2]u32{0, 1}) {
+\t\t\t\t\t\tfor late in ([2]u32{0, 1}) {
+\t\t\t\t\t\t\tfor ready in ([2]u32{0, 1}) {
+\t\t\t\t\t\t\t\tph, debt, timed, fx := retdec.vector(p, d, t, op, n, late, ready)
+\t\t\t\t\t\t\t\tfmt.printfln("%d %d %d %d %d %d %d %d %d %d %d", p, d, t, op, n, late, ready, ph, debt, 1 if timed else 0, retdec.vector_effect(fx))
+\t\t\t\t\t\t\t}
+\t\t\t\t\t\t}
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t}
+\t\t}
+\t}
+}
+''')
+        odin_bin = self.bin / 'vector-check'
+        self.run(tool('odin') + ['build', PKG + '/vector_check', '-vet', '-o:none',
+                                 '-out:' + str(odin_bin)], src, 'vector-build')
+        _, out, _ = self.run([str(odin_bin)], self.ev, 'odin-vectors')
+        odin_rows = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) == 11:
+                odin_rows.append(tuple(int(x) for x in parts[7:11]))
+        if len(odin_rows) != 1200:
+            raise Fail(f'odin vectors: parsed {len(odin_rows)} rows, expected 1200')
+        if lean_rows != odin_rows:
+            for i, (a, b) in enumerate(zip(lean_rows, odin_rows)):
+                if a != b:
+                    raise Fail(f'vector {i} {tuples[i]}: lean {a} != odin {b}')
+            raise Fail('vector row count mismatch')
+        print('vectors: 1200 lean/odin rows identical', flush=True)
+
+    def clean_builds(self, src):
+        _, out, _ = self.window_test(src, 'clean')
+        if 'All tests were successful' not in out:
+            raise Fail('clean window tests did not report success')
+        ret_bin = self.bin / 'clean-retirement'
+        _, out, _ = self.run(tool('odin') + ['test', PKG, '-vet', '-o:none',
+                                             '-define:ODIN_TEST_RANDOM_SEED=12345',
+                                             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                                             '-out:' + str(ret_bin)], src, 'clean-retirement')
+        if 'All tests were successful' not in out:
+            raise Fail('clean retirement tests did not report success')
+        replay_bin = self.bin / 'retirement-replay'
+        self.run(tool('odin') + ['build', PKG + '/replay', '-vet', '-o:none',
+                                 '-out:' + str(replay_bin)], src, 'replay-build')
+        self.replay_bin = replay_bin
+        _, out, _ = self.run([str(replay_bin), '--directed'], self.ev, 'replay-directed')
+        if 'directed: lateTest and hostTest ok' not in out:
+            raise Fail('directed witnesses failed')
+        _, out, _ = self.run([str(replay_bin), '--negative'], self.ev, 'replay-negative')
+        if 'every mutated column was rejected' not in out:
+            raise Fail('replay negative test failed')
+        consumer_bin = self.bin / 'retirement-consumer'
+        self.run(tool('odin') + ['build', PKG + '/consumer', '-vet', '-o:none',
+                                 '-out:' + str(consumer_bin)], src, 'consumer-build')
+        _, out, _ = self.run([str(consumer_bin)], self.ev, 'consumer-run')
+        if not re.search(r'^RETIREMENT_CONSUMER_OK$', out, re.M):
+            raise Fail('consumer did not print RETIREMENT_CONSUMER_OK')
+
+    def directed_trace(self, src):
+        traces = self.ev / 'traces'
+        traces.mkdir(exist_ok=True)
+        spec = str(ROOT / PKG / 'lifetime.qnt')
+        chosen = None
+        for name in ('lateTest', 'hostTest'):
+            out_file = traces / (name + '.itf.json')
+            rc, out, _ = self.run(tool('quint') + ['run', spec, '--run', name,
+                                                  '--out-itf', str(out_file)],
+                                  self.ev, 'quint-' + name, expect=None)
+            if rc == 0 and out_file.exists():
+                _, rout, _ = self.run([str(self.replay_bin), str(out_file)],
+                                      self.ev, 'replay-' + name)
+                if 'Replayed 1 traces' not in rout:
+                    raise Fail(f'directed trace {name} was not replayed')
+                chosen = out_file
+            else:
+                print(f'quint --run {name} unavailable; see log, falling back to a seeded trace', flush=True)
+        if chosen is None:
+            pattern = traces / 'seeded-{seq}.itf.json'
+            self.run(tool('quint') + ['run', spec, '--backend', 'rust', '--invariant', 'safe',
+                                      '--max-samples', '1', '--n-traces', '1',
+                                      '--max-steps', '60', '--seed', '12345',
+                                      '--out-itf', str(pattern), '--verbosity', '1'],
+                       self.ev, 'quint-seeded')
+            found = sorted(traces.glob('seeded-*.itf.json'))
+            if not found:
+                raise Fail('quint produced no seeded trace to replay')
+            chosen = found[0]
+            _, rout, _ = self.run([str(self.replay_bin), str(chosen)], self.ev, 'replay-seeded')
+            if 'Replayed 1 traces' not in rout:
+                raise Fail('seeded trace was not replayed')
+        return chosen
+
+    def corrupted_replay(self, trace):
+        data = json.loads(Path(trace).read_text())
+        states = data.get('states') or []
+        target = None
+        for i, row in enumerate(states):
+            if isinstance(row, dict) and 'timed' in row:
+                v = row['timed']
+                if isinstance(v, dict) and '#bigint' in v:
+                    row['timed'] = {'#bigint': str(int(v['#bigint']) + 1)}
+                    target = i
+                    break
+                if isinstance(v, int):
+                    row['timed'] = v + 1
+                    target = i
+                    break
+        if target is None:
+            raise Fail('no timed column found to corrupt')
+        bad = self.ev / 'traces' / 'corrupt.itf.json'
+        bad.write_text(json.dumps(data))
+        rc, out, log = self.run([str(self.replay_bin), str(bad)], self.ev,
+                                'replay-corrupt', expect=None)
+        if rc == 0:
+            raise Fail(f'corrupted trace replayed cleanly; see {log}')
+        if 'timed' not in out or f'step {target}' not in out:
+            raise Fail(f'corruption did not fail on the intended row {target}; see {log}')
+        print(f'corrupted trace rejected at row {target} (field timed)', flush=True)
+
+    def mutate(self, name, relpath, anchor, replacement, src):
+        work = self.ev / name / 'src'
+        shutil.copytree(src, work, ignore=shutil.ignore_patterns(
+            'vector_check', '__pycache__'))
+        path = work / relpath
+        text = path.read_text()
+        if anchor not in text:
+            raise Fail(f'mutation {name}: anchor not found in {relpath}')
+        path.write_text(text.replace(anchor, replacement, 1))
+        return work
+
+    def mutations(self, src):
+        # 1. Premature renderer release: treat positive debt as zero in the
+        # initial drain, bypassing the host-debt gate.
+        anchor1 = 'if obs.remaining == 0 {\n\t\t\tready := ret_reconcile(o, obs.snap)'
+        work1 = self.mutate('mut-premature', 'window/retained.odin', anchor1,
+                            'if true {\n\t\t\tready := ret_reconcile(o, obs.snap)', src)
+        rc, out, log = self.window_test(work1, 'mut-premature', expect=None)
+        if rc == 0 or 'retained_budget_zero_pending_until_late_completion' not in out:
+            raise Fail(f'premature-release mutation not caught by its targeted test; see {log}')
+        if 'All tests were successful' in out:
+            raise Fail(f'premature-release mutation unexpectedly passed; see {log}')
+        print('mutation premature-release caught by retained_budget_zero_pending_until_late_completion', flush=True)
+        # 2. Missing late completion: gpu_record stops publishing `finished`.
+        anchor2 = 'intrinsics.atomic_add_explicit(&s.finished, 1, .Release)'
+        work2 = self.mutate('mut-late', 'window/frame.odin', anchor2,
+                            '/* control mutation: finished deliberately not incremented */', src)
+        rc, out, log = self.window_test(work2, 'mut-late', expect=None)
+        if rc == 0 or 'retained_never_completing_across_turns_then_discharge' not in out:
+            raise Fail(f'missing-late-completion mutation not caught by its targeted test; see {log}')
+        if 'All tests were successful' in out:
+            raise Fail(f'missing-late-completion mutation unexpectedly passed; see {log}')
+        print('mutation missing-late-completion caught by retained_never_completing_across_turns_then_discharge', flush=True)
+
+    def restored(self, src):
+        work = self.ev / 'restored' / 'src'
+        shutil.copytree(src, work, ignore=shutil.ignore_patterns('vector_check', '__pycache__'))
+        _, out, log = self.window_test(work, 'restored')
+        if 'All tests were successful' not in out:
+            raise Fail(f'restored build did not pass; see {log}')
+        print('restored build passes with identical assertions', flush=True)
+
+
+def main():
+    if len(sys.argv) != 2:
+        print('usage: controls.py EVIDENCE_DIR', file=sys.stderr)
+        return 2
+    controls = Controls(sys.argv[1])
+    try:
+        controls.check()
+    except Fail as exc:
+        print(f'RETIREMENT_CONTROLS_FAIL: {exc}', file=sys.stderr)
+        return 1
+    print('RETIREMENT_CONTROLS_OK')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

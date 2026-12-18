@@ -200,6 +200,10 @@ window_stop :: proc(w: ^Window, reason: Reason) {
 	}
 	w.stopped = true
 	w.reason = reason
+	if !w.stop_tick_set { // monotonic origin for the retained drain budget
+		w.stop_tick = time.tick_now()
+		w.stop_tick_set = true
+	}
 	if w.phase == .Starting || w.phase == .Live {
 		w.phase = .Stopping
 	}
@@ -509,10 +513,12 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 	if !ok {
 		w.b.frame_abandon(w.b, w)
 		window_fail(w, .Draw_Rejected, "draw hook rejected the frame")
+		window_disposition(w, f.sequence, false)
 		return .Failed
 	}
 	if w.stopped {
 		w.b.frame_abandon(w.b, w)
+		window_disposition(w, f.sequence, false)
 		return .Abandoned
 	}
 	if requested {
@@ -522,24 +528,42 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 		w.deferred_display = false
 		w.frame_deferral = .Waiting
 		w.b.frame_abandon(w.b, w)
+		window_disposition(w, f.sequence, false)
 		return .Skipped
 	}
 	if !w.b.frame_attach(w.b, w) {
 		w.b.frame_abandon(w.b, w)
 		window_fail(w, .Command_Buffer, "command buffer was not presentable")
+		window_disposition(w, f.sequence, false)
 		return .Failed
 	}
 	if w.stopped {
 		w.b.frame_abandon(w.b, w)
+		window_disposition(w, f.sequence, false)
 		return .Abandoned
 	}
 	if !counter_inc(&w.gpu.submitted) {
 		w.b.frame_abandon(w.b, w)
 		window_fail(w, .Submission, "submission counter saturated")
+		window_disposition(w, f.sequence, false)
 		return .Failed
 	}
 	w.b.frame_commit(w.b, w)
+	window_disposition(w, f.sequence, true)
 	return .Submitted
+}
+
+// Exactly one disposition per actual draw call, delivered after the outcome
+// is recorded while dispatch depth and in_draw protection are still active
+// and draw_depth is zero. Nil for non-retained callers (zero overhead there).
+// The candidate sequence repeats after an abandon; hosts pair by draw order.
+window_disposition :: proc(w: ^Window, sequence: u32, committed: bool) {
+	d := w.disposition_proc
+	if d == nil {
+		return
+	}
+	context = w.ctx
+	d(w.user, sequence, committed)
 }
 
 call_draw :: proc(w: ^Window, ctx: runtime.Context, f: Frame) -> bool {
@@ -580,6 +604,9 @@ window_drain_timeout :: proc(w: ^Window) {
 // Draining -> Closed after every committed handler finished. Refused while work is
 // outstanding or a callback is active. Idempotent after Closed.
 window_cleanup :: proc(w: ^Window) -> bool {
+	if w.is_retained {
+		return false // retained sessions retire only through the owner driver
+	}
 	if w.phase == .Closed {
 		return true
 	}
