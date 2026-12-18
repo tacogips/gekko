@@ -1,5 +1,7 @@
 """Allow the checkout's Raven alias, never aliases inside an evidence run."""
+import os
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/raven/cli"))
@@ -7,6 +9,15 @@ try:
     from build_paths import active_home
 finally:
     sys.path.pop(0)
+
+
+def project_tool(name):
+    """Resolve the pinned binary before entering a trace or mutation directory."""
+    selected = subprocess.check_output(["mise", "which", name], cwd=Path(__file__).resolve().parents[1], text=True, timeout=30)
+    tool = Path(selected.rstrip("\r\n"))
+    if not tool.is_absolute() or not tool.is_file() or not os.access(tool, os.X_OK):
+        raise ValueError(f"invalid mise executable for {name}: {tool}")
+    return tool
 
 
 def evidence_path(project, value):

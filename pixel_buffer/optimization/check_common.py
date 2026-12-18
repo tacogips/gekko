@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,6 +14,13 @@ PKG = ROOT / "pixel_buffer"
 OPT = PKG / "optimization"
 REGION = PKG / "region"
 RAVEN = ROOT / ".raven/raven"
+
+sys.path.insert(0, str(PKG))
+try:
+    from raven_paths import evidence_path, project_tool
+finally:
+    sys.path.pop(0)
+
 
 STAGES = (
     "lean", "vectors", "quint", "replay", "debug",

@@ -8,8 +8,12 @@ import tempfile
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = (root / ".raven").resolve()
-base.mkdir(exist_ok=True)
+setup = subprocess.run(["mise", "run", "builds:prepare"], env=dict(os.environ, MISE_JOBS="1"),
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+if setup.returncode:
+    print(json.dumps(dict(passed=False, error=setup.stdout)))
+    raise SystemExit(1)
+base = (root / ".raven").resolve(strict=True)
 log = base / (name + "-workflow.log")
 commands = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/region/check.py']]
 regression = ['mise', 'run', 'verify:pixel-buffer']

@@ -15,7 +15,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
-    from raven_paths import evidence_path
+    from raven_paths import evidence_path, project_tool
 finally:
     sys.path.pop(0)
 
@@ -29,15 +29,6 @@ SEEDS = (41, 73)
 def require(ok, message):
     if not ok:
         raise ValueError(message)
-
-
-def project_tool(name):
-    """Resolve the pinned binary before entering a trace or mutation directory."""
-    selected = subprocess.check_output(["mise", "which", name], cwd=ROOT, text=True, timeout=30)
-    tool = Path(selected.rstrip("\r\n"))
-    require(tool.is_absolute() and tool.is_file() and os.access(tool, os.X_OK),
-            f"invalid mise executable for {name}: {tool}")
-    return tool
 
 
 def run(log, argv, cwd=ROOT, expected=0, timeout=1800):
