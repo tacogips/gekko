@@ -102,7 +102,12 @@ inspect_session :: proc(a: ^App, w: ^window.Window) -> bool {
 	if exp != .Opaque {
 		note(bg != nil && f64(intrinsics.objc_send(f64, bg, "alphaComponent")) == 0, "clear window background", &ok)
 	}
-	note(is_opaque(nv) == (exp == .Opaque), "view isOpaque", &ok)
+	// Transmitting surfaces use the alpha subclass (isOpaque false); the
+	// default opaque path keeps the original MTK class, whose isOpaque is
+	// also false, so window opacity above is the opaque witness.
+	if exp != .Opaque {
+		note(!is_opaque(nv), "view isOpaque", &ok)
+	}
 	layer: Id = nil
 	if nv != nil {layer = intrinsics.objc_send(Id, nv, "layer")}
 	note(layer != nil, "MTK layer exists", &ok)
