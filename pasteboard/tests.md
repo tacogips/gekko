@@ -34,7 +34,7 @@ staged copy where the single `generalPasteboard` lookup is replaced by a bound
 | Static ownership audit | Each `make_*` has a paired deferred `release`; two pools; one `clearContents` after validation; no `context.` and no package state | `check_static_ownership` |
 | Normal builds | `-vet` in `-o:none` and `-o:speed`: package object file and external consumer, `otool -L` system-only | `normal-*`, `otool-*` |
 | Dependencies | `deps.py` for `pasteboard` and the consumer: require `text`, forbid `ime`, `window`, `bridge`, `ui` | `deps-*` |
-| Negative consumer | An external package that calls `pb.acquire_board()` must fail with a private-visibility error | `negative-private-consumer` |
+| Negative consumer | Build an external consumer of `pb.write_text` using `-collection:gekko=.`, then change only the call to `pb.acquire_board()`. Require exit 1 and just the expected export diagnostic. Never execute these binaries. | `negative-private-consumer` |
 | Lean | `.raven/raven lean prove pasteboard/Bounds.lean`, axiom audit, theorem count, then table evaluation | `lean-*` |
 | Quint | Rust backend, `directed` seed 1 (20 steps) and `random` seed 12345 (60 traces × 40 steps), `--invariant safe`, ITF out | `quint-run-*` |
 | Unit | `odin test -vet`, both modes, `ODIN_TEST_TRACK_MEMORY` and `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`; 8 tests | `unit-*` |
