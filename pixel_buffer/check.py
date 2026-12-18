@@ -587,18 +587,17 @@ def quint_stage(run):
     # The Rust-backend reader mangles absolute --out-itf paths at the first dot, so run inside qdir
     # with a bare relative template. Every attempt is logged. Fail unless one writes 100 traces.
     # Raven storage may be outside this checkout, beyond mise project discovery.
-    _, output, _ = run_cmd(run, "quint-path", ["mise", "which", "quint"])
-    quint = Path(output.splitlines()[0].strip())
-    if not quint.is_absolute() or not quint.is_file():
-        fail("mise did not resolve the project Quint executable")
+    # Load the pinned project environment first, then change only the trace writer's cwd.
+    launcher = ["mise", "exec", "--", "/bin/sh", "-c",
+                'cd "$1" && shift && exec quint "$@"', "quint-in-raven", str(qdir)]
     rand = []
     for i, tmpl in enumerate(("random.{}.itf.json", "random_{seq}.itf.json", "random.itf.json")):
         for old_f in qdir.glob("random*itf.json"):
             old_f.unlink()
         code, _, _ = run_cmd(run, f"quint-run-{i}", [
-            quint, "run", str(ROOT / spec), "--backend", "rust", "--init", "init",
+            *launcher, "run", str(ROOT / spec), "--backend", "rust", "--init", "init",
             "--step", "step", "--invariant", "safe", "--seed", SEED, "--max-samples", 100,
-            "--n-traces", 100, "--max-steps", 50, "--out-itf", tmpl], timeout=1800, cwd=qdir, ok=(0, 1))
+            "--n-traces", 100, "--max-steps", 50, "--out-itf", tmpl], timeout=1800, cwd=ROOT, ok=(0, 1))
         rand = sorted(qdir.glob("random*itf.json"))
         if code == 0 and len(rand) == 100:
             break
