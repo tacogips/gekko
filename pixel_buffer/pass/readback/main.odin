@@ -47,7 +47,9 @@ release_reentry :: proc "c" (user, base: rawptr) {
 	p := (^Probe)(user)
 	// Stage 0: direct caller release inside the pass (tls_in_pass).
 	// Stage 1: pool cancel releasing its retain (tls_in_pool).
-	// Stage 2: pool destroy releasing its retain (tls_in_pool).
+	// Stage 2: pool destroy must refuse (Busy) while the slot is live, so
+	// the callback must not fire during destroy; it fires on the cancel
+	// that follows, proving the pool retain survived the destroy attempt.
 	busy := pb.with_pass(nil, nil, nil, {}, nil, nil) == .Busy
 	switch p.release_stage {
 	case 1: p.release_pool_ok = busy
@@ -227,11 +229,15 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 		require(pb.init(&pool3, p.r, 1, custom) == .Ok)
 		require(reentry_probed && reentry_result == .Busy)
 		require(pb.destroy(&pool3) == .Ok)
-		// Release callbacks firing inside legacy pool operations: the pool
-		// holds the only remaining retain, so cancel (stage 1) and destroy
-		// (stage 2) release it with tls_in_pool set. Removing tls_in_pool
-		// from either operation turns the reentry result from Busy to
-		// Input and fails the require below.
+		// Release callbacks inside legacy pool operations: the pool holds
+		// the only remaining retain. Cancel (stage 1) releases it with
+		// tls_in_pool set, so reentry observes Busy. Destroy (stage 2)
+		// cannot release it: apply_destroy rejects Busy while any slot is
+		// live, so destroy must refuse without firing the callback, the
+		// following cancel then fires it (Busy), and destroy succeeds
+		// once the slot is vacant. A destroy that force-retired the slot
+		// would fire the callback during destroy and fail the Busy and
+		// not-fired requires below.
 		for stage in 1 ..= 2 {
 			p.release_stage = stage
 			mem := make([]u8, 8*6*4)
@@ -250,8 +256,14 @@ run :: proc(f: ^gt.Fixture, p: ^Probe, mode: int) {
 				require(pb.destroy(&probe_pool) == .Ok)
 			} else {
 				p.release_destroy_ok = false
+				require(pb.destroy(&probe_pool) == .Busy)
+				require(!p.release_destroy_ok)
+				p.release_pool_ok = false
+				p.release_stage = 1
+				require(pb.cancel(&probe_pool, img.ticket) == .Ok)
+				require(p.release_pool_ok)
+				p.release_stage = 2
 				require(pb.destroy(&probe_pool) == .Ok)
-				require(p.release_destroy_ok)
 			}
 			delete(mem)
 		}
@@ -386,9 +398,9 @@ main :: proc() {
 	if !ok {os.exit(1)}
 	require(n.commands_made == 265 && n.encoders_opened == 256 && n.blits_opened == 261)
 	require(n.submits == 261 && n.waits == 261)
-	require(c.encoder_begins == 521 && c.encoder_ends == 521)
-	fmt.println("balanced fixture commands=265 setup=256 readback=261 importer=521 hot_allocations=0")
-	fmt.println("scoped pass: 9 scopes, 192 pixels, paint/video/paint, 4 discarded commands")
+	require(c.encoder_begins == 523 && c.encoder_ends == 523)
+	fmt.println("balanced fixture commands=265 setup=256 readback=261 importer=523 hot_allocations=0")
+	fmt.println("scoped pass: 11 scopes, 192 pixels, paint/video/paint, 4 discarded commands")
 }
 
 require :: proc(ok: bool, loc := #caller_location) {

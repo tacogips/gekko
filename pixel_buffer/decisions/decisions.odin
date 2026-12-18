@@ -401,7 +401,7 @@ apply_acquire :: proc "contextless" (s: ^State, st: Step) -> Result {
 // Owner, then index and generation (Stale), then vacant matching generation (Duplicate).
 ticket_gate :: proc "contextless" (s: ^State, t: Ticket) -> (idx: int, st: Status) {
 	if t.owner != s.active_owner {return 0, .Owner}
-	if u64(t.slot) >= u64(s.capacity) || t.generation == 0 {return 0, .Stale}
+	if u64(t.slot) >= u64(s.capacity) || u64(t.slot) >= u64(MAX_SLOTS) || t.generation == 0 {return 0, .Stale}
 	sl := s.slots[t.slot]
 	if t.generation != sl.gen {return 0, .Stale}
 	if sl.phase == .Vacant {return 0, .Duplicate}

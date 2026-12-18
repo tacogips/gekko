@@ -473,6 +473,12 @@ damage_paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent
 }
 
 @(private = "file")
+track_paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent: gpu.Pixel_Box, user: rawptr) -> Status {
+	(^Damage_Case)(user).called = true
+	return .Ok
+}
+
+@(private = "file")
 damage_body :: proc(cell: ^Pass_Cell, id: Pass_ID, user: rawptr) -> Status {
 	d := (^Damage_Case)(user)
 	d.cell = cell
@@ -492,7 +498,7 @@ damage_body :: proc(cell: ^Pass_Cell, id: Pass_ID, user: rawptr) -> Status {
 		// Malformed body return exercised directly: no child call latches
 		// first_error first, so pass_body_exit's raw-byte normalization
 		// (255 -> .Input) is the rejecting check.
-		_ = paint_in_pass(cell, id, d.r, ok_paint, nil)
+		_ = paint_in_pass(cell, id, d.r, track_paint, user)
 		return cast(Status)d.raw
 	case 4:
 		// Exit-only cell damage: the zeroing painter returns Ok and the

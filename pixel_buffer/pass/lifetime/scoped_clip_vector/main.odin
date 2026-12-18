@@ -158,12 +158,11 @@ main :: proc() {
 			dest = dest, clip = clip, orient = orient, parent = parent})
 	}
 	// Family F: slot limits, capacities 0/1/16/17 x ticket slots
-	// 0/1/16/17/max(u32). The (17, 16) pair is omitted: production capacity
-	// is capped at MAX_SLOTS=16 by init, and slot 16 with capacity 17 would
-	// index beyond the fixed [16] slot storage instead of short-circuiting.
+	// 0/1/16/17/max(u32). ticket_gate also bounds slots by MAX_SLOTS, so
+	// (capacity 17, slot 16) short-circuits Stale instead of indexing the
+	// fixed [16] slot storage.
 	for cap in ([4]i64{0, 1, 16, 17}) {
 		for slot in ([5]i64{0, 1, 16, 17, 4294967295}) {
-			if cap == 17 && slot == 16 {continue}
 			emit({gate = 6, tw = 8, th = 6, dest = base_dest, clip = base_clip,
 				parent = full_parent, cap = cap, slot = slot})
 		}
