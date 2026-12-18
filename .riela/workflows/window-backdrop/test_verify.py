@@ -23,13 +23,46 @@ class Admission(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
 
+    def test_mutations_require_precise_ordered_results(self):
+        events = []
+        clean = 'Finished 12 tests in 11ms. All tests were successful.'
+        def record(label, status=0, text=clean):
+            events.append(f'{label}: exit {status}')
+            (self.root / (label + '.log')).write_text(text)
+        record('staged-baseline-backdrop')
+        record('staged-baseline-window')
+        for name, target in verify.MUTATIONS.items():
+            record(name + '-mutation-mutated', 1,
+                   f'[ERROR] --- [time] [a_test.odin:32:{target}()] wrong value\nFinished 12 tests in 11ms. 1 test failed.')
+            record(name + '-mutation-restored')
+        log = self.root / 'controls.log'
+        log.write_text('\n'.join(events))
+        verify.check_mutations(self.root)
+        for invalid in [events[1:], events + [events[2]], events[:2]+events[3:5]+[events[2]]+events[5:],
+                        *[events[:2]+[events[2][:-1]+code]+events[3:] for code in ('0','-1','2')]]:
+            log.write_text('\n'.join(invalid))
+            with self.assertRaises(ValueError):
+                verify.check_mutations(self.root)
+        log.write_text('\n'.join(events))
+        for label in ('alpha-mutation-mutated', 'alpha-mutation-restored', 'staged-baseline-window'):
+            path = self.root / (label + '.log')
+            original = path.read_text()
+            for invalid in ('', original + '\n' + clean, 'FAILED arithmetic_bounds_and_bytes',
+                            original.replace('bytes()', 'bytes_other()').replace('successful.', 'ignored.')):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    verify.check_mutations(self.root)
+            path.write_text(original)
+
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run:
             with self.assertRaises(FileNotFoundError):
                 verify.verify(self.root, self.log, False)
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
-            verify.verify(self.root, self.log, False)
+            with patch.object(verify, 'check_mutations') as check:
+                verify.verify(self.root, self.log, False)
+                check.assert_called_once()
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')

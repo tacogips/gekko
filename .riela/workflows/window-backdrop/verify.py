@@ -40,6 +40,43 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
+MUTATIONS = {
+    'alpha': 'arithmetic_bounds_and_bytes',
+    'ownership': 'setup_plans_and_snapshot',
+    'protocol': 'backdrop_alpha_text_client_class_ime_round_trip',
+    'snapshot-gate': 'snapshot_gate_counterexamples',
+    'blend-rejection': 'blend_rejection_counterexamples',
+    'byte-round': 'byte_oracle_ties_and_bounds',
+}
+
+
+def check_mutations(directory):
+    """Require an actual assertion failure, even when the controls script reports success."""
+    events = (directory / 'controls.log').read_text().splitlines()
+    cursor = -1
+
+    def report(label, status):
+        nonlocal cursor
+        entries = [(i, line) for i, line in enumerate(events) if line.startswith(label + ': exit ')]
+        if len(entries) != 1 or entries[0][0] <= cursor or entries[0][1] != f'{label}: exit {status}':
+            raise ValueError(f'missing, ambiguous or unexpected exit for {label}')
+        cursor = entries[0][0]
+        text = (directory / (label + '.log')).read_text()
+        summaries = [line for line in text.splitlines() if line.startswith('Finished ')]
+        ending = r'[1-9]\d* tests? failed\.' if status else r'All tests were successful\.'
+        if len(summaries) != 1 or not re.fullmatch(r'Finished [1-9]\d* tests? in .+\. ' + ending, summaries[0]):
+            raise ValueError(f'invalid test summary for {label}')
+        return text
+
+    for package in ('backdrop', 'window'):
+        report('staged-baseline-' + package, 0)
+    for name, target in MUTATIONS.items():
+        output = report(name + '-mutation-mutated', 1)
+        if not re.search(r'^\[ERROR\] .* \[\w+_test\.odin:\d+:' + re.escape(target) + r'\(\)\] ', output, re.M):
+            raise ValueError(f'missing assertion failure in {target}')
+        report(name + '-mutation-restored', 0)
+
+
 def verify(base, log, prove):
     stamp = base / 'window-backdrop-contract.json'
     if prove:
@@ -82,6 +119,7 @@ def verify(base, log, prove):
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^BACKDROP_CONTROLS_OK$')
+    check_mutations(controls)
     unchanged(before, snapshot(ROOT, INPUTS))
 
 
