@@ -2,3 +2,5 @@
 /_apalache-out
 /.riela/*
 !/.riela/workflows/
+
+/ODIN-HANDOFF-*.md
