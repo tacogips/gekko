@@ -9,6 +9,11 @@ import time
 import unittest
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+try:
+    from raven_paths import benchmark_path, evidence_path
+finally:
+    sys.path.pop(0)
 spec = importlib.util.spec_from_file_location('pass_check', HERE / 'check.py')
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
@@ -406,7 +411,6 @@ class StageLogTests(unittest.TestCase):
 
 class EvidenceTests(unittest.TestCase):
     def test_benchmark_accepts_only_new_directories_under_raven(self):
-        from raven_paths import benchmark_path
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
             project = Path(tmp).resolve()
             home = project / "external drive"
@@ -418,7 +422,7 @@ class EvidenceTests(unittest.TestCase):
             leaf = "benchmark-artifacts"
             for base in (local, home):
                 self.assertEqual(benchmark_path(project, str(base / "run" / leaf)), run / leaf)
-                for bad in (base / "alias" / leaf, base / "missing" / leaf, base / "run" / "other",
+                for bad in (base / leaf, base / "alias" / leaf, base / "missing" / leaf, base / "run" / "other",
                             project / leaf, base / ".." / leaf):
                     with self.assertRaises(ValueError):
                         benchmark_path(project, str(bad))
@@ -427,7 +431,6 @@ class EvidenceTests(unittest.TestCase):
                 benchmark_path(project, str(run / leaf))
 
     def test_external_raven_root_and_nested_alias(self):
-        from raven_paths import evidence_path
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
             project = Path(tmp).resolve()
             home = project / "external storage"
@@ -442,6 +445,17 @@ class EvidenceTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         evidence_path(project, str(bad))
 
+
+    def test_missing_raven_link_does_not_rewrite_into_configured_home(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven') as tmp:
+            project = Path(tmp).resolve()
+            external = project / "external"
+            external.mkdir()
+            with patch("raven_paths.active_home", return_value=external):
+                self.assertEqual(evidence_path(project, str(external/"run")), external/"run")
+                with self.assertRaises(ValueError):
+                    evidence_path(project, str(project/".raven"/"run"))
 
     def test_empty_environment_does_not_write_to_working_directory(self):
         with tempfile.TemporaryDirectory(dir=check.ROOT / '.raven', prefix='pass-gate-test-') as tmp:

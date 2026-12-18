@@ -445,11 +445,11 @@ class StageTests(unittest.TestCase):
                     if defect == 'duplicate-source':
                         inventory = '{"pixel_buffer/sample.odin":"bad",' + inventory[1:]
                     (parent / 'sources.json').write_text(inventory)
-                    controls = 'Ran 24 tests in 0.5s\n\nOK\n exit 0 seconds 0.6\n'
+                    controls = 'Ran 25 tests in 0.5s\n\nOK\n exit 0 seconds 0.6\n'
                     if defect == 'skipped-control':
                         controls = controls.replace('OK', 'OK (skipped=1)')
                     if defect == 'short-controls':
-                        controls = controls.replace('24', '23')
+                        controls = controls.replace('25', '24')
                     (parent / 'controls.log').write_text(controls)
                     if defect in ('old-controls', 'old-manifest'):
                         os.utime(parent / ('controls.log' if defect == 'old-controls' else 'manifest.json'), (1, 1))
