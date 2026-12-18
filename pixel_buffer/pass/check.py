@@ -453,11 +453,11 @@ def run_mode(evidence, mode, flag):
 
 
 def run_python_tests(evidence):
-    """Execute the verdict-parser and evidence-audit unit suites (113 tests)."""
+    """Execute the verdict-parser and evidence-audit unit suites (116 tests)."""
     return run_stage(evidence, 'python', [
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass', '-p', 'test_*.py'],
-         [r'^Ran 89 tests in [0-9.]+s$', r'^OK$']),
+         [r'^Ran 92 tests in [0-9.]+s$', r'^OK$']),
         (['mise', 'exec', '--', 'python', '-B', '-m', 'unittest', 'discover',
           '-s', 'pixel_buffer/pass/lifetime', '-p', 'test_*.py'],
          [r'^Ran 24 tests in [0-9.]+s$', r'^OK$'])])
@@ -621,7 +621,7 @@ def run_parent(evidence):
                 raise ValueError('unexpected parent log names')
             controls = read_record('controls.log')
             if (len(re.findall(r'^Ran ', controls, re.M)) != 1 or not re.search(
-                    r'^Ran 24 tests in [0-9.]+s\n\nOK\n exit 0 seconds [0-9.]+\n\Z', controls, re.M)):
+                    r'^Ran 25 tests in [0-9.]+s\n\nOK\n exit 0 seconds [0-9.]+\n\Z', controls, re.M)):
                 raise ValueError('parent region controls did not pass cleanly')
             recorded = json.loads(read_record('sources.json'), object_pairs_hook=unique_fields)
             actual = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

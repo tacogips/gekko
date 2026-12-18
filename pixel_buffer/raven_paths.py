@@ -13,9 +13,11 @@ def evidence_path(project, value):
     path = Path(value)
     if not path.is_absolute() or any(p in ("", ".", "..") for p in value.split("/")[1:]):
         raise ValueError("evidence path must be absolute without dot components")
+    project = project.resolve(strict=True)
     local = project / ".raven"
     home = active_home(project)
-    for base in (local, home):
+    bases = (local, home) if local.exists() else (home,)
+    for base in bases:
         if path.is_relative_to(base) and path != base:
             current = home
             for part in path.relative_to(base).parts:
@@ -27,7 +29,8 @@ def evidence_path(project, value):
 
 def benchmark_path(project, value):
     path = evidence_path(project, value)
-    if path.name != "benchmark-artifacts" or not path.parent.is_dir() or path.exists():
+    if (path.name != "benchmark-artifacts" or path.parent == active_home(project)
+            or not path.parent.is_dir() or path.exists()):
         raise ValueError("expected a fresh benchmark-artifacts directory under Raven home")
     return path
 

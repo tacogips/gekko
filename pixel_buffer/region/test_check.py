@@ -21,10 +21,12 @@ class EvidenceGateTest(unittest.TestCase):
             local = project / ".raven"
             local.symlink_to(home, target_is_directory=True)
             (home / "alias").symlink_to(run, target_is_directory=True)
+            (home / "real" / "nested").mkdir(parents=True)
+            (home / "indirect").symlink_to(home / "real", target_is_directory=True)
             with mock.patch.object(check, "ROOT", project):
                 for base in (local, home):
                     self.assertEqual(check.validate_evidence(str(base / "run")), run)
-                    for bad in (base / "alias", base / "run" / ".." / "run", base):
+                    for bad in (base / "indirect" / "nested", base / "alias", base / "run" / ".." / "run", base):
                         with self.assertRaises(ValueError):
                             check.validate_evidence(str(bad))
 
