@@ -1,4 +1,4 @@
-package policy
+package gekko_window_fixture_policy
 
 // Value-only decision package for the native backing-scale fixture.
 //
