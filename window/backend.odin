@@ -257,14 +257,23 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			if bool(intrinsics.objc_send(bool, win, "titlebarAppearsTransparent")) != candidate.transparent_titlebar {
 				return false
 			}
+			// Seed layer identity so the first recheck cannot mistake
+			// the existing layer for a replacement.
+			if layer := bd_view_layer(w); layer != nil {
+				ns.layer_id = rawptr(layer)
+			}
 			return true
 		}
 		// Transmitting request: alpha channel through window, layer and view.
 		if candidate.surface != .Opaque {
-			bd_set_window_backing(w, false, bd_clear_color())
+			if !bd_set_window_backing(w, false, bd_clear_color()) {
+				return false
+			}
 		} else {
 			// Initial fallback: solid backing beneath the alpha MTKView.
-			bd_set_window_backing(w, true, bd_solid_backing_color())
+			if !bd_set_window_backing(w, true, bd_solid_backing_color()) {
+				return false
+			}
 		}
 		intrinsics.objc_send(nil, win, "setTitlebarAppearsTransparent:", candidate.transparent_titlebar)
 		if bool(intrinsics.objc_send(bool, win, "titlebarAppearsTransparent")) != candidate.transparent_titlebar {
@@ -348,7 +357,7 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		if intrinsics.objc_send(Id, ns.window, "contentView") != content_obj {
 			return false
 		}
-		if ns.plan_surface != .Opaque && !bd_verify_install(w) {
+		if !bd_verify_install(w) {
 			return false
 		}
 		ns.window->setAcceptsMouseMovedEvents(true)
@@ -364,10 +373,7 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		ns.tracking = area
 		ns.view->addTrackingArea(area)
 		ns.window->setDelegate((^AK.WindowDelegate)(del))
-		if ns.plan_surface != .Opaque && !bd_verify_install(w) {
-			return false
-		}
-		if ns.plan_surface == .Opaque && w.config.appearance.surface != .Opaque && !bd_verify_install(w) {
+		if !bd_verify_install(w) {
 			return false
 		}
 		// Commit both snapshots as the last successful step: no fallible

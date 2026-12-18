@@ -26,7 +26,7 @@ foreign backdrop_libc {
 
 @(private = "package", default_calling_convention = "c")
 foreign objc_lib {
-	class_copyProtocolList :: proc(cls: NS.Class, count: ^uint) -> [^]rawptr ---
+	class_copyProtocolList :: proc(cls: NS.Class, count: ^u32) -> [^]rawptr ---
 	class_getSuperclass :: proc(cls: NS.Class) -> NS.Class ---
 	class_addIvar :: proc(cls: NS.Class, name: cstring, size: uint, alignment: u8, types: cstring) -> bool ---
 	class_getInstanceVariable :: proc(cls: NS.Class, name: cstring) -> rawptr ---

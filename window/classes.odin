@@ -218,7 +218,7 @@ build_alpha_view_class :: proc(base: NS.Class, mode: Key_Mode, name: cstring) ->
 	ok := true
 	// Copy the base's direct protocols before registration; the C array is
 	// freed on every path.
-	count: uint
+	count: u32
 	protos := class_copyProtocolList(base, &count)
 	if protos != nil {
 		defer bd_free(rawptr(protos))

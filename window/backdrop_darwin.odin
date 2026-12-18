@@ -17,8 +17,11 @@ Id :: ^NS.Object
 bd_reduced_transparency :: proc() -> bool {
 	cls := intrinsics.objc_find_class("NSWorkspace")
 	if cls == nil {return true} // unreadable setting is treated as reduced
+	sel := ObjC.sel_registerName("accessibilityDisplayShouldReduceTransparency")
+	if class_getInstanceMethod(cls, sel) == nil {return true}
 	ws := intrinsics.objc_send(Id, Id(cls), "sharedWorkspace")
 	if ws == nil {return true}
+	if !bool(intrinsics.objc_send(bool, ws, "respondsToSelector:", sel)) {return true}
 	return bool(intrinsics.objc_send(bool, ws, "accessibilityDisplayShouldReduceTransparency"))
 }
 
@@ -53,7 +56,8 @@ bd_solid_backing_color :: proc() -> Id {
 }
 
 bd_color_alpha :: proc(c: Id) -> f64 {
-	if c == nil {return 1}
+	// A missing color fails both the clear (0) and solid (1) checks.
+	if c == nil {return -1}
 	return f64(intrinsics.objc_send(f64, c, "alphaComponent"))
 }
 
@@ -127,31 +131,30 @@ bd_apply_layer_flags :: proc(w: ^Window) -> bool {
 		intrinsics.objc_send(nil, layer, "setOpaque:", bool(false))
 		intrinsics.objc_send(nil, layer, "setBackgroundColor:", rawptr(nil))
 		if bool(intrinsics.objc_send(bool, layer, "isOpaque")) {return false}
+		if intrinsics.objc_send(Id, layer, "backgroundColor") != nil {return false}
 	}
 	return true
 }
 
 // ---- window chrome --------------------------------------------------------------------
 
-bd_set_window_backing :: proc(w: ^Window, opaque: bool, bg: Id) {
+bd_set_window_backing :: proc(w: ^Window, opaque: bool, bg: Id) -> bool {
 	win := w.native_state.window
-	if win == nil {return}
+	if win == nil || bg == nil {return false}
 	intrinsics.objc_send(nil, win, "setOpaque:", opaque)
-	if bg != nil {
-		intrinsics.objc_send(nil, win, "setBackgroundColor:", bg)
-	}
+	intrinsics.objc_send(nil, win, "setBackgroundColor:", bg)
+	return true
 }
 
-bd_apply_solid_backing :: proc(w: ^Window) {
+bd_apply_solid_backing :: proc(w: ^Window) -> bool {
 	ns := &w.native_state
-	bd_set_window_backing(w, true, bd_solid_backing_color())
-	if ns.window != nil {
-		intrinsics.objc_send(nil, ns.window, "setTitlebarAppearsTransparent:", bool(false))
-	}
+	if ns.window == nil {return false}
+	if !bd_set_window_backing(w, true, bd_solid_backing_color()) {return false}
+	intrinsics.objc_send(nil, ns.window, "setTitlebarAppearsTransparent:", bool(false))
 	if ns.effect != nil {
 		intrinsics.objc_send(nil, ns.effect, "setHidden:", bool(true))
 	}
-	bd_apply_layer_flags(w)
+	return bd_apply_layer_flags(w)
 }
 
 bd_subviews :: proc(v: Id) -> (first, second: Id, n: int) {
@@ -162,6 +165,27 @@ bd_subviews :: proc(v: Id) -> (first, second: Id, n: int) {
 	if n > 0 {first = intrinsics.objc_send(Id, list, "objectAtIndex:", NS.UInteger(0))}
 	if n > 1 {second = intrinsics.objc_send(Id, list, "objectAtIndex:", NS.UInteger(1))}
 	return
+}
+
+// Root hit tests must reach the MTK view even where the scene clear is
+// fractional (NSView hit testing ignores alpha). The test point is taken
+// in root bounds coordinates and converted to the superview's
+// coordinates, which is what root->hitTest: expects.
+bd_hit_reaches_view :: proc(w: ^Window) -> bool {
+	ns := &w.native_state
+	root: Id = Id(ns.view)
+	if ns.plan_surface != .Opaque {
+		root = ns.root
+	}
+	if root == nil || ns.view == nil {return false}
+	bounds := intrinsics.objc_send(NS.Rect, root, "bounds")
+	if bounds.size.width <= 0 || bounds.size.height <= 0 {return false}
+	pt := NS.Point{NS.Float(f64(bounds.size.width) / 2), NS.Float(f64(bounds.size.height) / 2)}
+	sup := intrinsics.objc_send(Id, root, "superview")
+	if sup == nil {return false}
+	in_super := intrinsics.objc_send(NS.Point, root, "convertPoint:toView:", pt, sup)
+	hit := intrinsics.objc_send(Id, root, "hitTest:", in_super)
+	return hit == Id(ns.view)
 }
 
 // Verifies the live hierarchy and properties for an effective appearance.
@@ -179,13 +203,16 @@ bd_verify :: proc(w: ^Window, eff: Appearance) -> bool {
 		if !win_opaque {return false}
 		if bd_color_alpha(intrinsics.objc_send(Id, win, "backgroundColor")) != 1 {return false}
 	}
+	if f64(intrinsics.objc_send(f64, win, "alphaValue")) != 1 {return false}
 	titlebar := bool(intrinsics.objc_send(bool, win, "titlebarAppearsTransparent"))
 	if titlebar != eff.transparent_titlebar {return false}
 	if bd_layer_must_be_nonopaque(w) {
 		layer := bd_view_layer(w)
 		if layer == nil {return false}
 		if bool(intrinsics.objc_send(bool, layer, "isOpaque")) {return false}
+		if intrinsics.objc_send(Id, layer, "backgroundColor") != nil {return false}
 	}
+	if !bd_hit_reaches_view(w) {return false}
 	content := intrinsics.objc_send(Id, win, "contentView")
 	if ns.plan_surface == .Opaque {
 		if content != Id(ns.view) {return false}
@@ -226,36 +253,60 @@ bd_live_fail :: proc(w: ^Window) {
 }
 
 // Rechecks reduced transparency, layer identity and native flags. A needed
-// downgrade first supplies opaque backing, hides the effect and verifies;
-// publication and Waiting-aware scheduling go through the session helper.
-bd_recheck :: proc(w: ^Window) -> bool {
+// downgrade first supplies opaque backing and hides the effect, then the
+// target appearance is verified against the live native state before
+// either snapshot is published; a verification failure retains the last
+// verified result and stops through bd_live_fail. Simultaneous downgrade
+// and layer replacement coalesce into one Waiting-aware invalidation.
+bd_recheck_ex :: proc(w: ^Window, changed: ^bool) -> bool {
+	if changed != nil {changed^ = false}
 	if w == nil || !w.appearance.valid {return true}
 	ns := &w.native_state
 	if ns.in_appearance {return true}
 	ns.in_appearance = true
 	defer ns.in_appearance = false
 	reduced := bd_reduced_transparency()
-	if bd.refresh(w.appearance, reduced) != w.appearance {
-		bd_apply_solid_backing(w)
-		window_apply_appearance_refresh(w, reduced)
-	}
+	next := bd.refresh(w.appearance, reduced)
+	appearance_changed := next != w.appearance
 	layer := bd_view_layer(w)
 	if ns.view != nil && layer == nil {
 		bd_live_fail(w)
 		return false
 	}
-	if layer != nil && rawptr(layer) != ns.layer_id {
+	// Only a non-nil prior identity can be replaced; an unseeded layer
+	// (default opaque path) is seeded silently, never invalidated.
+	layer_replaced := layer != nil && ns.layer_id != nil && rawptr(layer) != ns.layer_id
+	if appearance_changed {
+		if !bd_apply_solid_backing(w) {
+			bd_live_fail(w)
+			return false
+		}
+	}
+	if layer_replaced {
 		if !bd_apply_layer_flags(w) {
 			bd_live_fail(w)
 			return false
 		}
-		window_layer_replaced(w)
 	}
-	if !bd_verify(w, w.appearance) {
+	effective := w.appearance
+	if appearance_changed {effective = next}
+	if !bd_verify(w, effective) {
 		bd_live_fail(w)
 		return false
 	}
+	if layer != nil && ns.layer_id == nil {ns.layer_id = rawptr(layer)}
+	if appearance_changed {
+		window_publish_verified_appearance(w, next)
+	}
+	if appearance_changed || layer_replaced {
+		if changed != nil {changed^ = true}
+		window_appearance_invalidate(w)
+	}
 	return true
+}
+
+bd_recheck :: proc(w: ^Window) -> bool {
+	return bd_recheck_ex(w, nil)
 }
 
 bd_front_recheck :: proc(w: ^Window) -> bool {
@@ -268,28 +319,42 @@ bd_geometry_recheck :: proc(w: ^Window) {
 	}
 }
 
+// A bound live session is required; pre-seed notifications arriving
+// during fronting (before window_seed_visibility) are ignored. The
+// cached bit is updated before any revalidation or scheduling so
+// reentrant repeats coalesce, and a failed recheck (which stops the
+// session) marks nothing stale and schedules nothing.
 bd_occlusion :: proc(w: ^Window) {
-	if w == nil || w.phase == .Closed || w.phase == .New || w.stopped {return}
+	if w == nil || w.phase != .Live || w.stopped || !w.native_state.bound {return}
 	ns := &w.native_state
+	if !ns.vis_seeded {return}
 	now := bd_sample_visible(w)
 	edge := bd.visibility_transition(ns.vis_seeded, ns.vis_cached, now)
+	ns.vis_cached = now
 	if edge == .Rising && w.appearance.valid {
-		bd_recheck(w)
+		changed := false
+		if !bd_recheck_ex(w, &changed) {return}
+		if w.stopped || w.phase != .Live {return}
+		w.metrics_stale = true
+		if !changed {window_appearance_invalidate(w)}
 	}
-	window_visibility_sampled(w, now)
 }
 
 bd_health_recheck :: proc(w: ^Window) {
-	if w == nil || !w.appearance.valid {return}
-	now := bd_sample_visible(w)
+	if w == nil || w.phase != .Live || w.stopped || !w.native_state.bound || !w.appearance.valid {return}
 	ns := &w.native_state
+	if !ns.vis_seeded {return}
+	now := bd_sample_visible(w)
 	edge := bd.visibility_transition(ns.vis_seeded, ns.vis_cached, now)
+	ns.vis_cached = now
 	if edge == .Rising {
-		bd_recheck(w) // includes the reduced-transparency refresh
-		window_visibility_sampled(w, now)
+		changed := false
+		if !bd_recheck_ex(w, &changed) {return}
+		if w.stopped || w.phase != .Live {return}
+		w.metrics_stale = true
+		if !changed {window_appearance_invalidate(w)}
 		return
 	}
-	window_visibility_sampled(w, now)
 	bd_recheck(w)
 }
 

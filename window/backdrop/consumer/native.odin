@@ -60,16 +60,17 @@ subviews_of :: proc(v: Id) -> (first, second: Id, n: int) {
 	return
 }
 
-// hit_content: convert a center point from the content view's bounds into
-// its superview's coordinates, then hitTest from there. The hit must land
-// on the MTK view even where the scene clear is fractional.
+// hit_content: probe a clear-region point (top-left margin, outside the
+// opaque panel at scene x<24 / y<52), convert it from the content view's
+// bounds into its superview's coordinates, then hitTest from there. The
+// hit must land on the MTK view even where the scene clear is fractional.
 hit_content :: proc(content, view: Id) -> bool {
 	if content == nil || view == nil {return false}
 	bounds := intrinsics.objc_send(NS.Rect, content, "bounds")
-	center := NS.Point{NS.Float(f64(bounds.size.width) / 2), NS.Float(f64(bounds.size.height) / 2)}
+	pt := NS.Point{NS.Float(12), NS.Float(f64(bounds.size.height) - 12)}
 	sup := superview_of(content)
 	if sup == nil {return false}
-	in_super := intrinsics.objc_send(NS.Point, content, "convertPoint:toView:", center, sup)
+	in_super := intrinsics.objc_send(NS.Point, content, "convertPoint:toView:", pt, sup)
 	hit := intrinsics.objc_send(Id, content, "hitTest:", in_super)
 	return hit == view
 }
@@ -113,6 +114,7 @@ inspect_session :: proc(a: ^App, w: ^window.Window) -> bool {
 	note(layer != nil, "MTK layer exists", &ok)
 	if exp != .Opaque && layer != nil {
 		note(!is_opaque(layer), "MTK layer nonopaque", &ok)
+		note(intrinsics.objc_send(Id, layer, "backgroundColor") == nil, "MTK layer no opaque background", &ok)
 	}
 	content: Id = nil
 	if nw != nil {content = intrinsics.objc_send(Id, nw, "contentView")}

@@ -277,8 +277,9 @@ directed :: proc(model: q.Model(Sut)) -> int {
 		ok &= fail(s.fx == 7 && s.phase == 1 && s.committed == 0, "token 7 held, uncommitted")
 		ok &= fail(step(model, &s, "fail", 0), "reject after attachment")
 		ok &= fail(step(model, &s, "drain", 0), "drain")
-		ok &= fail(step(model, &s, "drop", 0) && s.fx == 17, "first drop releases content")
-		for _ in 0 ..< 4 {ok &= fail(step(model, &s, "drop", 0), "drop rest")}
+		for fx in ([5]i64{17, 16, 13, 12, 11}) {
+			ok &= fail(step(model, &s, "drop", 0) && s.fx == fx, "drop releases deep-first")
+		}
 		ok &= fail(step(model, &s, "finish", 0), "finish")
 		ok &= fail(s.failed == 1 && s.committed == 0 && s.closes == 1, "tracking failure closes=1, never committed")
 		ok &= fail(step(model, &s, "open", 0), "reopen solid")
@@ -297,12 +298,14 @@ directed :: proc(model: q.Model(Sut)) -> int {
 		ok &= fail(step(model, &s, "reduce", 0) && s.mode == 0 && s.plan == 2 && s.fx == 8, "live downgrade keeps plan")
 		ok &= fail(step(model, &s, "stop", 1), "native stop")
 		ok &= fail(step(model, &s, "drain", 0), "drain2")
-		ok &= fail(step(model, &s, "drop", 0) && s.fx == 17, "drop content")
-		for _ in 0 ..< 6 {ok &= fail(step(model, &s, "drop", 0), "drop blurred rest")}
+		for fx in ([7]i64{17, 16, 15, 14, 13, 12, 11}) {
+			ok &= fail(step(model, &s, "drop", 0) && s.fx == fx, "drop blurred deep-first")
+		}
 		ok &= fail(step(model, &s, "finish", 0), "finish2")
 		ok &= fail(s.closes == 0 && s.freed == 7, "native close: no explicit close, all released")
 	}
-	// effectFailureTest essence: partial blurred prefix unwinds deep-first.
+	// effectFailureTest: partial blurred prefix unwinds deep-first,
+	// finish is idempotent, closes == 1, reopening starts empty.
 	{
 		s = {}
 		ok &= fail(step(model, &s, "init", 0), "init3")
@@ -310,10 +313,43 @@ directed :: proc(model: q.Model(Sut)) -> int {
 		for _ in 0 ..< 3 {ok &= fail(step(model, &s, "take", 0), "take3")}
 		ok &= fail(step(model, &s, "fail", 0) && depth(&s) == 3, "partial prefix depth 3")
 		ok &= fail(step(model, &s, "drain", 0), "drain3")
-		ok &= fail(step(model, &s, "drop", 0) && s.fx == 13, "deepest token first")
+		for fx in ([3]i64{13, 12, 11}) {
+			ok &= fail(step(model, &s, "drop", 0) && s.fx == fx, "deepest token first")
+		}
+		ok &= fail(step(model, &s, "finish", 0), "finish3")
+		ok &= fail(step(model, &s, "finish", 0), "finish3 idempotent repeat")
+		ok &= fail(s.closes == 1, "effect failure closes=1")
+		ok &= fail(step(model, &s, "open", 1) && s.plan == 1 && s.freed == 0, "reopen transparent empty")
+	}
+	// attachmentFailureTest: six of seven blurred tokens held, then
+	// rejected; drops release 6,5 then the rest, freed == 6.
+	{
+		s = {}
+		ok &= fail(step(model, &s, "init", 0), "init4")
+		ok &= fail(step(model, &s, "open", 8) && s.plan == 2 && s.chrome == 0, "open4 blurred no chrome")
+		for _ in 0 ..< 6 {ok &= fail(step(model, &s, "take", 0), "take4")}
+		ok &= fail(step(model, &s, "fail", 0), "reject4")
+		ok &= fail(step(model, &s, "drain", 0), "drain4")
+		ok &= fail(step(model, &s, "drop", 0) && s.fx == 16, "drop token 6 first")
+		ok &= fail(step(model, &s, "drop", 0) && s.fx == 15, "drop token 5 second")
+		for _ in 0 ..< 4 {ok &= fail(step(model, &s, "drop", 0), "drop4 rest")}
+		ok &= fail(step(model, &s, "finish", 0), "finish4")
+		ok &= fail(s.freed == 6 && s.failed == 1 && s.committed == 0, "attachment failure accounting")
+	}
+	// deniedTest: unsupported material, then reduced transparency;
+	// both resolve solid with chrome off and no explicit close.
+	{
+		s = {}
+		ok &= fail(step(model, &s, "init", 0), "init5")
+		ok &= fail(step(model, &s, "open", 14) && s.reason == 2 && s.chrome == 0 && s.plan == 0, "denied unsupported")
+		ok &= fail(step(model, &s, "fail", 0), "reject5")
+		ok &= fail(step(model, &s, "drain", 0), "drain5")
+		ok &= fail(step(model, &s, "finish", 0), "finish5")
+		ok &= fail(s.closes == 0, "denied closes=0")
+		ok &= fail(step(model, &s, "open", 17) && s.reason == 1 && s.plan == 0, "denied reduced reopen")
 	}
 	if !ok {return 1}
-	fmt.println("directed: trackingFailureTest nativeTest effectFailureTest ok")
+	fmt.println("directed: effectFailureTest attachmentFailureTest deniedTest trackingFailureTest nativeTest ok")
 	return 0
 }
 

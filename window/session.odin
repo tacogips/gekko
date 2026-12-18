@@ -287,7 +287,25 @@ window_appearance_invalidate :: proc(w: ^Window) {
 		w.dirty = true
 		return
 	}
+	if w.in_draw {
+		// Fold into the current eligible draw (ak_frame_begin rechecks
+		// before encoding): no deferred extra frame after this draw.
+		return
+	}
 	window_request_display(w)
+}
+
+// Publishes an already-verified appearance to both snapshots without
+// scheduling. The Darwin recheck verifies the target first and calls
+// window_appearance_invalidate once, so simultaneous downgrade, layer
+// replacement and visibility changes coalesce into one request; a failed
+// verification leaves both snapshots at the last verified result.
+window_publish_verified_appearance :: proc(w: ^Window, next: Appearance) -> bool {
+	if w == nil || !w.appearance.valid || !next.valid {return false}
+	if next == w.appearance {return false}
+	w.appearance = next
+	w.last_appearance = next
+	return true
 }
 
 // Applies the sticky refresh decision for a freshly sampled reduced-

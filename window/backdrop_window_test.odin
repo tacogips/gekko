@@ -312,7 +312,7 @@ backdrop_alpha_text_client_class_ime_round_trip :: proc(t: ^testing.T) {
 	testing.expect(t, class_conformsToProtocol(alpha, proto)) // exact-class check in ime
 	// The protocol is adopted directly on the subclass, not only inherited.
 	{
-		cnt: uint
+		cnt: u32
 		list := class_copyProtocolList(alpha, &cnt)
 		direct := false
 		for i in 0 ..< int(cnt) {

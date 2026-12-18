@@ -52,6 +52,17 @@ Fake :: struct {
 	reduced:         bool,
 	material_supported: bool,
 	fail_tracking:   bool,
+	// Per-token .View failure injection: when fail_token != 0, the .View
+	// acquisition stops before pushing that Quint token (1..7) and
+	// returns false holding only the earlier prefix.
+	fail_token:     bd.Token,
+	// Independent physical accounting, counted per token popped in
+	// reverse during .View release: hierarchy disconnects (edges),
+	// explicit closes (the window token while not natively closed)
+	// and balancing +1 releases (owned objects).
+	phys_disconnects: int,
+	phys_closes:     int,
+	phys_releases:   int,
 	visible:         bool, // sampled visibility for the fake front seed
 	decision:        Frame_Decision, // frame_begin result
 	metrics:         Metrics, // sampled and frame metrics
@@ -111,7 +122,12 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 				ns.plan_surface = ns.candidate.surface
 				for i in 0 ..< bd.setup_count(ns.plan_surface) {
 					tok, ok := bd.setup_token(ns.plan_surface, i)
-					if ok && ns.n_tokens < len(ns.tokens) {
+					if !ok {continue}
+					if int(f.fail_token) != 0 && tok == f.fail_token {
+						fake_pop_tokens(f, w) // failed slot rolls back locally
+						return false
+					}
+					if ns.n_tokens < len(ns.tokens) {
 						ns.tokens[ns.n_tokens] = tok
 						ns.n_tokens += 1
 					}
@@ -123,9 +139,10 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			return true
 		},
 		release = proc(b: ^Backend, w: ^Window, slot: Slot) {
-			fake_note(fake_of(b), .Release, slot)
+			f := fake_of(b)
+			fake_note(f, .Release, slot)
 			if slot == .View {
-				w.native_state.n_tokens = 0
+				fake_pop_tokens(f, w)
 				w.native_state.vis_seeded = false
 				w.native_state.vis_cached = false
 				w.native_state.root = nil
@@ -217,6 +234,23 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 				f.update_script(w, f)
 			}
 		},
+	}
+}
+
+// Pops the exact held prefix in reverse, counting disconnects, closes
+// and releases independently per token.
+fake_pop_tokens :: proc(f: ^Fake, w: ^Window) {
+	for w.native_state.n_tokens > 0 {
+		w.native_state.n_tokens -= 1
+		switch w.native_state.tokens[w.native_state.n_tokens] {
+		case .Content, .Metal_Parent, .Effect_Parent:
+			f.phys_disconnects += 1
+		case .Window:
+			if !w.native_closed {f.phys_closes += 1}
+			f.phys_releases += 1
+		case .Metal, .Root, .Effect:
+			f.phys_releases += 1
+		}
 	}
 }
 
