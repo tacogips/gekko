@@ -959,3 +959,44 @@ test_target_after_release_and_destroy :: proc(t: ^testing.T) {
 	testing.expect(t, target(&c) == nil)
 	testing.expect_value(t, release_color(&c), Status.Ok)
 }
+
+@(test)
+poll_keeps_submitted_command_until_completion :: proc(t: ^testing.T) {
+	f: Fixture
+	if !live_fixture(t,&f) {return}
+	defer destroy(&f)
+	c: Color
+	testing.expect_value(t,make_color(&f,&c,{4,4},.Private),Status.Ok)
+	defer release_color(&c)
+	k: Command
+	testing.expect_value(t,begin(&f,&k,&c,{4,4}),Status.Ok)
+	testing.expect_value(t,poll(&k),Status.Phase)
+	_, st := open(&k,.Clear,gpu.Clear_Color{})
+	testing.expect_value(t,st,Status.Ok)
+	testing.expect_value(t,end(&k),Status.Ok)
+	testing.expect_value(t,stage_bgra(&k,{4,4}),Status.Ok)
+	testing.expect_value(t,commit(&k),Status.Ok)
+	waits := native_counts(&f).waits
+	inject(&f,{wait_pending=true})
+	testing.expect_value(t,poll(&k),Status.Pending)
+	testing.expect_value(t,close(&k),Status.Phase)
+	first := time.tick_now()
+	for {
+		st = poll(&k)
+		if st != .Pending {break}
+		if time.tick_since(first) > 5*time.Second {
+			testing.expect(t,false,"GPU polling timed out")
+			st = wait(&k)
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
+	testing.expect_value(t,st,Status.Ok)
+	testing.expect_value(t,native_counts(&f).waits,waits)
+	testing.expect_value(t,poll(&k),Status.Phase)
+	px, status := take_bgra(&k)
+	defer delete(px)
+	testing.expect_value(t,status,Status.Ok)
+	testing.expect_value(t,len(px),64)
+	testing.expect_value(t,close(&k),Status.Ok)
+}

@@ -362,11 +362,24 @@ commit :: proc(k: ^Command) -> Status {
 
 // Waits on a submitted command. .Pending keeps the pin and permits another wait.
 wait :: proc(k: ^Command) -> Status {
+	return observe_completion(k, true)
+}
+
+// Observe a submitted command once without waiting for the GPU. Pending
+// retains all resources. Keep the command and fixture alive until terminal.
+poll :: proc(k: ^Command) -> Status {
+	return observe_completion(k, false)
+}
+
+@(private)
+observe_completion :: proc(k: ^Command, block: bool) -> Status {
 	r, inp, gs, done := cmd_gate(k, .Wait)
 	if done {return gs}
 	if st := dry_run(r, inp); st != .Ok {return st}
-	k.cmd->waitUntilCompleted()
-	k.fixture.native.waits += 1
+	if block {
+		k.cmd->waitUntilCompleted()
+		k.fixture.native.waits += 1
+	}
 	#partial switch k.cmd->status() {
 	case .Completed:
 		inp.outcome = .Success
