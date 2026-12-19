@@ -111,12 +111,10 @@ class Runner:
         raven_logical = Path(os.path.abspath(repo_real / ".raven"))
         raven_real = (repo_real / ".raven").resolve()
 
-        in_repo_real = ev_real.is_relative_to(repo_real) and not ev_real.is_relative_to(raven_real)
-        in_repo_logical = ev_logical.is_relative_to(repo_real) and not ev_logical.is_relative_to(raven_logical)
-        if in_repo_real or in_repo_logical:
-            raise CheckError(
-                f"evidence directory must not lie inside the repository working tree outside .raven: {evidence_dir}"
-            )
+        if not ev_real.is_relative_to(raven_real):
+            raise CheckError(f"evidence directory must resolve inside Raven home {raven_real}: {evidence_dir}")
+        if ev_logical.is_relative_to(repo_real) and not ev_logical.is_relative_to(raven_logical):
+            raise CheckError(f"evidence directory must be under .raven: {evidence_dir}")
 
         os.chdir(REPO)
         if not ev_real.exists():
@@ -1296,8 +1294,9 @@ def gate_benchmark(r: Runner) -> None:
         c_med = py_median(cand_vals)
         c_p95 = py_nearest_rank_p95(cand_vals)
         ratio = o_med / c_med if c_med > 0 else 0.0
-        is_regression = c_med > o_med
-        if is_regression:
+        median_regression = c_med > o_med
+        p95_regression = c_p95 > o_p95
+        if median_regression or p95_regression:
             regressions.append(
                 {
                     "path": path_name,
@@ -1305,6 +1304,10 @@ def gate_benchmark(r: Runner) -> None:
                     "orig_median_us": round(o_med, 6),
                     "cand_median_us": round(c_med, 6),
                     "ratio": round(ratio, 4),
+                    "orig_p95_us": round(o_p95, 6),
+                    "cand_p95_us": round(c_p95, 6),
+                    "median_regression": median_regression,
+                    "p95_regression": p95_regression,
                 }
             )
 
@@ -1313,7 +1316,8 @@ def gate_benchmark(r: Runner) -> None:
             f"utf16={meta['utf16']} native={meta['native']} stops={expected_stops} pairs={PAIRS} "
             f"batch={batch} warmup={WARMUP} orig_med_us={o_med:.4f} orig_p95_us={o_p95:.4f} "
             f"cand_med_us={c_med:.4f} cand_p95_us={c_p95:.4f} ratio={ratio:.3f}x "
-            f"regression={'yes' if is_regression else 'no'} checksum={expected_checksum}"
+            f"median_regression={'yes' if median_regression else 'no'} "
+            f"p95_regression={'yes' if p95_regression else 'no'} checksum={expected_checksum}"
         )
         raw_lines.append(summary_line)
         say(summary_line)
@@ -1336,7 +1340,8 @@ def gate_benchmark(r: Runner) -> None:
                 "cand_median_us": round(c_med, 6),
                 "cand_p95_us": round(c_p95, 6),
                 "orig_over_cand_ratio": round(ratio, 4),
-                "regression": is_regression,
+                "median_regression": median_regression,
+                "p95_regression": p95_regression,
                 "checksum": expected_checksum,
                 "raw_pairs": raw_pairs,
             }
