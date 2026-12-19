@@ -136,6 +136,7 @@ FNV_PRIME :: u64(1099511628211)
 hash_stops :: proc(stops: []text.Stop) -> u64 {
 	h := FNV_OFFSET
 	for st in stops {
+		h = (h ~ u64(st.byte_offset)) * FNV_PRIME
 		h = (h ~ u64(st.utf16_offset)) * FNV_PRIME
 		h = (h ~ transmute(u64)st.primary) * FNV_PRIME
 		h = (h ~ transmute(u64)st.secondary) * FNV_PRIME
@@ -327,7 +328,8 @@ main :: proc() {
 				os.exit(1)
 			}
 			for i in 0 ..< len(direct) {
-				if batched[i].utf16_offset != direct[i].utf16_offset ||
+				if batched[i].byte_offset != 0 || direct[i].byte_offset != 0 ||
+				   batched[i].utf16_offset != direct[i].utf16_offset ||
 				   transmute(u64)batched[i].primary != transmute(u64)direct[i].primary ||
 				   transmute(u64)batched[i].secondary != transmute(u64)direct[i].secondary ||
 				   batched[i].has_secondary != direct[i].has_secondary {
