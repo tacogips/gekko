@@ -344,11 +344,11 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			if eff == nil {return false}
 			ns.effect = eff
 			bd_token_push(w, .Effect)
-			intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(12))
+			intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(BLUR_MATERIAL))
 			intrinsics.objc_send(nil, eff, "setBlendingMode:", NS.Integer(0))
 			intrinsics.objc_send(nil, eff, "setState:", NS.Integer(1))
 			intrinsics.objc_send(nil, eff, "setAutoresizingMask:", NS.UInteger(2 | 16))
-			if int(intrinsics.objc_send(NS.Integer, eff, "material")) != 12 ||
+			if int(intrinsics.objc_send(NS.Integer, eff, "material")) != BLUR_MATERIAL ||
 			   int(intrinsics.objc_send(NS.Integer, eff, "blendingMode")) != 0 ||
 			   int(intrinsics.objc_send(NS.Integer, eff, "state")) != 1 {
 				return false

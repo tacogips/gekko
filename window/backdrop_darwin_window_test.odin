@@ -56,7 +56,7 @@ bdtest_effect :: proc(w: ^Window, root: Id) -> bool {
 	if eff == nil {return false}
 	w.native_state.effect = eff
 	bd_token_push(w, .Effect)
-	intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(12))
+	intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(21))
 	intrinsics.objc_send(nil, eff, "setBlendingMode:", NS.Integer(0))
 	intrinsics.objc_send(nil, eff, "setState:", NS.Integer(1))
 	intrinsics.objc_send(nil, eff, "setAutoresizingMask:", NS.UInteger(2 | 16))
