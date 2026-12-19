@@ -458,16 +458,21 @@ deliver_mouse :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) {
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	p, ok := read_pointer(self, event, kind)
+	if ok {window_deliver_pointer(w, p)}
+}
+
+read_pointer :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) -> (Pointer, bool) {
 	x, y, ok := event_point(self, event)
 	if !ok {
-		return
+		return {}, false
 	}
 	flags := transmute(u64)event->modifierFlags()
 	p := Pointer{kind = kind, x = x, y = y, modifiers = modifiers_from_flags(flags), flags = flags}
 	if kind == .Down || kind == .Up {
 		p.click_count = int(event->clickCount())
 	}
-	window_deliver_pointer(w, p)
+	return p, true
 }
 
 imp_accepts_first_mouse :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) -> bool {
