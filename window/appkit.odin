@@ -109,6 +109,16 @@ request_focus :: proc(w: ^Window) -> bool {
 	return w.b.front(w.b,w) && !w.stopped
 }
 
+// Borrow one host block until disposition. Metal copies it only on commit,
+// before the window's own completion barrier. The host owns the block and
+// keeps its callback data alive until abandonment or completion.
+on_frame_completion :: proc(w: ^Window, block: ^NS.Block) -> bool {
+	if w == nil || block == nil || !deliverable(w) || !w.in_draw ||
+	   w.draw_depth <= 0 || w.depth != w.draw_depth || w.frame_completion != nil {return false}
+	w.frame_completion = block
+	return true
+}
+
 request_close :: proc(w: ^Window) {
 	window_request_close(w)
 }
