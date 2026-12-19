@@ -336,7 +336,7 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		intrinsics.objc_send(nil, root, "setAutoresizingMask:", NS.UInteger(2 | 16))
 		intrinsics.objc_send(nil, view, "setAutoresizingMask:", NS.UInteger(2 | 16))
 		if candidate.surface == .Blurred {
-			ve_cls := intrinsics.objc_find_class("NSVisualEffectView")
+			ve_cls := blur_effect_class()
 			if ve_cls == nil {return false}
 			e_raw := intrinsics.objc_send(Id, Id(ve_cls), "alloc")
 			if e_raw == nil {return false}
