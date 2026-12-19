@@ -1016,7 +1016,29 @@ def gate_tests(h):
                                  f"-define:ODIN_TEST_NAMES=status_item.{scenario}"]), mode=mode)
             out, err = h.run(f"test-native-{scenario}-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
             check_test_log(out + err, 1, f"test-native-{scenario}-{mode}")
+            if scenario == "fresh_accessory":
+                bundled_accessory(h, exe, mode)
         h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
+
+
+def bundled_accessory(h, exe, mode):
+    """LSUIElement starts AppKit in accessory policy before the first pump."""
+    import plistlib
+    import shutil
+    app = h.run_dir / f"Accessory {mode}.app"
+    binary = app / "Contents/MacOS/Accessory"
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(exe, binary)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": binary.name,
+        "CFBundleIdentifier": "org.gekko.tests.accessory",
+        "CFBundlePackageType": "APPL",
+        "LSUIElement": True,
+    }))
+    h.run(f"sign-accessory-{mode}", ["codesign", "--force", "--sign", "-", app], mode=mode)
+    name = f"test-bundled-accessory-{mode}"
+    out, err = h.run(name, [binary], mode=mode, timeout=NATIVE_TIMEOUT)
+    check_test_log(out + err, 1, name)
 
 
 def gate_example(h):

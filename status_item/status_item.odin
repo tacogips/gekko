@@ -211,7 +211,11 @@ begin_accessory :: proc() -> Result {
 	if app == nil {
 		return .Native_Failure
 	}
-	if !intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(POLICY_ACCESSORY)) {
+	// LSUIElement bundles can already be accessories. AppKit may return
+	// false for a redundant policy change even on a fresh application.
+	policy := NS.Integer(POLICY_ACCESSORY)
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != policy &&
+	   !intrinsics.objc_send(bool, app, "setActivationPolicy:", policy) {
 		return .Native_Failure // pumping stays disabled; launch is never retried on the singleton
 	}
 	intrinsics.objc_send(nil, app, "finishLaunching")
