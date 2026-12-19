@@ -79,9 +79,12 @@ send_synthetic_mouse :: proc(w: ^Window, kind: Pointer_Kind, x, y: f64, through_
 }
 
 // Creates a pixel-unit scroll event with distinct signed axes via CoreGraphics, wraps
-// it as an NSEvent, balances the CG reference and sends `scrollWheel:` to this view.
+// it as an NSEvent and balances the CG reference. With no target this
+// sends scrollWheel: to this view. With a target it uses the scroll hook
+// at the specified logical point, independent of the current cursor.
 // The native deltas are returned for comparison with what the host received.
-send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32) -> (Synthetic_Scroll, bool) {
+send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32, at: ^[2]f64 = nil) -> (Synthetic_Scroll, bool) {
+	if w == nil {return {},false}
 	ns := &w.native_state
 	if ns.view == nil || !ns.bound {
 		return {}, false
@@ -103,8 +106,18 @@ send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32) -> (Synthet
 	if !finite(native.dx) || !finite(native.dy) || (vertical != 0 && native.dy == 0) || (horizontal != 0 && native.dx == 0) || (vertical == 0 && horizontal == 0) {
 		return native, false // a scroll with no native delta proves nothing
 	}
+	prev := ns.synthetic
 	ns.synthetic = ev
-	defer ns.synthetic = nil
+	defer ns.synthetic = prev
+	// A CG scroll event has no window association. For an explicit
+	// view-local target, dispatch the measured deltas through the window
+	// hook without depending on the system cursor or display origin.
+	if at != nil {
+		if !finite(at.x) || !finite(at.y) || w.hooks.scroll == nil {return native,false}
+		return native, window_deliver_scroll(w, {
+			x=at.x, y=at.y, dx=native.dx, dy=native.dy, precise=native.precise,
+		})
+	}
 	intrinsics.objc_send(nil, ns.view, "scrollWheel:", ev)
 	return native, true
 }
@@ -121,5 +134,29 @@ resize_content_by :: proc(w: ^Window, dw, dh: f64) -> bool {
 		return false
 	}
 	ns.window->setContentSize(NS.Size{NS.Float(nw), NS.Float(nh)})
+	return true
+}
+
+// Delivers an NSEvent to the bound view only. The return value reports
+// dispatch, not consumption. The receiver may forward unhandled keys.
+send_synthetic_key :: proc(w: ^Window, kind: Key_Kind, code: u16, chars: string, flags: u64 = 0) -> bool {
+	if w == nil || kind != .Down && kind != .Up {return false}
+	ns := &w.native_state
+	if !ns.bound || ns.view == nil || ns.window == nil {return false}
+	NS.scoped_autoreleasepool()
+	text := NS.String.alloc()->initWithBytes(raw_data(chars),NS.UInteger(len(chars)),NS.UTF8StringEncoding)
+	if text == nil {return false}
+	defer text->release()
+	et := AK.EventType.KeyDown if kind == .Down else AK.EventType.KeyUp
+	ev := AK.Event.keyEventWithType(et,{},transmute(AK.EventModifierFlags)flags,0,ns.window->windowNumber(),nil,text,text,false,code)
+	if ev == nil {return false}
+	prev := ns.synthetic
+	ns.synthetic = ev
+	defer ns.synthetic = prev
+	if kind == .Down {
+		intrinsics.objc_send(nil,ns.view,"keyDown:",ev)
+	} else {
+		intrinsics.objc_send(nil,ns.view,"keyUp:",ev)
+	}
 	return true
 }

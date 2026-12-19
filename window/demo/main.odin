@@ -84,6 +84,7 @@ Demo :: struct {
 	n_events:    int,
 	last_scroll: win.Scroll,
 	scrolls:     int,
+	key_steps:   int,
 	resizes:     int,
 	last_resize: win.Metrics,
 	frames:      int,
@@ -213,6 +214,14 @@ h_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 }
 
 h_key :: proc(w: ^win.Window, user: rawptr, e: win.Key) -> bool {
+	d := (^Demo)(user)
+	if d.smoke {
+		if win.synthetic_event(w) == nil || win.synthetic_event(w) != e.event || e.key_code != 49 {return false}
+		want := win.Key_Kind.Down if d.key_steps == 0 else win.Key_Kind.Up
+		if e.kind != want {d.key_steps = -1; return true}
+		d.key_steps += 1
+		return true
+	}
 	if e.kind == .Down && e.key_code == KEY_ESCAPE {
 		win.request_close(w)
 		return true
@@ -403,6 +412,19 @@ send_input :: proc(d: ^Demo) -> bool {
 		return false
 	}
 
+	d.key_steps = 0
+	if !win.send_synthetic_key(w,.Down,49," ") || !win.send_synthetic_key(w,.Up,49," ") ||
+	   d.key_steps != 2 || win.synthetic_event(w) != nil {
+		fail("smoke: missing or out-of-order Space events")
+		return false
+	}
+	at := [2]f64{61.25,87.5}
+	_, targeted := win.send_synthetic_scroll(w,-12,0,&at)
+	if !targeted || d.last_scroll.x != at.x || d.last_scroll.y != at.y || d.last_scroll.dx != 0 ||
+	   !d.last_scroll.precise || d.last_scroll.dy >= 0 || win.synthetic_event(w) != nil {
+		fail("smoke: targeted scroll lost its coordinates or precision")
+		return false
+	}
 	// Scroll: distinct signed axes through CoreGraphics, compared with the native event.
 	d.scroll_y = 0
 	scrolls_before := d.scrolls
