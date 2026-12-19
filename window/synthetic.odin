@@ -160,3 +160,19 @@ send_synthetic_key :: proc(w: ^Window, kind: Key_Kind, code: u16, chars: string,
 	}
 	return true
 }
+
+// Exercise a drawable-only change without resizing the AppKit view. Pass the
+// original extent and restore_auto=true to return control to MetalKit.
+// The normal frame cycle publishes metrics from the acquired texture.
+set_synthetic_drawable_size :: proc(w: ^Window, width, height: int, restore_auto := false) -> bool {
+	if w == nil || !w.native_state.bound || width <= 0 || height <= 0 ||
+	   width > 16384 || height > 16384 {return false}
+	v := w.native_state.view
+	if v == nil {return false}
+	size := NS.Size{NS.Float(width), NS.Float(height)}
+	v->setAutoResizeDrawable(false)
+	v->setDrawableSize(size)
+	if restore_auto {v->setAutoResizeDrawable(true)}
+	window_geometry_changed(w)
+	return v->drawableSize() == size && v->autoResizeDrawable() == restore_auto
+}
