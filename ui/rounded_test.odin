@@ -23,3 +23,27 @@ corner_preserves_area_and_monotonic_coverage :: proc(t: ^testing.T) {
 		testing.expect(t, !ok)
 	}
 }
+
+@(test)
+ring_coverage_and_clockwise_quadrants :: proc(t: ^testing.T) {
+	for n in 0..=4 {
+		s := clockwise_sweep(f64(n)/4)
+		for point,i in ([4][2]f64{{1,-1},{1,1},{-1,1},{-1,-1}}) {
+			testing.expect(t,sweep_contains(s,point.x,point.y) == (i < n))
+		}
+	}
+	for stroke in 1..=24 {
+		area: f64
+		for row in 0..<48 {
+			a, ok := ring_row(24,stroke,row)
+			b, _ := ring_row(24,stroke,47-row)
+			testing.expect(t,ok && a == b && a.first >= 0 && a.first < a.end && a.end <= 24)
+			area += 2*(f64(a.end-a.first-2)+f64(a.inner)+f64(a.outer))
+		}
+		testing.expect(t,math.abs(area-math.PI*f64(stroke*(48-stroke))) < 0.2)
+	}
+	for arg in ([4][3]int{{0,1,0},{10,0,0},{10,11,0},{10,1,20}}) {
+		_,ok := ring_row(arg.x,arg.y,arg.z)
+		testing.expect(t,!ok)
+	}
+}
