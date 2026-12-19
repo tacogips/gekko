@@ -1354,6 +1354,10 @@ ordinary_disposition_observes_commit_before_close :: proc(t: ^testing.T) {
 		h := Hooks{}
 		h.draw = proc(w: ^Window, user: rawptr, frame: Frame) -> bool {
 			state := (^Disposition_State)(user)
+			// The fake backend never invokes the borrowed identity.
+			block := (^NS.Block)(user)
+			if on_frame_completion(w,nil) || !on_frame_completion(w,block) ||
+			   on_frame_completion(w,block) || w.frame_completion != block {return false}
 			if state.abandon {request_close(w)}
 			return true
 		}
@@ -1361,7 +1365,8 @@ ordinary_disposition_observes_commit_before_close :: proc(t: ^testing.T) {
 			state := (^Disposition_State)(user)
 			win := state.w
 			state.calls += 1
-			state.valid = sequence == 1 && committed == !state.abandon && win.in_draw &&
+			state.valid = win.frame_completion == nil && !on_frame_completion(win,(^NS.Block)(user)) &&
+			              sequence == 1 && committed == !state.abandon && win.in_draw &&
 			              win.depth > 0 && win.draw_depth == 0 && win.stopped == state.abandon &&
 			              gpu_snapshot(win).submitted == (1 if committed else 0)
 			request_close(win)

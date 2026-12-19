@@ -1,5 +1,7 @@
 package window
 
+import NS "core:sys/darwin/Foundation"
+
 // Lifecycle decisions and resource bookkeeping. Every procedure here is platform
 // independent: native effects go through `Backend`, so windowless tests and the Quint
 // replay drive exactly the code the AppKit path runs.
@@ -395,6 +397,16 @@ window_defer_frame :: proc(w: ^Window) -> bool {
 	return true
 }
 
+// Borrow one host block until disposition. Metal copies it only on commit,
+// before the window's own completion barrier. The host owns the block and
+// keeps its callback data alive until abandonment or completion.
+on_frame_completion :: proc(w: ^Window, block: ^NS.Block) -> bool {
+	if w == nil || block == nil || !deliverable(w) || !w.in_draw ||
+	   w.draw_depth <= 0 || w.depth != w.draw_depth || w.frame_completion != nil {return false}
+	w.frame_completion = block
+	return true
+}
+
 dispatch_begin :: proc(w: ^Window) -> bool {
 	if !deliverable(w) {
 		return false
@@ -654,6 +666,7 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 // and draw_depth is zero. Optional for ordinary windows.
 // The candidate sequence repeats after an abandon; hosts pair by draw order.
 window_disposition :: proc(w: ^Window, sequence: u32, committed: bool) {
+	w.frame_completion = nil
 	d := w.hooks.disposition
 	if d == nil {
 		return

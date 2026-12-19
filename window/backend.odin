@@ -759,7 +759,6 @@ ak_frame_attach :: proc(b: ^Backend, w: ^Window) -> bool {
 		return false // the host enqueued or committed it
 	}
 	ns.cmd->presentDrawable(ns.drawable)
-	ns.cmd->addCompletedHandler(auto_cast ns.gpu_block) // copied by Metal
 	return true
 }
 
@@ -769,6 +768,10 @@ ak_frame_commit :: proc(b: ^Backend, w: ^Window) {
 	ns.cmd = nil
 	ns.drawable = nil
 	if cmd != nil {
+		// Metal may invoke completion handlers on an abandoned command buffer.
+		// Attach only after the final stop check and submission accounting.
+		if w.frame_completion != nil {cmd->addCompletedHandler(auto_cast w.frame_completion)}
+		cmd->addCompletedHandler(auto_cast ns.gpu_block)
 		cmd->commit() // exactly once; completion may arrive before this returns
 	}
 }

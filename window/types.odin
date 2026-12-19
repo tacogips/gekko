@@ -265,7 +265,7 @@ Backend :: struct {
 	native:       proc(b: ^Backend, w: ^Window) -> Native,
 	renderer:     proc(b: ^Backend, w: ^Window) -> ^gm.Renderer,
 	frame_begin:  proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision,
-	frame_attach: proc(b: ^Backend, w: ^Window) -> bool, // recheck status, present, add completion block
+	frame_attach: proc(b: ^Backend, w: ^Window) -> bool, // recheck status and present
 	frame_commit: proc(b: ^Backend, w: ^Window),
 	frame_abandon: proc(b: ^Backend, w: ^Window),
 	// Optional owner-side display refresh used only by the resident driver, outside every
@@ -309,6 +309,7 @@ Window :: struct {
 	dirty:            bool,
 	deferred_display: bool,
 	frame_deferral:   Frame_Deferral,
+	frame_completion: ^NS.Block, // borrowed only until this draw is classified
 	// Metrics.
 	metrics:       Metrics,
 	metrics_valid: bool,
