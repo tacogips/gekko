@@ -3,6 +3,7 @@ package window
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 
@@ -24,6 +25,25 @@ clear_material_fill :: proc(layer: Id) {
 	if string(ObjC.object_getClassName(auto_cast layer)) == "CAChameleonLayer" {
 		intrinsics.objc_send(nil, layer, "setHidden:", bool(true))
 		return
+	}
+	// Leave blur and unrelated filters in place. AppKit may add a
+	// saturation adjustment as part of the material on each update.
+	filters := intrinsics.objc_send(Id, layer, "filters")
+	if filters != nil {
+		count := intrinsics.objc_send(NS.UInteger, filters, "count")
+		for i in NS.UInteger(0)..<count {
+			filter := intrinsics.objc_send(Id, filters, "objectAtIndex:", i)
+			desc := intrinsics.objc_send(Id, filter, "description")
+			if desc == nil {continue}
+			name := intrinsics.objc_send(cstring, desc, "UTF8String")
+			if name == nil || !strings.contains(string(name), "Saturat") {continue}
+			copy := intrinsics.objc_send(Id, filters, "mutableCopy")
+			if copy == nil {break}
+			intrinsics.objc_send(nil, copy, "removeObjectAtIndex:", i)
+			intrinsics.objc_send(nil, layer, "setFilters:", copy)
+			copy->release()
+			break
+		}
 	}
 	children := intrinsics.objc_send(Id, layer, "sublayers")
 	if children == nil {return}

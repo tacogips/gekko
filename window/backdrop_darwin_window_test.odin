@@ -50,7 +50,7 @@ bdtest_root :: proc(w: ^Window, view: Id) -> bool {
 }
 
 bdtest_effect :: proc(w: ^Window, root: Id) -> bool {
-	raw := intrinsics.objc_send(Id, Id(intrinsics.objc_find_class("NSVisualEffectView")), "alloc")
+	raw := intrinsics.objc_send(Id, Id(blur_effect_class()), "alloc")
 	if raw == nil {return false}
 	eff := intrinsics.objc_send(Id, raw, "initWithFrame:", BDT_FRAME)
 	if eff == nil {return false}
@@ -395,5 +395,31 @@ backdrop_fake_per_token_view_failure_independent_counts :: proc(t: ^testing.T) {
 		testing.expect_value(t, f.counts[.Close_Native], 1)
 		res := window_result(&w)
 		testing.expect(t, !res.appearance.valid)
+	}
+}
+
+@(test)
+backdrop_material_reapplies_without_covering_metal :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	base := intrinsics.objc_find_class("NSVisualEffectView")
+	cls := blur_effect_class()
+	if !testing.expect(t, cls != nil && cls != base && blur_effect_class() == cls) {return}
+	raw := intrinsics.objc_send(Id, Id(cls), "alloc")
+	effect := intrinsics.objc_send(Id, raw, "initWithFrame:", BDT_FRAME)
+	if !testing.expect(t, effect != nil) {return}
+	defer effect->release()
+	intrinsics.objc_send(nil, effect, "setWantsLayer:", bool(true))
+	layer := intrinsics.objc_send(Id, effect, "layer")
+	if !testing.expect(t, layer != nil) {return}
+	child := intrinsics.objc_send(Id, Id(intrinsics.objc_find_class("CALayer")), "layer")
+	intrinsics.objc_send(nil, layer, "addSublayer:", child)
+	color := intrinsics.objc_send(rawptr, bd_solid_backing_color(), "CGColor")
+	if !testing.expect(t, color != nil) {return}
+	for _ in 0..<2 {
+		intrinsics.objc_send(nil, child, "setBackgroundColor:", color)
+		testing.expect(t, intrinsics.objc_send(rawptr, child, "backgroundColor") != nil)
+		intrinsics.objc_send(nil, effect, "updateLayer")
+		testing.expect(t, (intrinsics.objc_send(rawptr, child, "backgroundColor") != nil) == bd_reduced_transparency())
+		testing.expect(t, !intrinsics.objc_send(bool, child, "isHidden"))
 	}
 }
