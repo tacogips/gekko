@@ -57,17 +57,31 @@ sparse :: proc() {
 	if text.position_collector_finish(&c, &l, lookup) != .None { fail("sparse") }
 	if l.count != 0 || stops[0].utf16_offset != 1 || stops[1].utf16_offset != 3 || stops[0].primary != 4 || stops[0].secondary != 4 || stops[1].primary != 9 || stops[1].secondary != 9 || stops[0].has_secondary || stops[1].has_secondary { fail("sparse") }
 }
+mixed :: proc() {
+	units := [2]int{1, 3}
+	stops: [2]text.Stop
+	c: text.Position_Collector
+	if text.position_collector_init(&c, 10, 5, units[:], stops[:]) != .None { fail("mixed") }
+	text.position_collector_push(&c, 11, true, 4)
+	text.position_collector_push(&c, 10, false, 4)
+	text.position_collector_push(&c, 13, true, 9)
+	l: Lookup
+	if text.position_collector_finish(&c, &l, lookup) != .None { fail("mixed") }
+	if l.count != 1 || l.calls[0] != 13 || stops[0].primary != 4 || stops[0].secondary != 4 || stops[0].has_secondary || stops[1].primary != 13 || stops[1].secondary != 13.5 || !stops[1].has_secondary || stops[0].utf16_offset != 1 || stops[1].utf16_offset != 3 { fail("mixed") }
+}
 main :: proc() {
 	run("ordered", []Event{{12, true, 7}, {11, false, 7}}, false)
 	run("reordered", []Event{{11, false, 7}, {12, true, 7}}, false)
 	run("missing", []Event{{12, true, 7}}, true)
 	run("duplicate", []Event{{12, true, 7}, {12, true, 7}, {11, false, 7}}, true)
 	run("conflict", []Event{{12, true, 7}, {11, false, 8}}, true)
+	run("below_origin", []Event{{9, true, 7}, {12, true, 7}, {11, false, 7}}, true)
 	run("poisoned", []Event{{15, true, 7}, {12, true, 7}, {11, false, 7}}, true)
 	run("nonfinite", []Event{{12, true, transmute(f64)u64(0x7ff0000000000000)}, {12, true, 7}, {11, false, 7}}, true)
 	run("signed_zero", []Event{{12, true, 0}, {11, false, transmute(f64)u64(0x8000000000000000)}}, true)
 	endpoint(0)
 	endpoint(5)
 	sparse()
-	fmt.println("POSITIONS_REGRESSION cases=11")
+	mixed()
+	fmt.println("POSITIONS_REGRESSION cases=13")
 }

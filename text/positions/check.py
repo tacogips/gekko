@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -345,14 +346,17 @@ def gate_consumer(r: Runner) -> None:
     r.report["consumer"] = results
 
 
+REGRESSION_CASES = 13
+
+
 def gate_independent_regression(r: Runner) -> None:
     for mode in ("none", "speed"):
         binary = r.evidence / "bin" / f"regression-{mode}"
         r.run(f"regression-build-{mode}", ["odin", "build", "text/positions/regression", "-vet", f"-o:{mode}", f"-out:{binary}"])
         _, out, _, log = r.run(f"regression-run-{mode}", [str(binary)])
-        if len(re.findall(r"^POSITIONS_REGRESSION cases=11$", out, re.M)) != 1:
+        if len(re.findall(rf"^POSITIONS_REGRESSION cases={REGRESSION_CASES}$", out, re.M)) != 1:
             raise CheckError(f"regression {mode}: missing success marker (log: {log})")
-    r.report["independent_regression"] = {"cases": 11, "modes": ["none", "speed"]}
+    r.report["independent_regression"] = {"cases": REGRESSION_CASES, "modes": ["none", "speed"]}
 
 
 def parse_kv_line(line: str) -> dict[str, str]:
@@ -389,6 +393,8 @@ def gate_bench_and_stats(r: Runner) -> None:
         if line.startswith("CORPUS_STATS "):
             kv = parse_kv_line(line)
             key = (kv["corpus"], int(kv["units"]))
+            if key in stats_map:
+                raise CheckError(f"duplicate stats row for {key}")
             stats_map[key] = {
                 "stops": int(kv["stops"]),
                 "enum_used": kv["enum_used"] == "true",
@@ -417,6 +423,8 @@ def gate_bench_and_stats(r: Runner) -> None:
         if line.startswith("PREFLIGHT "):
             kv = parse_kv_line(line)
             key = (kv["corpus"], int(kv["units"]))
+            if key in preflight_map:
+                raise CheckError(f"duplicate preflight row for {key}")
             preflight_map[key] = {
                 "stops": int(kv["stops"]),
                 "iters": int(kv["iters"]),
@@ -438,6 +446,8 @@ def gate_bench_and_stats(r: Runner) -> None:
         elif line.startswith("SUMMARY "):
             kv = parse_kv_line(line)
             key = (kv["corpus"], int(kv["units"]))
+            if key in summary_map:
+                raise CheckError(f"duplicate summary row for {key}")
             summary_map[key] = {
                 "stops": int(kv["stops"]),
                 "pairs": int(kv["pairs"]),
@@ -448,6 +458,12 @@ def gate_bench_and_stats(r: Runner) -> None:
                 "batch_p95_us": float(kv["batch_p95_us"]),
                 "speedup": float(kv["speedup"]),
             }
+
+    expected_keys = {(corpus, sz) for corpus in EXPECTED_CORPORA for sz in EXPECTED_SIZES}
+    for name, rows in (("stats", stats_map), ("preflight", preflight_map),
+                       ("pairs", raw_pairs), ("summary", summary_map)):
+        if set(rows) != expected_keys:
+            raise CheckError(f"{name}: unexpected or missing rows: {set(rows) ^ expected_keys}")
 
     bench_rows = []
     adverse = []
@@ -462,6 +478,30 @@ def gate_bench_and_stats(r: Runner) -> None:
             rp = raw_pairs.get(key, [])
             if len(rp) != pairs:
                 raise CheckError(f"{key}: expected {pairs} raw pairs, got {len(rp)}")
+            for index, pair in enumerate(rp):
+                if pair["pair"] != index or pair["order"] != ("DB" if index % 2 == 0 else "BD"):
+                    raise CheckError(f"{key}: invalid pair sequence: {pair}")
+                if any(not math.isfinite(pair[field]) or pair[field] <= 0 for field in ("direct_us", "batch_us")):
+                    raise CheckError(f"{key}: invalid pair timing: {pair}")
+            if sm["pairs"] != pairs or sm["stops"] != pf["stops"] or pf["iters"] <= 0:
+                raise CheckError(f"{key}: inconsistent benchmark counts")
+            for prefix in ("direct", "batch"):
+                values = sorted(pair[f"{prefix}_us"] for pair in rp)
+                mid = len(values) // 2
+                median = values[mid] if len(values) % 2 else (values[mid - 1] + values[mid]) / 2
+                p95 = values[(95 * len(values) + 99) // 100 - 1]
+                for field, actual in ((f"{prefix}_median_us", median), (f"{prefix}_p95_us", p95)):
+                    if not math.isfinite(sm[field]) or abs(sm[field] - actual) > 0.0011:
+                        raise CheckError(f"{key}: {field} does not match raw pairs")
+            d, b = sm["direct_median_us"], sm["batch_median_us"]
+            if not math.isfinite(sm["speedup"]) or b <= 0.0005:
+                raise CheckError(f"{key}: invalid speedup or insufficient timing precision")
+            # Summaries and pairs are printed to three decimals; allow for that
+            # quantization when checking the ratio of the unrounded medians.
+            lower = (d - 0.0005) / (b + 0.0005) - 0.0005
+            upper = (d + 0.0005) / (b - 0.0005) + 0.0005
+            if not lower <= sm["speedup"] <= upper:
+                raise CheckError(f"{key}: speedup does not match medians")
             if not pf["ok"] or pf["checksum"] != st["checksum"] or pf["stops"] != st["stops"]:
                 raise CheckError(f"{key}: preflight/stats mismatch pf={pf} st={st}")
             if sm["scratch_allocs"] != 0 or pf["scratch_allocs"] != 0:
@@ -482,6 +522,8 @@ def gate_bench_and_stats(r: Runner) -> None:
                     )
             if sm["batch_median_us"] >= sm["direct_median_us"]:
                 adverse.append({"corpus": corpus, "units": sz, "speedup": sm["speedup"]})
+            if sm["batch_p95_us"] >= sm["direct_p95_us"]:
+                adverse.append({"corpus": corpus, "units": sz, "tail": "batch p95 >= direct p95"})
 
             bench_rows.append(
                 {
@@ -580,10 +622,23 @@ def gate_mutations(r: Runner) -> None:
         if expect_fail:
             if rc != 1 or "REGRESSION_FAIL conflict" not in out + err:
                 raise CheckError(f"conflict mutant: wrong failure (log: {log})")
-        elif len(re.findall(r"^POSITIONS_REGRESSION cases=11$", out, re.M)) != 1:
+        elif len(re.findall(rf"^POSITIONS_REGRESSION cases={REGRESSION_CASES}$", out, re.M)) != 1:
             raise CheckError(f"regression {tag}: missing marker (log: {log})")
 
     regression_control("baseline")
+    orig_pos = mut_pos.read_text()
+    try:
+        apply_exact_replacement(mut_pos, "if !accepted {\n\t\t\tlp, ls, ok := direct_lookup", "if !accepted && i == 0 {\n\t\t\tlp, ls, ok := direct_lookup", "later_fallback")
+        binary = r.evidence / "mut" / "regression-later-fallback"
+        pkg = mut_repo / "text" / "positions" / "regression"
+        r.run("mut-build-regression-later-fallback", ["odin", "build", str(pkg), "-vet", f"-out:{binary}"], cwd=mut_repo)
+        rc, out, err, log = r.run("mut-run-regression-later-fallback", [str(binary)], expect_fail=True, cwd=mut_repo)
+        if rc != 1 or "REGRESSION_FAIL mixed" not in out + err:
+            raise CheckError(f"later fallback mutant: wrong failure (log: {log})")
+    finally:
+        mut_pos.write_text(orig_pos)
+    regression_control("restored-later-fallback")
+    results["later_fallback"] = {"exit": 1, "matched": "REGRESSION_FAIL mixed"}
     orig_pos = mut_pos.read_text()
     try:
         apply_exact_replacement(mut_pos,
@@ -625,6 +680,22 @@ def gate_mutations(r: Runner) -> None:
         mut_pos.write_text(orig_pos)
     regression_control("restored-numeric-zero")
     results["numeric_zero_equality"] = {"exit": 1, "matched": "REGRESSION_FAIL signed_zero"}
+
+    orig_pos = mut_pos.read_text()
+    try:
+        apply_exact_replacement(mut_pos,
+            "if parent_index < b || parent_index >= end {",
+            "if parent_index >= end {", "lower_bound")
+        binary = r.evidence / "mut" / "regression-lower-bound"
+        pkg = mut_repo / "text" / "positions" / "regression"
+        r.run("mut-build-regression-lower-bound", ["odin", "build", str(pkg), "-vet", f"-out:{binary}"], cwd=mut_repo)
+        rc, out, err, log = r.run("mut-run-regression-lower-bound", [str(binary)], expect_fail=True, cwd=mut_repo)
+        if rc != 1 or "REGRESSION_FAIL below_origin" not in out + err:
+            raise CheckError(f"lower bound mutant: wrong failure (log: {log})")
+    finally:
+        mut_pos.write_text(orig_pos)
+    regression_control("restored-lower-bound")
+    results["lower_bound"] = {"exit": 1, "matched": "REGRESSION_FAIL below_origin"}
 
     # 1. Wrong parent index mutation: omit `c.base` / `base` in parent lookups and edge projection.
     orig_pos = mut_pos.read_text()
