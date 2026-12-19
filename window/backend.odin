@@ -596,6 +596,10 @@ ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
 	if !bd_front_recheck(w) {
 		return false // .View was recorded by the recheck; first failure wins
 	}
+	if bool(ns.window->isMiniaturized()) {
+		ns.window->deminiaturize(nil)
+		if w.stopped { return true }
+	}
 	ns.window->makeKeyAndOrderFront(nil)
 	window_seed_visibility(w, bd_sample_visible(w))
 	if w.stopped { // a reentrant focus hook may have requested close
