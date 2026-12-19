@@ -1341,3 +1341,40 @@ class_cache_reuses_registered_classes :: proc(t: ^testing.T) {
 	d2 := window_delegate_class()
 	testing.expect(t, d1 != nil && d1 == d2)
 }
+
+@(test)
+ordinary_disposition_observes_commit_before_close :: proc(t: ^testing.T) {
+	for abandon in ([2]bool{false,true}) {
+		f: Fake
+		fake_init(&f)
+		defer fake_destroy(&f)
+		w: Window
+		s: Disposition_State
+		s.w,s.abandon = &w,abandon
+		h := Hooks{}
+		h.draw = proc(w: ^Window, user: rawptr, frame: Frame) -> bool {
+			state := (^Disposition_State)(user)
+			if state.abandon {request_close(w)}
+			return true
+		}
+		h.disposition = proc(user: rawptr, sequence: u32, committed: bool) {
+			state := (^Disposition_State)(user)
+			win := state.w
+			state.calls += 1
+			state.valid = sequence == 1 && committed == !state.abandon && win.in_draw &&
+			              win.depth > 0 && win.draw_depth == 0 && win.stopped == state.abandon &&
+			              gpu_snapshot(win).submitted == (1 if committed else 0)
+			request_close(win)
+		}
+		if !testing.expect(t,window_begin(&w,test_config(&f),h,&s,&f.b)) {return}
+		for w.acquired != SLOTS_ALL && window_acquire_next(&w) {}
+		if !testing.expect(t,window_enter_init(&w)) {return}
+		result := window_frame_cycle(&w)
+		testing.expect(t,result == (.Abandoned if abandon else .Submitted))
+		testing.expect(t,s.calls == 1 && s.valid && w.stopped)
+		if !abandon {fake_complete(&w,true)}
+		testing.expect(t,finish(&w) && s.calls == 1)
+	}
+}
+
+Disposition_State :: struct {w: ^Window, abandon, valid: bool, calls: int}

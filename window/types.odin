@@ -149,6 +149,10 @@ Hooks :: struct {
 	key:    proc(w: ^Window, user: rawptr, event: Key) -> bool,
 	focus:  proc(w: ^Window, user: rawptr, active: bool),
 	draw:   proc(w: ^Window, user: rawptr, frame: Frame) -> bool,
+	// Once per draw, after commit or abandonment, before dispatch returns.
+	// An abandoned sequence can recur. This is not GPU completion.
+	// run_retained uses its required retirement disposition instead.
+	disposition: proc(user: rawptr, sequence: u32, committed: bool),
 	close:  proc(w: ^Window, user: rawptr, native: Native, reason: Reason),
 }
 
@@ -322,10 +326,6 @@ Window :: struct {
 	appearance:      Appearance,
 	last_appearance: Appearance,
 	native_state:  Native_State,
-	// Retained retirement (window/retirement): nil for every non-retained
-	// caller, so `run` and `run_resident` see no disposition calls. Set only
-	// by `run_retained` after `window_begin`, and only while the owner lives.
-	disposition_proc: proc(user: rawptr, sequence: u32, committed: bool),
 	is_retained:      bool, // legacy `window_cleanup` refuses retained sessions
 	stop_tick:        time.Tick, // monotonic origin captured at the first stop
 	stop_tick_set:    bool,

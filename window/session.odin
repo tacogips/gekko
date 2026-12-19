@@ -651,10 +651,10 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 
 // Exactly one disposition per actual draw call, delivered after the outcome
 // is recorded while dispatch depth and in_draw protection are still active
-// and draw_depth is zero. Nil for non-retained callers (zero overhead there).
+// and draw_depth is zero. Optional for ordinary windows.
 // The candidate sequence repeats after an abandon; hosts pair by draw order.
 window_disposition :: proc(w: ^Window, sequence: u32, committed: bool) {
-	d := w.disposition_proc
+	d := w.hooks.disposition
 	if d == nil {
 		return
 	}

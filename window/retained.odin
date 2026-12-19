@@ -219,7 +219,7 @@ ret_initial_turn :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 		return Retirement_Report{status = .Done, result = window_result(w)}, true
 	}
 	w.is_retained = true
-	w.disposition_proc = o.hooks.disposition
+	w.hooks.disposition = o.hooks.disposition
 	for w.acquired != SLOTS_ALL && window_acquire_next(w) {
 	}
 	if w.phase == .Starting && !w.stopped && w.acquired == SLOTS_ALL {
