@@ -344,11 +344,11 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			if eff == nil {return false}
 			ns.effect = eff
 			bd_token_push(w, .Effect)
-			intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(12))
+			intrinsics.objc_send(nil, eff, "setMaterial:", NS.Integer(BLUR_MATERIAL))
 			intrinsics.objc_send(nil, eff, "setBlendingMode:", NS.Integer(0))
 			intrinsics.objc_send(nil, eff, "setState:", NS.Integer(1))
 			intrinsics.objc_send(nil, eff, "setAutoresizingMask:", NS.UInteger(2 | 16))
-			if int(intrinsics.objc_send(NS.Integer, eff, "material")) != 12 ||
+			if int(intrinsics.objc_send(NS.Integer, eff, "material")) != BLUR_MATERIAL ||
 			   int(intrinsics.objc_send(NS.Integer, eff, "blendingMode")) != 0 ||
 			   int(intrinsics.objc_send(NS.Integer, eff, "state")) != 1 {
 				return false
@@ -595,6 +595,10 @@ ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
 	ns := &w.native_state
 	if !bd_front_recheck(w) {
 		return false // .View was recorded by the recheck; first failure wins
+	}
+	if bool(ns.window->isMiniaturized()) {
+		ns.window->deminiaturize(nil)
+		if w.stopped { return true }
 	}
 	ns.window->makeKeyAndOrderFront(nil)
 	window_seed_visibility(w, bd_sample_visible(w))

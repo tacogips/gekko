@@ -51,7 +51,7 @@ blend byte oracles, `color_valid` admission). Re-exported by alias from
 - Transmitting plans set the window nonopaque with a clear background,
   force the MTK layer nonopaque with no background, and build a clear
   `NSView` root with full-bounds autoresizing: effect first (only for
-  blur; `WindowBackground`, behind-window, active), MTK last. Fallback
+  blur; `UnderWindowBackground`, behind-window, active), MTK last. Fallback
   keeps direct content, an opaque window, `windowBackgroundColor` forced
   to alpha 1, and a nonopaque MTK layer. Titlebar transparency is set and
   read back in every mode.

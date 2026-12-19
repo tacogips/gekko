@@ -133,7 +133,7 @@ inspect_session :: proc(a: ^App, w: ^window.Window) -> bool {
 		note(n == 2 && second == nv, "MTK above effect", &ok)
 		note(first != nil && first != nv, "effect below MTK", &ok)
 		if first != nil {
-			note(obj_material(first) == 12, "effect WindowBackground material", &ok)
+			note(obj_material(first) == 21, "effect UnderWindowBackground material", &ok)
 			note(obj_blending_mode(first) == 0, "effect behind-window blending", &ok)
 			note(obj_state(first) == 1, "effect active", &ok)
 			note(!is_hidden(first), "effect visible", &ok)

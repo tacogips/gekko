@@ -161,7 +161,7 @@ backdrop_verify2_darwin_verify_negative_branches :: proc(t: ^testing.T) {
 		eff_view := w.native_state.effect
 		intrinsics.objc_send(nil, eff_view, "setMaterial:", NS.Integer(1))
 		testing.expect(t, !bd_verify(&w, eff), "wrong material fails verify")
-		intrinsics.objc_send(nil, eff_view, "setMaterial:", NS.Integer(12))
+		intrinsics.objc_send(nil, eff_view, "setMaterial:", NS.Integer(21))
 		testing.expect(t, bd_verify(&w, eff), "material restored verifies")
 		intrinsics.objc_send(nil, eff_view, "setHidden:", bool(true))
 		testing.expect(t, !bd_verify(&w, eff), "hidden effect fails blurred verify")

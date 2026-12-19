@@ -12,6 +12,11 @@ import ObjC "core:sys/darwin/ObjectiveC"
 
 Id :: ^NS.Object
 
+// AppKit NSVisualEffectMaterialUnderWindowBackground (macOS 10.14+).
+// WindowBackground paints the normal window fill behind the Metal tint.
+@(private = "package")
+BLUR_MATERIAL :: 21
+
 // ---- capability sampling ---------------------------------------------------------
 
 bd_reduced_transparency :: proc() -> bool {
@@ -225,7 +230,7 @@ bd_verify :: proc(w: ^Window, eff: Appearance) -> bool {
 			if ns.effect == nil {return false}
 			if eff.surface == .Blurred {
 				if bool(intrinsics.objc_send(bool, ns.effect, "isHidden")) {return false}
-				if int(intrinsics.objc_send(NS.Integer, ns.effect, "material")) != 12 {return false}
+				if int(intrinsics.objc_send(NS.Integer, ns.effect, "material")) != BLUR_MATERIAL {return false}
 				if int(intrinsics.objc_send(NS.Integer, ns.effect, "blendingMode")) != 0 {return false}
 				if int(intrinsics.objc_send(NS.Integer, ns.effect, "state")) != 1 {return false}
 			} else {
