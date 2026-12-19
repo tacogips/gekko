@@ -141,6 +141,9 @@ Reason :: enum u8 {
 Hooks :: struct {
 	init:   proc(w: ^Window, user: rawptr, native: Native, renderer: ^gm.Renderer) -> bool,
 	resize: proc(w: ^Window, user: rawptr, metrics: Metrics),
+	// Optional, read-only hit test in top-left logical points. Return true
+	// only for targets that accept the activating click. Default is false.
+	first_mouse: proc(w: ^Window, user: rawptr, x,y: f64) -> bool,
 	pointer: proc(w: ^Window, user: rawptr, event: Pointer),
 	scroll: proc(w: ^Window, user: rawptr, event: Scroll),
 	key:    proc(w: ^Window, user: rawptr, event: Key) -> bool,

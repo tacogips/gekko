@@ -112,6 +112,7 @@ build_view_class :: proc(mode: Key_Mode, installer: Class_Installer, name: cstri
 	add :: proc(target: NS.Class, sel: cstring, imp: rawptr, types: cstring) -> bool {
 		return bool(ObjC.class_addMethod(target, ObjC.sel_registerName(sel), auto_cast imp, types))
 	}
+	ok = add(c, "acceptsFirstMouse:", auto_cast imp_accepts_first_mouse, "B@:@") && ok
 	ok = add(c, "mouseDown:", auto_cast imp_mouse_down, "v@:@") && ok
 	ok = add(c, "mouseDragged:", auto_cast imp_mouse_dragged, "v@:@") && ok
 	ok = add(c, "mouseUp:", auto_cast imp_mouse_up, "v@:@") && ok
@@ -467,6 +468,17 @@ deliver_mouse :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) {
 		p.click_count = int(event->clickCount())
 	}
 	window_deliver_pointer(w, p)
+}
+
+imp_accepts_first_mouse :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) -> bool {
+	context = runtime.default_context()
+	w := bound_window(self)
+	if w == nil || event == nil || w.hooks.first_mouse == nil || !dispatch_begin(w) {return false}
+	defer dispatch_end(w)
+	x,y,ok := event_point(self,event)
+	if !ok {return false}
+	context = w.ctx
+	return w.hooks.first_mouse(w,w.user,x,y) && deliverable(w)
 }
 
 imp_mouse_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {

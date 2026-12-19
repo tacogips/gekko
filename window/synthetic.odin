@@ -2,7 +2,7 @@
 package window
 
 // Synthetic input for unattended smoke runs. Events are built natively and sent
-// directly to THIS window's view through its responder methods. Nothing is posted to
+// only to THIS window or its view. Nothing is posted to
 // the application queue, injected globally or allowed to move the cursor.
 
 import "base:intrinsics"
@@ -23,8 +23,10 @@ synthetic_event :: proc(w: ^Window) -> rawptr {
 }
 
 // Sends a mouse event at a top-left logical point to this view's responder method.
-// Supports Move, Down, Drag and Up.
-send_synthetic_mouse :: proc(w: ^Window, kind: Pointer_Kind, x, y: f64) -> bool {
+// Supports Move, Down, Drag and Up. through_window lets AppKit select
+// the target, including first-click policy and drag capture. A true result
+// means the event was sent, not that a responder accepted it.
+send_synthetic_mouse :: proc(w: ^Window, kind: Pointer_Kind, x, y: f64, through_window := false) -> bool {
 	ns := &w.native_state
 	if ns.view == nil || ns.window == nil || !ns.bound {
 		return false
@@ -55,8 +57,13 @@ send_synthetic_mouse :: proc(w: ^Window, kind: Pointer_Kind, x, y: f64) -> bool 
 	if ev == nil {
 		return false
 	}
+	prev := ns.synthetic
 	ns.synthetic = ev
-	defer ns.synthetic = nil
+	defer ns.synthetic = prev
+	if through_window {
+		ns.window->sendEvent(ev)
+		return true
+	}
 	// objc_send needs constant selectors.
 	#partial switch kind {
 	case .Move:

@@ -167,6 +167,11 @@ h_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	d.last_resize = m
 }
 
+over_card :: proc(w: ^win.Window, user: rawptr, x,y: f64) -> bool {
+	d := (^Demo)(user)
+	return x >= d.card.x && x < d.card.x + CARD_W && y >= d.card.y && y < d.card.y + CARD_H
+}
+
 h_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	d := (^Demo)(user)
 	scripted := win.synthetic_event(w) != nil
@@ -177,7 +182,7 @@ h_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	}
 	switch e.kind {
 	case .Down:
-		if e.x >= d.card.x && e.x < d.card.x + CARD_W && e.y >= d.card.y && e.y < d.card.y + CARD_H {
+		if over_card(w,user,e.x,e.y) {
 			d.dragging = true
 			d.grab = {e.x - d.card.x, e.y - d.card.y}
 		}
@@ -376,12 +381,13 @@ send_input :: proc(d: ^Demo) -> bool {
 		at:   [2]f64,
 	}{{.Move, hover}, {.Down, start}, {.Drag, to}, {.Up, to}}
 	for s in steps {
-		if !win.send_synthetic_mouse(w, s.kind, s.at.x, s.at.y) {
+		if !win.send_synthetic_mouse(w, s.kind, s.at.x, s.at.y, through_window = true) {
 			fail("smoke: could not send a synthetic mouse event")
 			return false
 		}
 	}
 	if d.n_events != 4 {
+		fmt.println("received",d.events[:d.n_events])
 		fail(fmt.tprintf("smoke: expected 4 pointer callbacks, got %d", d.n_events))
 		return false
 	}
@@ -462,6 +468,7 @@ main :: proc() {
 	hooks := win.Hooks {
 		init    = h_init,
 		resize  = h_resize,
+		first_mouse = over_card,
 		pointer = h_pointer,
 		scroll  = h_scroll,
 		key     = h_key,
