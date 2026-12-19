@@ -793,7 +793,10 @@ def gate_smoke_and_bench(h):
     for mode in MODES:
         exe = build_exe(h, mode, "smoke", f"{PKG}/smoke", "smoke")
         check_otool(h, exe, f"smoke-{mode}", True)
-        out = h.run(f"smoke-run-{mode}", [exe], mode=mode, timeout=120)
+        out = h.run(f"smoke-run-{mode}", [sys.executable, "-B", f"{PKG}/background_smoke.py", exe],
+                    mode=mode, timeout=120)
+        if not re.search(r"^SMOKE_FIRST_SUBMITTED pid=[1-9]\d*$", out, re.M) or "Metal API Validation Enabled" not in out:
+            raise Gate(f"smoke-{mode}: missing foreground PID or Metal validation")
         m = re.search(r"^SMOKE ok frames=(\d+) submitted=(\d+) pid_samples=(\d+)", out, re.M)
         if not m or int(m.group(2)) < 3 or int(m.group(3)) < 2:
             raise Gate(f"smoke-{mode}: {m.group(0) if m else 'no SMOKE line'}")

@@ -106,6 +106,13 @@ on_draw :: proc(h: ^paint.Host, w: ^window.Window, f: window.Frame) -> bool {
 		s.active_violations += 1
 	}
 	pid := sample(s)
+	// Invalid samples cannot ever satisfy the focus contract. Refuse this
+	// frame and drain through the normal failure path instead of spinning
+	// until the unrelated GPU watchdog expires.
+	if pid <= 0 || pid != s.pid_before || s.active_violations != 0 {
+		fmt.eprintfln("SMOKE focus lost frame=%d baseline=%d current=%d active=%d", s.frames, s.pid_before, pid, s.active_violations)
+		return false
+	}
 	snap := window.gpu_snapshot(w)
 	if !s.marked {
 		if snap.submitted >= 1 {
@@ -165,6 +172,12 @@ main :: proc() {
 }
 
 run_smoke :: proc() -> int {
+	smoke.pid_before = front_pid()
+	smoke.pid_samples += 1
+	if smoke.pid_before <= 0 {
+		fmt.eprintln("SMOKE: NSWorkspace has no frontmost application PID before launch")
+		return 1
+	}
 	wd := thread.create_and_start(watchdog)
 
 	cw: ui.Window
@@ -196,11 +209,6 @@ run_smoke :: proc() -> int {
 		scene    = {scene = &cw, generation = 1, clear = {0, 0, 0, 1}, labels = labels[:]},
 	}
 
-	smoke.pid_before = front_pid()
-	smoke.pid_samples += 1
-	if smoke.pid_before < 0 {
-		smoke.pid_bad += 1
-	}
 	res := window.run({title = "scene_paint smoke", width = 320, height = 180, activate = false}, paint.hooks(), &h)
 	after := sample(&smoke) // after exit
 
