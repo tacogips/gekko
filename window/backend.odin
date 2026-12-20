@@ -7,6 +7,8 @@ package window
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sync"
+import "core:time"
 import bd "backdrop"
 import gm "../metal"
 import AK "vendor:darwin/AppKit"
@@ -174,6 +176,19 @@ ak_preflight :: proc(b: ^Backend) -> Failure {
 	return .None
 }
 
+ak_nonactivating_preflight :: proc(b: ^Backend) -> Failure {
+	if !bool(NS.Thread.isMainThreadStatic()) {return .Not_Main_Thread}
+	app := AK.Application.sharedApplication()
+	if app->isRunning() {return .Nested_Run}
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) {
+		intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
+	}
+	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) {
+		return .Bad_Config
+	}
+	return .None
+}
+
 // ---- GPU completion (Metal thread) ---------------------------------------------
 
 // Restores a default context, uses a pool and touches only stable GPU accounting.
@@ -297,6 +312,15 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		}
 		ns.view = view
 		bd_token_push(w, .Metal)
+		if w.config.capture_drawable {
+			intrinsics.objc_send(nil, view, "setFramebufferOnly:", bool(false))
+		}
+		when CAPTURE_NATIVE_TEST_HOOKS {
+			// Verify the native default on the actual view used by the probe.
+			if !w.config.capture_drawable && !bool(intrinsics.objc_send(bool, view, "framebufferOnly")) {
+				return false
+			}
+		}
 		view->setColorPixelFormat(gm.PIXEL_FORMAT)
 		view->setSampleCount(1)
 		view->setAutoResizeDrawable(true)
@@ -502,18 +526,21 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 			ns.gpu_block = nil
 		}
 	case .Renderer:
+		if Capture_Phase(sync.atomic_load(&w.capture.phase)) != .Empty {
+			capture_clear(w)
+		}
 		gm.renderer_destroy(&ns.renderer) // only after the drain barrier
 	}
 }
 
-// Stop gate: pause delivery and invalidate the timer. The MTK delegate stays set until
+// Stop gate: pause delivery; capture sessions retain the timer for draining. The MTK delegate stays set until
 // `detach` so a draw callback that stopped the session is never freed under its feet.
 ak_quiesce :: proc(b: ^Backend, w: ^Window) {
 	ns := &w.native_state
 	if ns.view != nil {
 		ns.view->setPaused(true)
 	}
-	if ns.timer != nil {
+	if ns.timer != nil && !w.config.capture_drawable {
 		ns.timer->invalidate()
 	}
 }
@@ -610,6 +637,11 @@ ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
 		ns.window->deminiaturize(nil)
 		if w.stopped { return true }
 	}
+	if w.config.nonactivating {
+		intrinsics.objc_send(nil, ns.window, "orderFrontRegardless")
+		window_seed_visibility(w, bd_sample_visible(w))
+		return true
+	}
 	ns.window->makeKeyAndOrderFront(nil)
 	window_seed_visibility(w, bd_sample_visible(w))
 	if w.stopped { // a reentrant focus hook may have requested close
@@ -689,11 +721,21 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	// Only the timer this session currently owns may poll or retry; an old sender must not
 	// touch reused storage.
-	if !w.native_state.bound || timer == nil || w.native_state.timer != timer {
+	if timer == nil || w.native_state.timer != timer {
 		return
 	}
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
+	if w.phase == .Draining && w.config.capture_drawable {
+		if w.drain_pump_armed && (window_drain_done(w) || (!w.drain_timed_out && i64(time.tick_since(w.drain_tick)) > DRAIN_DEADLINE_NS)) {
+			w.b.loop_stop(w.b, w)
+			if w.wake_ready {
+				if !w.b.loop_wake(w.b, w) && w.failure == .None {w.failure = .Wake}
+			}
+		}
+		return
+	}
+	if !w.native_state.bound {return}
 	window_health_tick(w)
 	bd_health_recheck(w)
 }
@@ -729,7 +771,11 @@ ak_frame_begin :: proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision {
 		if tex != nil {
 			att := rpd->colorAttachments()->object(0)->texture()
 			p.attach_matches = att == tex
-			p.tex_w, p.tex_h = int(tex->width()), int(tex->height())
+			tw, th := tex->width(), tex->height()
+			if u64(tw) > u64(max(int)) || u64(th) > u64(max(int)) {
+				return .Skip
+			}
+			p.tex_w, p.tex_h = int(tw), int(th)
 			p.device_ok = tex->device() == ns.renderer.device
 			p.format_ok = tex->pixelFormat() == gm.PIXEL_FORMAT
 			p.samples_ok = tex->sampleCount() == 1
@@ -750,6 +796,12 @@ ak_frame_begin :: proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision {
 	if cmd->status() != .NotEnqueued || cmd->device() != ns.renderer.device {
 		window_fail(w, .Frame_Contract, "command buffer is not a fresh buffer of the renderer device")
 		return .Fail
+	}
+	if w.config.capture_drawable {
+		w.capture.active_id = 0
+		w.capture.native = {prepare = capture_native_prepare, discard = capture_native_discard}
+		w.capture.pass = rpd
+		w.capture.width, w.capture.height = p.tex_w, p.tex_h
 	}
 	ns.cmd = cmd
 	ns.drawable = drawable
@@ -780,13 +832,28 @@ ak_frame_commit :: proc(b: ^Backend, w: ^Window) {
 	if cmd != nil {
 		// Metal may invoke completion handlers on an abandoned command buffer.
 		// Attach only after the final stop check and submission accounting.
-		if w.frame_completion != nil {cmd->addCompletedHandler(auto_cast w.frame_completion)}
-		cmd->addCompletedHandler(auto_cast ns.gpu_block)
+		if w.frame_completion != nil {
+			when CAPTURE_NATIVE_TEST_HOOKS {capture_test_host_attachments += 1}
+			cmd->addCompletedHandler(auto_cast w.frame_completion)
+		}
+		c := &w.capture
+		if c.active_id != 0 && Capture_Phase(sync.atomic_load(&c.phase)) == .Staged {
+			capture_submit(w, c.active_id)
+			cmd->addCompletedHandler(auto_cast c.block)
+			when CAPTURE_NATIVE_TEST_HOOKS {capture_test_blocks_released += 1}
+			(^NS.Block)(c.block)->release()
+			c.block = nil
+			c.active_id = 0
+		} else {
+			cmd->addCompletedHandler(auto_cast ns.gpu_block)
+		}
 		cmd->commit() // exactly once; completion may arrive before this returns
 	}
 }
 
 ak_frame_abandon :: proc(b: ^Backend, w: ^Window) {
+	capture_abandon(w, w.capture.active_id)
+	w.capture.active_id = 0
 	w.native_state.cmd = nil
 	w.native_state.drawable = nil
 }

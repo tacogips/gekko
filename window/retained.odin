@@ -134,7 +134,7 @@ ret_run_retained :: proc(
 	// The process guard is held across the whole pending gap and released
 	// only after the owner is freed on Done (see below and
 	// `retirement_progress`); early Done returns release it here.
-	if budget_ns < 0 || budget_ns > DRAIN_DEADLINE_NS || !ret_hooks_valid(hooks) {
+	if config.capture_drawable || config.nonactivating || budget_ns < 0 || budget_ns > DRAIN_DEADLINE_NS || !ret_hooks_valid(hooks) {
 		run_release()
 		return ret_failure_report(.Bad_Config, "invalid retained retirement configuration")
 	}

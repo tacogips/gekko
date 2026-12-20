@@ -42,11 +42,13 @@ Backdrop_Fallback :: bd.Backdrop_Fallback
 Appearance :: bd.Appearance
 
 Config :: struct {
+	nonactivating: bool, // show without activating the application
+	capture_drawable: bool, // opt in to drawable capture for ordinary AppKit runs
 	title:     string, // borrowed through run
 	width:     f64, // initial content size in logical points; finite and positive
 	height:    f64,
 	activate:  bool, // bring the application forward
-	utility_panel: bool, // nonactivating key panel; incompatible with activate
+	utility_panel: bool, // nonactivating key panel; incompatible with activate or nonactivating
 	key_mode:  Key_Mode,
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
 	backend:   ^Backend, // nil selects AppKit. Tests inject a fake.
@@ -265,6 +267,7 @@ Backend :: struct {
 	sample:       proc(b: ^Backend, w: ^Window) -> (Metrics, bool),
 	display:      proc(b: ^Backend, w: ^Window), // setNeedsDisplay
 	run_loop:     proc(b: ^Backend, w: ^Window), // blocks until the loop returns
+	drain_returned: proc(b: ^Backend, w: ^Window), // optional ownership-boundary fixture
 	loop_stop:    proc(b: ^Backend, w: ^Window),
 	loop_wake:    proc(b: ^Backend, w: ^Window) -> bool,
 	native:       proc(b: ^Backend, w: ^Window) -> Native,
@@ -282,6 +285,7 @@ Backend :: struct {
 // cleanup. Only `run` (or a test) creates it; hosts see it as an opaque handle.
 Window :: struct {
 	config:        Config,
+	capture:       Capture_State,
 	hooks:         Hooks,
 	user:          rawptr,
 	b:             ^Backend,
@@ -300,6 +304,8 @@ Window :: struct {
 	close_calls:   int,
 	// Loop.
 	loop_active:   bool,
+	drain_tick: time.Tick,
+	drain_pump_armed: bool, // true only while the owned drain loop is running
 	loop_ever:     bool,
 	wake_ready:    bool,
 	wake_count:    int,

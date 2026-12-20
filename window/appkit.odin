@@ -105,7 +105,7 @@ defer_frame :: proc(w: ^Window) -> bool {
 // The window's activation setting also applies to subsequent requests.
 request_focus :: proc(w: ^Window) -> bool {
 	if !bool(NS.Thread.isMainThreadStatic()) || w == nil || !deliverable(w) ||
-	   w.depth != 0 || w.in_draw || w.b == nil || w.b.front == nil { return false }
+	   w.config.nonactivating || w.depth != 0 || w.in_draw || w.b == nil || w.b.front == nil { return false }
 	return w.b.front(w.b,w) && !w.stopped
 }
 
@@ -165,6 +165,10 @@ run :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 	}
 	defer run_release()
 
+	if (config.capture_drawable || config.nonactivating) && config.backend != nil ||
+	   config.nonactivating && config.activate {
+		return Result{failure = .Bad_Config}
+	}
 	cfg := config
 	if cfg.backend == nil {
 		cfg.backend = &appkit_backend
@@ -190,5 +194,12 @@ run_session :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 run_appkit :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	return run_session(config, hooks, user)
+	cfg := config
+	if cfg.nonactivating {
+		backend := appkit_backend
+		backend.preflight = ak_nonactivating_preflight
+		cfg.backend = &backend
+		return run_session(cfg, hooks, user)
+	}
+	return run_session(cfg, hooks, user)
 }

@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Run the window capture consumer, layout tests and lifecycle models."""
+import os
+from pathlib import Path
+import re
+import signal
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+os.chdir(ROOT)
+
+
+def main():
+    evidence = Path('.raven')
+    log = evidence / 'window-capture-gate.log'
+    scratch = None
+    result = 1
+    with log.open('w', buffering=1) as output:
+        def say(message):
+            print(message, flush=True)
+            print(message, file=output, flush=True)
+
+        def run(name, args, timeout=300, env=None, expect_failure=False, cwd=None):
+            say(f'[{name}] $ ' + ' '.join(map(str, args)))
+            proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
+                                    env=env, cwd=cwd)
+            try:
+                code = proc.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
+                # Walk the owned foreground child tree before terminating its root.
+                listing = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True)
+                children = {}
+                for line in listing.stdout.splitlines():
+                    parts = line.split()
+                    if len(parts) == 2:
+                        pid, parent = map(int, parts)
+                        children.setdefault(parent, []).append(pid)
+                def terminate_tree(pid):
+                    for child in children.get(pid, []):
+                        terminate_tree(child)
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                terminate_tree(proc.pid)
+                proc.wait()
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                say(f'[{name}] timeout after {timeout}s')
+                raise RuntimeError(f'{name} timed out')
+            say(f'[{name}] exit {code}')
+            if (code != 0) != expect_failure:
+                # Surface the compiler diagnostic directly in the caller's log.
+                output.flush()
+                print(log.read_text(errors='replace'), file=sys.stderr, flush=True)
+                raise RuntimeError(f'{name} failed with exit {code}')
+
+        try:
+            root_result = subprocess.run([sys.executable, '-B', 'scripts/odin_paths.py'],
+                                         capture_output=True, text=True)
+            if root_result.returncode:
+                raise RuntimeError('odin_paths.py: ' + root_result.stderr.strip())
+            root = root_result.stdout.strip()
+            scratch = tempfile.mkdtemp(prefix='run.', dir=root)
+            env = dict(os.environ, TMPDIR=scratch, TMP=scratch, TEMP=scratch, MTL_DEBUG_LAYER='1')
+            deps = '.agents/skills/odin-package-design/scripts/deps.py'
+            run('framework-imports', [sys.executable, '-B',
+                '.agents/skills/odin-package-design/scripts/darwin_imports.py', '.'], env=env)
+            closure = [sys.executable, '-B', deps, 'window', '--require', 'metal',
+                       '--forbid-tests-under', '.', '--forbid', 'vendor/raven',
+                       '--forbid', 'tests/window_capture', '--forbid', 'status_item',
+                       '--forbid', 'scene_paint']
+            run('package-closure', closure, env=env)
+            run('package-closure-negative-control', closure + ['--forbid', 'metal'],
+                env=env, expect_failure=True)
+            run('window-test-build', ['odin', 'build', 'window', '-vet', '-build-mode:test',
+                                      '-out:.raven/window-tests'], env=env)
+            run('consumer-build', ['odin', 'build', 'tests/window_capture', '-vet',
+                                   '-define:CAPTURE_NATIVE_TEST_HOOKS=true',
+                                   '-out:.raven/window-capture-probe'], env=env)
+            run('witness-test', ['odin', 'test', 'tests/window_capture', '-vet',
+                                 '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
+                                 '-out:.raven/window-capture-witness-tests'], env=env)
+            names = []
+            for source in sorted(Path('window').glob('capture*_test.odin')):
+                names.extend(re.findall(r'@\(test\)\s*(\w+)\s*::\s*proc', source.read_text()))
+            if not names or 'capture_replay_publication_and_identity' not in names:
+                raise RuntimeError('capture tests or replay witness missing')
+            for name in names:
+                run(name, ['odin', 'test', 'window', '-vet', '-define:ODIN_TEST_INLINE=true',
+                           '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_NAMES=window.' + name,
+                           '-out:.raven/window-capture-layout'], env=env)
+            run('lean', ['.raven/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
+            run('quint-check', ['.raven/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
+            with socket.socket() as listener:
+                listener.bind(('127.0.0.1', 0))
+                port = listener.getsockname()[1]
+            model = str(ROOT / 'window/capture/lifecycle.qnt')
+            run('quint-verify', [str(ROOT / '.raven/raven'), 'quint', 'verify', model,
+                                 '--backend', 'tlc', '--max-steps', '10', '--invariant', 'safe',
+                                 '--server-endpoint', f'localhost:{port}'], env=env, timeout=900, cwd=evidence.resolve())
+            witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
+                         'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
+            declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)
+            if set(declared) != set(witnesses) or len(declared) != len(witnesses):
+                raise RuntimeError('Quint witnesses and replay inventory differ')
+            for name in witnesses:
+                run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env, cwd=evidence.resolve())
+            run('consumer', ['.raven/window-capture-probe'], timeout=30, env=env)
+            run('consumer-disabled', ['.raven/window-capture-probe', '--disabled'], timeout=30, env=env)
+            run('consumer-unread', ['.raven/window-capture-probe', '--unread'], timeout=30, env=env)
+            result = 0
+        except KeyboardInterrupt:
+            result = 130
+            say('FAIL: interrupted')
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            say(f'FAIL: {exc}')
+        finally:
+            if scratch:
+                shutil.rmtree(scratch)
+            say(f'FINAL EXIT STATUS {result}; complete log: {log}')
+    return result
+
+
+if __name__ == '__main__':
+    sys.exit(main())

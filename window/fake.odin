@@ -141,6 +141,9 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		release = proc(b: ^Backend, w: ^Window, slot: Slot) {
 			f := fake_of(b)
 			fake_note(f, .Release, slot)
+			if slot == .Renderer && Capture_Phase(w.capture.phase) != .Empty {
+				capture_clear(w)
+			}
 			if slot == .View {
 				fake_pop_tokens(f, w)
 				w.native_state.vis_seeded = false

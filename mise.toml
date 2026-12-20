@@ -332,3 +332,8 @@ odin build tests/utility_panel -out:"$RAVEN_RUN_DIR/utility-panel"
 "$RAVEN_RUN_DIR/utility-panel"
 odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:"$RAVEN_RUN_DIR/utility-panel-window-tests"
 '''
+
+[tasks."verify:window-capture"]
+description = "Verify window capture layout, lifecycle models and native readback"
+depends = ["build:raven"]
+run = "python -B tests/window_capture/check.py"

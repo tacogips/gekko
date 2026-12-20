@@ -456,6 +456,11 @@ config_validation :: proc(t: ^testing.T) {
 	testing.expect(t, config_valid(panel, h))
 	panel.activate = true
 	testing.expect(t, !config_valid(panel, h))
+	panel.activate = false
+	panel.nonactivating = true
+	testing.expect(t, !config_valid(panel, h))
+	panel.utility_panel = false
+	testing.expect(t, config_valid(panel, h))
 
 	bad := good
 	bad.width = math.nan_f64()
@@ -1408,3 +1413,29 @@ ordinary_disposition_observes_commit_before_close :: proc(t: ^testing.T) {
 }
 
 Disposition_State :: struct {w: ^Window, abandon, valid: bool, calls: int}
+
+// Capture must not change which native window modes are valid.
+@(test)
+capture_config_window_modes :: proc(t: ^testing.T) {
+ f: Fake
+ fake_init(&f)
+ defer fake_destroy(&f)
+ cfg := test_config(&f)
+ cfg.activate = false
+ capture_modes := [2]bool{false, true}
+ for capture in capture_modes {
+  cfg.capture_drawable = capture
+  cfg.utility_panel = false
+  cfg.nonactivating = false
+  testing.expect(t, config_valid(cfg, probe_hooks()))
+  cfg.nonactivating = true
+  testing.expect(t, config_valid(cfg, probe_hooks()))
+  cfg.utility_panel = true
+  testing.expect(t, !config_valid(cfg, probe_hooks()))
+  cfg.nonactivating = false
+  testing.expect(t, config_valid(cfg, probe_hooks()))
+  cfg.activate = true
+  testing.expect(t, !config_valid(cfg, probe_hooks()))
+  cfg.activate = false
+ }
+}

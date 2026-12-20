@@ -15,7 +15,7 @@ MAX_TITLE_BYTES :: 4096
 // ---- start ------------------------------------------------------------------
 
 config_valid :: proc(c: Config, h: Hooks) -> bool {
-	if c.utility_panel && c.activate {
+	if c.utility_panel && (c.activate || c.nonactivating) {
 		return false
 	}
 	if !finite(c.width) || !finite(c.height) || !(c.width > 0) || !(c.height > 0) {
@@ -44,6 +44,7 @@ config_valid :: proc(c: Config, h: Hooks) -> bool {
 // is Closed with its first failure recorded.
 window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: ^Backend) -> bool {
 	w^ = {}
+	w.capture.gpu = &w.gpu
 	w.config = config
 	w.hooks = hooks
 	w.user = user
@@ -532,7 +533,7 @@ Frame_Outcome :: enum u8 {
 // invalidation inside the draw survives. A stop inside draw or resize prevents the
 // commit. Nothing is submitted unless the host drew successfully.
 window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
-	if !deliverable(w) {
+	if !deliverable(w) || (w.config.capture_drawable && !w.loop_ever) {
 		return .Idle
 	}
 	if w.in_draw {
@@ -800,7 +801,11 @@ window_run_session :: proc(w: ^Window) {
 	}
 	window_unwind_begin(w)
 	if w.phase == .Draining {
-		window_drain_blocking(w)
+		if w.config.capture_drawable {
+			window_drain_pump(w)
+		} else {
+			window_drain_blocking(w)
+		}
 		window_cleanup(w)
 	}
 }
@@ -814,5 +819,26 @@ window_drain_blocking :: proc(w: ^Window) {
 			window_drain_timeout(w)
 		}
 		time.sleep(time.Millisecond)
+	}
+}
+
+// The health timer stops and wakes each owned loop entry when debt settles or
+// the deadline needs recording. The barrier is checked again after every return.
+window_drain_pump :: proc(w: ^Window) {
+	w.drain_tick = time.tick_now()
+	for !window_drain_done(w) {
+		if !w.drain_timed_out && i64(time.tick_since(w.drain_tick)) > DRAIN_DEADLINE_NS {
+			window_drain_timeout(w)
+		}
+		if window_drain_done(w) {
+			break
+		}
+		w.drain_pump_armed = true
+		w.b.run_loop(w.b, w)
+		w.drain_pump_armed = false
+		if w.b.drain_returned != nil {w.b.drain_returned(w.b, w)}
+		if !window_drain_done(w) && !w.drain_timed_out && i64(time.tick_since(w.drain_tick)) > DRAIN_DEADLINE_NS {
+			window_drain_timeout(w)
+		}
 	}
 }
