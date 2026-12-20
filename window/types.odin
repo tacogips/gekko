@@ -46,6 +46,7 @@ Config :: struct {
 	width:     f64, // initial content size in logical points; finite and positive
 	height:    f64,
 	activate:  bool, // bring the application forward
+	utility_panel: bool, // nonactivating key panel; incompatible with activate
 	key_mode:  Key_Mode,
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
 	backend:   ^Backend, // nil selects AppKit. Tests inject a fake.

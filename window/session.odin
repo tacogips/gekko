@@ -15,6 +15,9 @@ MAX_TITLE_BYTES :: 4096
 // ---- start ------------------------------------------------------------------
 
 config_valid :: proc(c: Config, h: Hooks) -> bool {
+	if c.utility_panel && c.activate {
+		return false
+	}
 	if !finite(c.width) || !finite(c.height) || !(c.width > 0) || !(c.height > 0) {
 		return false
 	}

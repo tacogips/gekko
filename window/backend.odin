@@ -263,7 +263,17 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			eff_cls = acls
 		}
 		frame := NS.Rect{{0, 0}, {NS.Float(w.config.width), NS.Float(w.config.height)}}
-		win := AK.Window.alloc()->initWithContentRect(frame, {.Titled, .Closable, .Resizable, .Miniaturizable}, .Buffered, false)
+		style: AK.WindowStyleMask = {.Titled, .Closable, .Resizable, .Miniaturizable}
+		win: ^AK.Window
+		if w.config.utility_panel {
+			style += {.NonactivatingPanel}
+			win = intrinsics.objc_send(^AK.Window, Id(intrinsics.objc_find_class("NSPanel")), "alloc")
+		} else {
+			win = AK.Window.alloc()
+		}
+		if win != nil {
+			win = win->initWithContentRect(frame, style, .Buffered, false)
+		}
 		if win == nil {
 			return false
 		}

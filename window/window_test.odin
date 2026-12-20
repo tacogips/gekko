@@ -450,6 +450,12 @@ config_validation :: proc(t: ^testing.T) {
 	good := test_config(&f)
 	h := probe_hooks()
 	testing.expect(t, config_valid(good, h))
+	panel := good
+	panel.utility_panel = true
+	panel.activate = false
+	testing.expect(t, config_valid(panel, h))
+	panel.activate = true
+	testing.expect(t, !config_valid(panel, h))
 
 	bad := good
 	bad.width = math.nan_f64()
