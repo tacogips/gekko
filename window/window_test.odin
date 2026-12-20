@@ -27,7 +27,7 @@ Close_In :: enum u8 {
 }
 
 Probe :: struct {
-	inits, closes, resizes, pointers, scrolls, keys, focuses, draws: int,
+	inits, quiet, closes, resizes, pointers, scrolls, keys, focuses, draws: int,
 	close_in:           Close_In,
 	reject_init:        bool,
 	draw_fails:         bool,
@@ -39,6 +39,8 @@ Probe :: struct {
 	nested_cfg:         Config,
 	nested:             bool,
 	last_reason:        Reason,
+	quiet_window:       ^Window,
+	guarded_detach:     bool,
 	last_frame:         Frame,
 	last_metrics:       Metrics,
 	last_pointer:       Pointer,
@@ -123,6 +125,14 @@ probe_hooks :: proc() -> Hooks {
 		key = p_key,
 		focus = p_focus,
 		draw = p_draw,
+		quiesce = proc(user: rawptr, reason: Reason) {
+			p := (^Probe)(user)
+			p.quiet += 1
+			if w := p.quiet_window; w != nil {
+				p.guarded_detach = w.phase == .Draining && w.depth == 1 && p.closes == 0 &&
+				                   !window_unwind_begin(w) && !window_cleanup(w)
+			}
+		},
 		close = p_close,
 	}
 }
@@ -827,10 +837,14 @@ cleanup_is_refused_before_drain_or_during_a_callback :: proc(t: ^testing.T) {
 	testing.expect(t, !window_cleanup(&w)) // still Live
 	testing.expect(t, !window_unwind_begin(&w)) // not stopping
 	window_request_close(&w)
+	p.quiet_window = &w
 	w.depth = 1 // a callback is still active
 	testing.expect(t, !window_unwind_begin(&w))
+	testing.expect_value(t, p.quiet, 0)
 	w.depth = 0
 	testing.expect(t, window_unwind_begin(&w))
+	testing.expect_value(t, p.quiet, 1)
+	testing.expect(t,p.guarded_detach)
 	w.depth = 1
 	testing.expect(t, !window_cleanup(&w))
 	w.depth = 0
@@ -1142,6 +1156,9 @@ drain_timeout_is_sticky_and_late_completion_is_safe :: proc(t: ^testing.T) {
 	testing.expect(t, window_unwind_begin(&w))
 	testing.expect_value(t, w.phase, Phase.Draining)
 	testing.expect(t, !window_drain_done(&w))
+	testing.expect_value(t, p.quiet, 1)
+	testing.expect_value(t, p.closes, 0)
+	testing.expect(t, !window_unwind_begin(&w))
 	testing.expect(t, !window_cleanup(&w)) // never destroy GPU-dependent state with work outstanding
 	testing.expect_value(t, f.counts[.Release], 0)
 	window_drain_timeout(&w)
@@ -1149,6 +1166,8 @@ drain_timeout_is_sticky_and_late_completion_is_safe :: proc(t: ^testing.T) {
 	testing.expect_value(t, w.failure, Failure.Drain_Timeout)
 	testing.expect(t, !window_cleanup(&w)) // resources stay retained after the timeout
 	testing.expect_value(t, f.counts[.Release], 0)
+	testing.expect_value(t, p.quiet, 1)
+	testing.expect_value(t, p.closes, 0)
 	fake_complete(&w, true) // late completion
 	testing.expect(t, window_drain_done(&w))
 	testing.expect(t, window_cleanup(&w))

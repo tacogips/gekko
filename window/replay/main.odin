@@ -26,7 +26,7 @@ import win ".."
 
 // Hook state: counters plus switches the actions set before a step.
 Probe :: struct {
-	inits, closes, draws, pointers: int,
+	inits, quiet, closes, draws, pointers: int,
 	reject_init:                    bool,
 	close_in_init:                  bool,
 	close_in_draw:                  bool,
@@ -91,12 +91,16 @@ h_draw :: proc(w: ^win.Window, user: rawptr, f: win.Frame) -> bool {
 	return !p.draw_fails
 }
 
+h_quiesce :: proc(user: rawptr, reason: win.Reason) {
+	probe_of(user).quiet += 1
+}
+
 h_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	probe_of(user).closes += 1
 }
 
 hooks :: proc() -> win.Hooks {
-	return win.Hooks{init = h_init, pointer = h_pointer, draw = h_draw, close = h_close}
+	return win.Hooks{init = h_init, pointer = h_pointer, draw = h_draw, quiesce = h_quiesce, close = h_close}
 }
 
 // ---- plumbing ------------------------------------------------------------------
@@ -433,6 +437,7 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	compare(&ok, row, "arg", s.arg)
 	compare(&ok, row, "phase", i64(s.w.phase))
 	compare(&ok, row, "initE", b2i(s.w.init_entered))
+	compare(&ok, row, "quiet", i64(s.p.quiet))
 	compare(&ok, row, "closes", i64(s.w.close_calls))
 	compare(&ok, row, "dirty", b2i(s.w.dirty))
 	compare(&ok, row, "waiting", b2i(s.w.frame_deferral == .Waiting))
@@ -521,7 +526,7 @@ negative :: proc(model: q.Model(Sut)) -> int {
 		return 1
 	}
 	names := [?]string{
-		"phase", "initE", "closes", "dirty", "waiting", "depth", "loop", "ever", "wake", "stops", "failedFlag", "acq", "rel",
+		"phase", "initE", "quiet", "closes", "dirty", "waiting", "depth", "loop", "ever", "wake", "stops", "failedFlag", "acq", "rel",
 		"sub", "fin", "comp", "gf", "nclosed", "ncl", "fx", "pphase", "psub", "pfin", "pfail", "pstops", "pwake",
 	}
 	for n in names {

@@ -153,6 +153,10 @@ Hooks :: struct {
 	// An abandoned sequence can recur. This is not GPU completion.
 	// run_retained uses its required retirement disposition instead.
 	disposition: proc(user: rawptr, sequence: u32, committed: bool),
+	// Once after init entry, after input detaches and callbacks return, before
+	// any GPU drain wait. May cancel host work. Keep user, renderer and
+	// submitted resources alive for close and the normal retirement contract.
+	quiesce: proc(user: rawptr, reason: Reason),
 	close:  proc(w: ^Window, user: rawptr, native: Native, reason: Reason),
 }
 

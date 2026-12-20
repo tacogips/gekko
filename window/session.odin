@@ -676,7 +676,15 @@ window_unwind_begin :: proc(w: ^Window) -> bool {
 		return false
 	}
 	w.b.detach(w.b, w)
+	// Commit before notifying so even a nested attempt cannot repeat the
+	// transition. Hold depth while user code runs to bar early cleanup.
 	w.phase = .Draining
+	if w.init_entered && w.hooks.quiesce != nil {
+		context = w.ctx
+		w.depth += 1
+		w.hooks.quiesce(w.user, w.reason)
+		w.depth -= 1
+	}
 	return true
 }
 

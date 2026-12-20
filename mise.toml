@@ -213,6 +213,7 @@ run = [
   "odin test window -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:.raven/window-test",
   "odin build window/demo -vet -out:.raven/window-demo",
   ".raven/raven lean prove window/Coordinates.lean",
+  ".raven/raven lean prove window/Quiesce.lean",
   ".raven/raven quint check window/lifecycle.qnt",
   "sh window/check-deferral.sh",
   "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",

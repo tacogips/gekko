@@ -70,7 +70,7 @@ Demo :: struct {
 	stage:       Stage,
 	started:     time.Time,
 	failed:      bool,
-	closes:      int,
+	closes, quiet: int,
 	// Sample geometry.
 	card:        [2]f64,
 	grab:        [2]f64,
@@ -496,6 +496,10 @@ main :: proc() {
 		key     = h_key,
 		focus   = h_focus,
 		draw    = h_draw,
+		quiesce = proc(user: rawptr, reason: win.Reason) {
+			d := (^Demo)(user)
+			if d.closes == 0 && reason == .Native_Closed {d.quiet += 1}
+		},
 		close   = h_close,
 	}
 	res := win.run(cfg, hooks, &demo)
@@ -515,8 +519,8 @@ main :: proc() {
 			fmt.eprintfln("gekko window demo: smoke ended in stage %v", demo.stage)
 			ok = false
 		}
-		if res.reason != .Native_Closed || demo.closes != 1 {
-			fmt.eprintfln("gekko window demo: expected one native close, got reason %v and %d close hooks", res.reason, demo.closes)
+		if res.reason != .Native_Closed || demo.closes != 1 || demo.quiet != 1 {
+			fmt.eprintfln("gekko window demo: expected one native close, got reason %v and %d close hooks, %d pre-drain notifications", res.reason, demo.closes, demo.quiet)
 			ok = false
 		}
 		if !(res.gpu.settled && res.gpu.submitted > 0 && res.gpu.completed == res.gpu.submitted) {

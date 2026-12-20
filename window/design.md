@@ -27,6 +27,7 @@ Proposed split within this directory: `session.odin` holds lifecycle decisions a
 | `resize(metrics: Metrics)` | Initial valid size before first draw, then changes to logical size, backing scale or drawable extent. |
 | `pointer(event: Pointer)`, `scroll(event: Scroll)`, `key(event: Key) -> bool`, `focus(active: bool)` | Synchronous main-thread delivery. Key result means consumed. Other handlers return void. |
 | `draw(frame: Frame) -> bool` | Required. Encode a complete frame into the supplied buffer. False fails the session without submission. |
+| `quiesce(reason: Reason)` | Optional. Once after native input detaches and the active callback returns, before waiting on GPU submissions. Revoke outstanding interaction or publish cancellation. Keep renderer, user state and submitted resources alive through normal cleanup. |
 | `close(native: Native, reason: Reason)` | Exactly once if init was entered, including false return. Undo partial host initialization and detach native extensions. No callback if startup failed before init. |
 | `request_display(w)`, `request_close(w)`, `native_view(w)`, `gpu_snapshot(w)` | Main-thread controls, borrowed view and progress for the host and demo. Close only signals stop. Snapshot exposes submitted, finished, completed and failed counts. |
 

@@ -25,7 +25,7 @@
 // unwind 0 | drain_timeout 0 | cleanup 0.
 module lifecycle {
   type S = {
-    phase: int, initE: int, closes: int, dirty: int, waiting: int, loop: int, ever: int,
+    phase: int, initE: int, quiet: int, closes: int, dirty: int, waiting: int, loop: int, ever: int,
     wake: int, stops: int, failedFlag: int, acq: int, rel: int, sub: int, fin: int,
     comp: int, gf: int, nclosed: int, ncl: int
   }
@@ -34,6 +34,7 @@ module lifecycle {
   var arg: int
   var phase: int
   var initE: int
+  var quiet: int
   var closes: int
   var dirty: int
   var waiting: int
@@ -60,7 +61,7 @@ module lifecycle {
   var pwake: int
 
   val cur: S = {
-    phase: phase, initE: initE, closes: closes, dirty: dirty, waiting: waiting, loop: loop, ever: ever,
+    phase: phase, initE: initE, quiet: quiet, closes: closes, dirty: dirty, waiting: waiting, loop: loop, ever: ever,
     wake: wake, stops: stops, failedFlag: failedFlag, acq: acq, rel: rel, sub: sub, fin: fin,
     comp: comp, gf: gf, nclosed: nclosed, ncl: ncl
   }
@@ -90,6 +91,7 @@ module lifecycle {
     arg' = a,
     phase' = n.phase,
     initE' = n.initE,
+    quiet' = n.quiet,
     closes' = n.closes,
     dirty' = n.dirty,
     waiting' = n.waiting,
@@ -121,6 +123,7 @@ module lifecycle {
     arg' = 0,
     phase' = 0,
     initE' = 0,
+    quiet' = 0,
     closes' = 0,
     dirty' = 0,
     waiting' = 0,
@@ -270,7 +273,7 @@ module lifecycle {
     else pub("poll", 0, cur, 0)
 
   action doUnwind =
-    if (phase == 3 and loop == 0) pub("unwind", 0, { ...cur, phase: 4 }, 512)
+    if (phase == 3 and loop == 0) pub("unwind", 0, { ...cur, phase: 4, quiet: initE }, 512)
     else pub("unwind", 0, cur, 0)
 
   // Sticky failure; resources stay retained while work is outstanding.
@@ -362,6 +365,9 @@ module lifecycle {
     // Failure never clears.
     isInit or (pfail == 1 implies failedFlag == 1),
     // Close happens at most once, requires init entry and depth zero.
+    quiet == (if (phase >= 4) initE else 0),
+    quiet == 1 implies (depth == 0 and loop == 0),
+    closes <= quiet,
     closes <= 1,
     closes == 1 implies (initE == 1 and depth == 0),
     has(fx, 2) implies (pphase == 4 and phase == 5 and initE == 1),
@@ -447,7 +453,8 @@ module lifecycle {
       .then(doDrawDefer).expect(safe and phase == 2 and dirty == 1 and waiting == 1 and sub == 1 and fx == 2052)
       .then(doRequestClose(0)).expect(safe and phase == 3 and waiting == 1 and dirty == 1)
       .then(doInvalidate).expect(safe and phase == 3 and waiting == 1 and dirty == 1 and fx == 0)
-      .then(doUnwind).expect(safe and phase == 4 and waiting == 1 and dirty == 1)
+      .then(doUnwind).expect(safe and phase == 4 and waiting == 1 and dirty == 1 and quiet == 1 and fin == 0)
+      .then(doUnwind).expect(safe and quiet == 1 and closes == 0 and fx == 0)
       .then(doCleanup).expect(safe and phase == 4 and waiting == 1 and sub == 1 and fin == 0)
       .then(doFinish(0)).expect(safe and phase == 4 and waiting == 1 and sub == 1 and fin == 1)
       .then(doCleanup).expect(safe and phase == 5 and waiting == 0 and dirty == 0 and rel == 31 and fin == sub)
