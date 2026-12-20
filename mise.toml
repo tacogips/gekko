@@ -255,7 +255,8 @@ run = [
 ]
 
 [tasks."verify:packages"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -282,7 +283,7 @@ production_deps pasteboard --require text --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window
 mkdir -p .raven
-out=$(mktemp -d .raven/imports.XXXXXXXX)
+out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"
 '''
 
