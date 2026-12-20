@@ -893,7 +893,7 @@ def gate_consumer(h):
 
 # ---- controls ---------------------------------------------------------------------------------------------
 
-STAGE_SKIP = {".git", ".raven", "vendor", "node_modules"}
+STAGE_SKIP = {".git", ".raven", "_apalache-out", "vendor", "node_modules"}
 
 
 def stage_copy(h, name):
@@ -1028,7 +1028,16 @@ def parse_from(rows, name):
 def control_lean(h):
     root = stage_copy(h, "lean-false")
     env = dict({k: v for k, v in h.env.items() if k != "LEAN_PATH"},
+               RAVEN_BUILD_ROOT=str(h.run_dir / "control-raven-builds"),
+               MISE_TRUSTED_CONFIG_PATHS=os.pathsep.join(filter(None, [
+                   os.environ.get("MISE_TRUSTED_CONFIG_PATHS", ""), str(root)])),
                RAVEN_LEAN_OLEAN=str(h.run_dir / "controls" / "lean-false-olean-base"))
+    # The staged directory is a checkout in its own right; prepare its Raven output
+    # under this run instead of using stage_copy's local executable directory.
+    (root / ".raven" / "raven").unlink()
+    (root / ".raven").rmdir()
+    h.run("control-lean-prepare", [REPO / ".raven" / "raven", "builds", "prepare"], env=env, cwd=root)
+    (root / ".raven" / "raven").symlink_to(REPO / ".raven" / "raven")
     Path(env["RAVEN_LEAN_OLEAN"]).mkdir()
     h.run("control-lean-baseline", [".raven/raven", "lean", "prove", "tests/resident_window/Contract.lean"],
           env=env, cwd=root)

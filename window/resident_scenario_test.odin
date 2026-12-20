@@ -36,8 +36,8 @@ Sc :: struct {
 	inits:          int,
 	closes:         int,
 	draws:          int,
-	t0:             time.Time,
-	t_end:          time.Time,
+	t0:             time.Tick,
+	t_end:          time.Tick,
 	early:          bool,
 }
 
@@ -152,8 +152,8 @@ sc_expect_phases :: proc(t: ^testing.T, sc: ^Sc, want: []Resident_Phase, loc := 
 }
 
 @(private = "file")
-sc_past :: proc() -> time.Time {
-	return time.time_add(time.now(), -6 * time.Second)
+sc_past :: proc() -> time.Tick {
+	return time.tick_add(time.tick_now(), -6 * time.Second)
 }
 
 // ---- a stop observed in the same turn must not drop Quit ---------------------------------

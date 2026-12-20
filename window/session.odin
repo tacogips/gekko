@@ -812,10 +812,15 @@ window_run_session :: proc(w: ^Window) {
 
 // Waits for finished = submitted. At the deadline the failure is recorded and draining
 // continues (the library never destroys GPU-dependent state with work outstanding).
+@(private)
+drain_deadline_expired :: proc(elapsed: time.Duration) -> bool {
+	return i64(elapsed) > DRAIN_DEADLINE_NS
+}
+
 window_drain_blocking :: proc(w: ^Window) {
-	start := time.now()
+	start := time.tick_now()
 	for !window_drain_done(w) {
-		if !w.drain_timed_out && i64(time.since(start)) > DRAIN_DEADLINE_NS {
+		if !w.drain_timed_out && drain_deadline_expired(time.tick_since(start)) {
 			window_drain_timeout(w)
 		}
 		time.sleep(time.Millisecond)

@@ -316,7 +316,7 @@ Driver :: struct {
 	ended_res: Result,
 	seen_sub:  u32,
 	seen_fin:  u32,
-	drain_t0:  time.Time,
+	drain_t0:  time.Tick,
 	fx:        u16, // effects since the last reset (observation for tests)
 	ret_ended: bool,
 	bad:       bool, // an internal contradiction; unreachable by construction
@@ -474,12 +474,12 @@ rd_unwind :: proc(d: ^Driver) {
 		if !window_unwind_begin(&d.w) {
 			d.bad = true
 		}
-		d.drain_t0 = time.now()
+		d.drain_t0 = time.tick_now()
 	}
 }
 
 rd_expired :: proc(d: ^Driver) -> bool {
-	return d.rs.ph == .Draining && i64(time.since(d.drain_t0)) > DRAIN_DEADLINE_NS
+	return d.rs.ph == .Draining && drain_deadline_expired(time.tick_since(d.drain_t0))
 }
 
 // Claims retirement: only with the detach done, no callback and nothing outstanding.

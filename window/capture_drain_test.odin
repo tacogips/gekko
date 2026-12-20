@@ -360,3 +360,10 @@ capture_armed_timer_between_owned_entries :: proc(t: ^testing.T) {
   fake_destroy(&f)
  }
 }
+
+@(test)
+drain_deadline_strict_boundary :: proc(t: ^testing.T) {
+ testing.expect(t, !drain_deadline_expired(4_889_294_250))
+ testing.expect(t, !drain_deadline_expired(5_000_000_000))
+ testing.expect(t, drain_deadline_expired(5_000_000_001))
+}
