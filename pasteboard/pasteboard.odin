@@ -1,10 +1,10 @@
 #+build darwin
 package pasteboard
 
-// Minimal synchronous UTF-8 text read/write on the AppKit general pasteboard.
+// Synchronous PNG write and UTF-8 text read/write on the AppKit general pasteboard.
 // See pasteboard/design.md and pasteboard/implementation.md.
 //
-// Contract in one paragraph. Both operations run only on the process main thread
+// Contract in one paragraph. All operations run only on the process main thread
 // (`pthread_main_np() == 1`), each inside its own autorelease pool, and finish before
 // returning. No Objective-C object and no borrowed byte pointer escapes. `read_text`
 // returns three distinct observations: absent (`nil, false, .None`), present but empty
@@ -30,6 +30,7 @@ Error :: enum {
 	Too_Large, // more than text.MAX_TEXT_BYTES bytes (the bound is inclusive)
 	Allocation, // the supplied allocator is missing or returned unusable storage
 	Native, // AppKit returned nil or false where a value was required
+	Invalid_PNG, // missing PNG signature or header/trailer framing
 }
 
 // Returns the UTF-8 text on the general pasteboard.
@@ -54,6 +55,23 @@ read_text :: proc(allocator: runtime.Allocator) -> (data: []u8, present: bool, e
 // call. Invalid or oversized input is rejected before anything is cleared. After the
 // clear, a failed publication returns `.Native` with the old contents already removed.
 write_text :: proc(value: string) -> Error {
+	return write_payload(value,false)
+}
+
+// Borrow an already encoded PNG for this call. Reject incomplete framing
+// before touching AppKit. The producer owns decoding and CRC validation.
+write_png :: proc(bytes: []u8) -> Error {
+	return write_payload(string(bytes),true)
+}
+
+@(private)
+png_framed :: proc(s: string) -> bool {
+	return len(s) >= 57 && s[:16] == "\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" &&
+	       s[len(s)-12:] == "\x00\x00\x00\x00IEND\xae\x42\x60\x82"
+}
+
+@(private)
+write_payload :: proc(value: string, png: bool) -> Error {
 	main_ok := thread_ok(pthread_main_np())
 	if !main_ok {
 		return .Wrong_Thread
@@ -62,16 +80,16 @@ write_text :: proc(value: string) -> Error {
 	if !bounded {
 		return .Too_Large
 	}
-	valid := text.utf8_strict_valid(value)
+	valid := png_framed(value) if png else text.utf8_strict_valid(value)
 	if !valid {
-		return .Invalid_UTF8
+		return .Invalid_PNG if png else .Invalid_UTF8
 	}
 	NS.scoped_autoreleasepool()
 	board := acquire_board()
 	if board == nil {
 		return .Native
 	}
-	typ := make_type()
+	typ := make_type("public.png" if png else UTF8_TYPE)
 	if typ == nil {
 		return .Native
 	}
@@ -230,8 +248,7 @@ release :: proc(obj: ^NS.Object) {
 
 // Owned (+1) NSString for the constant type name, or nil.
 @(private)
-make_type :: proc() -> ^NS.Object {
-	name: string = UTF8_TYPE
+make_type :: proc(name := string(UTF8_TYPE)) -> ^NS.Object {
 	s := NS.String.alloc()->initWithBytes(raw_data(name), NS.UInteger(len(name)), NS.UTF8StringEncoding)
 	return (^NS.Object)(s)
 }

@@ -641,7 +641,7 @@ case_ownership_churn :: proc(b: ^NS.Object) {
 }
 
 Worker :: struct {
-	results: [4]pb.Error,
+	results: [5]pb.Error,
 	big:     string,
 }
 
@@ -650,6 +650,7 @@ worker_proc :: proc(w: ^Worker) {
 	w.results[0] = pb.write_text(string(bad[:]))
 	w.results[1] = pb.write_text(w.big)
 	w.results[2] = pb.write_text("fine")
+	w.results[4] = pb.write_png(bad[:])
 	_, _, w.results[3] = pb.read_text(runtime.Allocator{})
 }
 
@@ -773,6 +774,7 @@ main :: proc() {
 		run_case("ownership_churn", case_ownership_churn)
 		run_case("empty_and_values", case_empty_and_values)
 		run_case("oracle_interop", case_oracle_interop)
+		run_case("png", case_png)
 		run_case("mutation_independence", case_mutation_independence)
 		run_case("lifetime", life_body, life_post)
 		run_case("allocation", case_allocation)
@@ -817,4 +819,24 @@ main :: proc() {
 	)
 	mem.tracking_allocator_destroy(&track)
 	os.exit(code)
+}
+
+case_png :: proc(b: ^NS.Object) {
+	// 1x1 RGBA fixture containing NUL and non-UTF-8 bytes.
+	original :: "\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xd0\xf0\x1f\x00\x06\x00\x02\x7f\x21\x02\x73\x3b\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+	expect(pb.write_text("keep") == .None, "seed PNG test")
+	before := change_count(b)
+	data := make([]u8,len(original))
+	defer delete(data)
+	copy(data,original)
+	expect(pb.write_png(data[:len(data)-1]) == .Invalid_PNG, "truncated PNG")
+	expect(change_count(b) == before, "rejected image cleared the board")
+	expect(pb.write_png(data) == .None, "write PNG")
+	data[0] = 0
+	actual,present := native_get(b,"public.png")
+	defer delete(actual)
+	expect(present && string(actual) == original, "PNG ownership or byte mismatch")
+	text,has,err := pb.read_text(context.allocator)
+	defer delete(text)
+	expect(!has && err == .None, "stale text after PNG publication")
 }

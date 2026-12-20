@@ -36,7 +36,7 @@ TEST_DEFINES = [
 ]
 UNIT_TESTS = 10
 CASE_NAMES = [
-    "absent", "ownership_churn", "empty_and_values", "oracle_interop", "mutation_independence", "lifetime",
+    "absent", "ownership_churn", "empty_and_values", "oracle_interop", "png", "mutation_independence", "lifetime",
     "allocation", "invalid_and_caps", "thread_rejection", "failed_publication",
     "classifier_probes", "nil_board",
 ]
@@ -202,8 +202,8 @@ def check_hygiene(h):
         m = re.match(r"^([A-Za-z_]\w*)\s*::", line)
         if m and not (i > 0 and lines[i - 1].strip().startswith("@(private")):
             public.append(m.group(1))
-    if sorted(public) != ["Error", "read_text", "write_text"]:
-        raise Gate(f"public surface must be Error, read_text, write_text; found {public}")
+    if sorted(public) != ["Error", "read_text", "write_png", "write_text"]:
+        raise Gate(f"public surface must be Error, read_text, write_png, write_text; found {public}")
     # No source under pasteboard/ may name the user's board other than the one reviewed
     # lookup, and no source may ask for a named (non-unique) board.
     for path in sorted((REPO / "pasteboard").rglob("*")):
@@ -281,7 +281,7 @@ def check_static_ownership(prod):
     if stateful:
         raise Gate(f"ownership audit: package-level mutable state {stateful}")
     pairs = (
-        ("make_type()", "defer release(typ)", 2),
+        ("make_type(", "defer release(typ)", 2),
         ("make_data(value)", "defer release(data)", 1),
         ('"retain"', "defer release(nsdata)", 1),
     )
@@ -294,8 +294,9 @@ def check_static_ownership(prod):
     writer = proc_span(src, "write_text :: proc(", "@(private)\nUTF8_TYPE")
     for name, body, order in (
         ("read_text", reader, ["pthread_main_np()", "scoped_autoreleasepool()", "acquire_board()", "read_from("]),
-        ("write_text", writer, ["pthread_main_np()", "cap_ok(", "utf8_strict_valid(", "scoped_autoreleasepool()",
-                                "acquire_board()", "make_type()", "make_data(", "clear_permitted(", "clearContents",
+        ("write_payload", writer, ["write_payload(value,false)", "write_payload(string(bytes),true)",
+                                "pthread_main_np()", "cap_ok(", "png_framed(value)", "utf8_strict_valid(", "scoped_autoreleasepool()",
+                                "acquire_board()", 'make_type("public.png" if png else UTF8_TYPE)', "make_data(", "clear_permitted(", "clearContents",
                                 "pb_set_data("]),
     ):
         at = [body.find(token) for token in order]
