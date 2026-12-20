@@ -180,6 +180,7 @@ worker_rejection :: proc(t: ^testing.T) {
 	_, res = take_overflow(Handle{99, 0})
 	testing.expect_value(t, res, Result.Wrong_Thread)
 	testing.expect_value(t, dispatch_one(Handle{99, 0}, nil, nil), Result.Wrong_Thread)
+	testing.expect(t, !test_perform_action(Handle{99, 0}, 11))
 	testing.expect_value(t, begin_accessory(), Result.Wrong_Thread)
 	_, res = pump_once(-5)
 	testing.expect_value(t, res, Result.Wrong_Thread)
@@ -376,6 +377,42 @@ hosted :: proc(t: ^testing.T) {
 	ev, pres := poll(h)
 	testing.expect_value(t, pres, Result.Ok)
 	testing.expect_value(t, ev, Event{h, 1, 11})
+	_, pres = poll(h)
+	testing.expect_value(t, pres, Result.Empty)
+
+	// Exercise the test facade against the installed menu and its guards.
+	testing.expect(t, !test_perform_action(Handle{}, 11))
+	testing.expect(t, !test_perform_action(h, 12))
+	testing.expect(t, !test_perform_action(h, 999))
+	// Reject a graph whose menu is no longer installed or whose row target changed.
+	guard_outcomes := g_outcomes
+	intrinsics.objc_send(nil, g.item, "setMenu:", Id(nil))
+	testing.expect(t, !test_perform_action(h, 11))
+	testing.expect_value(t, g_outcomes, guard_outcomes)
+	intrinsics.objc_send(nil, g.item, "setMenu:", g.menu)
+	intrinsics.objc_send(nil, g.rows[0], "setTarget:", Id(nil))
+	testing.expect(t, !test_perform_action(h, 11))
+	testing.expect_value(t, g_outcomes, guard_outcomes)
+	intrinsics.objc_send(nil, g.rows[0], "setTarget:", g.target)
+	g_registry.mutation = true
+	testing.expect(t, !test_perform_action(h, 11))
+	testing.expect_value(t, g_outcomes, guard_outcomes)
+	g_registry.mutation = false
+	g_registry.action = true
+	before_probe := g_outcomes
+	testing.expect(t, !test_perform_action(h, 11))
+	testing.expect_value(t, g_outcomes, before_probe)
+	g_registry.action = false
+	_, pres = poll(h)
+	testing.expect_value(t, pres, Result.Empty)
+	testing.expect(t, test_perform_action(h, 11))
+	testing.expect(t, test_perform_action(h, 13))
+	ev, pres = poll(h)
+	testing.expect_value(t, pres, Result.Ok)
+	testing.expect_value(t, ev, Event{h, 1, 11})
+	ev, pres = poll(h)
+	testing.expect_value(t, pres, Result.Ok)
+	testing.expect_value(t, ev, Event{h, 1, 13})
 	_, pres = poll(h)
 	testing.expect_value(t, pres, Result.Empty)
 

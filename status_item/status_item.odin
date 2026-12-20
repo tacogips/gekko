@@ -276,3 +276,9 @@ pump_once :: proc(timeout_ms: int) -> (Pump_Status, Result) {
 	intrinsics.objc_send(nil, app, "updateWindows")
 	return .Dispatched, .Ok
 }
+
+when ODIN_TEST {
+	test_perform_action :: proc(h: Handle, id: u64) -> bool {
+		return test_perform_action_native(h, id)
+	}
+}

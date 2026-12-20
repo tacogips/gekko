@@ -733,3 +733,38 @@ existing_app :: proc() -> Id {
 	}
 	return (^Id)(p)^
 }
+
+when ODIN_TEST {
+	// Exercises only the installed action belonging to this live publication.
+	test_perform_action_native :: proc(h: Handle, id: u64) -> bool {
+		if !on_main() || st.busy(&g_registry, .Action) || id == 0 {
+			return false
+		}
+		s := st.slot_of(&g_registry, h)
+		if s == nil { return false }
+		g := &g_graphs[h.slot]
+		idx := -1
+		for i in 0 ..< s.nroutes {
+			r := s.routes[i]
+			if r.kind == .Action && r.id == id && r.enabled { idx = i; break }
+		}
+		if idx < 0 || g.item == nil || g.menu == nil || g.target == nil ||
+		   g.nrows != s.nroutes || g.rows[idx] == nil { return false }
+		pool := NS.AutoreleasePool.alloc()->init()
+		defer pool->drain()
+		if intrinsics.objc_send(Id, g.item, "menu") != g.menu ||
+		   int(intrinsics.objc_send(NS.Integer, g.menu, "numberOfItems")) != g.nrows ||
+		   intrinsics.objc_send(Id, g.menu, "itemAtIndex:", NS.Integer(idx)) != g.rows[idx] { return false }
+		row := g.rows[idx]
+		tok := token_slot(g.target)
+		if tok == nil || tok^ != (st.Token{h.slot, h.lifetime, s.revision}) ||
+		   !intrinsics.objc_send(bool, row, "isEnabled") ||
+		   intrinsics.objc_send(Id, row, "target") != g.target ||
+		   intrinsics.objc_send(NS.SEL, row, "action") != ObjC.sel_registerName("menuAction:") { return false }
+		count, revision := s.count, s.revision
+		intrinsics.objc_send(nil, g.menu, "performActionForItemAtIndex:", NS.Integer(idx))
+		s = st.slot_of(&g_registry, h)
+		return s != nil && s.revision == revision && s.count == count + 1 &&
+		       s.fifo[(s.head + s.count - 1) % st.MAX_EVENTS] == id
+	}
+}

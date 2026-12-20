@@ -120,6 +120,7 @@ IMPORTS = {
     "status_item/native.odin": {"base:intrinsics", "base:runtime", "core:mem", "state",
                                 "core:sys/darwin/Foundation", "core:sys/darwin/ObjectiveC"},
     "status_item/native_test.odin": {"base:intrinsics", "core:testing", "state", "core:sys/darwin/Foundation"},
+    "status_item/consumer_test/consumer_test.odin": {"core:testing", "core:thread", "../"},
     "status_item/example/main.odin": {"core:fmt", "core:mem", "core:os", "../"},
     "status_item/oracle/main.odin": {"core:fmt", "core:mem", "core:os", "core:strconv", "core:strings", "../state"},
     "status_item/replay/main.odin": {"core:encoding/json", "core:fmt", "core:mem", "core:os", "core:strings",
@@ -976,7 +977,7 @@ def gate_builds(h):
     (ok / "main.odin").write_text('package main\n\nimport si "gekko:status_item"\n\nmain :: proc() {\n\th: si.Handle\n\t_ = h\n}\n')
     common = ["-vet", "-o:none", f"-collection:gekko={REPO}"]
     h.run("negative-baseline", ["odin", "build", ok, *common, f"-out:{ok}/bin"])
-    for symbol in ("g_registry", "g_target_class"):
+    for symbol in ("g_registry", "g_target_class", "test_perform_action"):
         d = neg / symbol
         d.mkdir()
         (d / "main.odin").write_text(
@@ -985,7 +986,9 @@ def gate_builds(h):
         diag = [ln for ln in (out + err).splitlines() if "Error" in ln or "error" in ln]
         if not any(symbol in ln for ln in diag):
             raise Gate(f"negative {symbol}: no diagnostic naming the package-private symbol")
-        if not any(re.search(r"export|private|undeclared", ln) for ln in diag):
+        if not any(re.search(r"export|private|undeclared", ln) or
+                   (symbol == "test_perform_action" and
+                    f"'{symbol}' is not declared by 'si'" in ln) for ln in diag):
             raise Gate(f"negative {symbol}: the diagnostic is not a visibility rejection: {diag[:3]}")
 
 
@@ -1018,6 +1021,13 @@ def gate_tests(h):
             check_test_log(out + err, 1, f"test-native-{scenario}-{mode}")
             if scenario == "fresh_accessory":
                 bundled_accessory(h, exe, mode)
+        exe = fresh(h.run_dir / "bin" / f"consumer-{mode}")
+        h.run(f"build-consumer-{mode}",
+              odin_test_exe("status_item/consumer_test", mode, exe, None,
+                            ["-define:ODIN_TEST_INLINE=true"]), mode=mode)
+        check_otool(h, exe, f"consumer-{mode}", allow_appkit=True)
+        out, err = h.run(f"test-consumer-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
+        check_test_log(out + err, 1, f"test-consumer-{mode}")
         h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
 
 
