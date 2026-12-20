@@ -419,8 +419,8 @@ send_input :: proc(d: ^Demo) -> bool {
 		return false
 	}
 	at := [2]f64{61.25,87.5}
-	_, targeted := win.send_synthetic_scroll(w,-12,0,&at)
-	if !targeted || d.last_scroll.x != at.x || d.last_scroll.y != at.y || d.last_scroll.dx != 0 ||
+	_, targeted := win.send_synthetic_scroll(w,-12,0,&at,{.Command,.Shift})
+	if !targeted || d.last_scroll.modifiers != {.Command,.Shift} || d.last_scroll.x != at.x || d.last_scroll.y != at.y || d.last_scroll.dx != 0 ||
 	   !d.last_scroll.precise || d.last_scroll.dy >= 0 || win.synthetic_event(w) != nil {
 		fail("smoke: targeted scroll lost its coordinates or precision")
 		return false
@@ -438,7 +438,7 @@ send_input :: proc(d: ^Demo) -> bool {
 		return false
 	}
 	got := d.last_scroll
-	if got.dx != native.dx || got.dy != native.dy || got.precise != native.precise {
+	if got.modifiers != {} || got.dx != native.dx || got.dy != native.dy || got.precise != native.precise {
 		fail(fmt.tprintf("smoke: scroll callback (%v, %v, precise %v) differs from the native event (%v, %v, precise %v)", got.dx, got.dy, got.precise, native.dx, native.dy, native.precise))
 		return false
 	}

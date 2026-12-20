@@ -78,12 +78,19 @@ send_synthetic_mouse :: proc(w: ^Window, kind: Pointer_Kind, x, y: f64, through_
 	return true
 }
 
+// The order of Modifier matches the eight AppKit device-independent bits.
+// Replace any physical keyboard state captured at CG event creation.
+@(private)
+set_scroll_modifiers :: proc(event: CG.EventRef, modifiers: Modifiers) {
+	CG.EventSetFlags(event, transmute(CG.EventFlags)(u64(transmute(u8)modifiers) << 16))
+}
+
 // Creates a pixel-unit scroll event with distinct signed axes via CoreGraphics, wraps
 // it as an NSEvent and balances the CG reference. With no target this
 // sends scrollWheel: to this view. With a target it uses the scroll hook
 // at the specified logical point, independent of the current cursor.
 // The native deltas are returned for comparison with what the host received.
-send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32, at: ^[2]f64 = nil) -> (Synthetic_Scroll, bool) {
+send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32, at: ^[2]f64 = nil, modifiers: Modifiers = {}) -> (Synthetic_Scroll, bool) {
 	if w == nil {return {},false}
 	ns := &w.native_state
 	if ns.view == nil || !ns.bound {
@@ -94,10 +101,13 @@ send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32, at: ^[2]f64
 		return {}, false
 	}
 	defer CF.Release(auto_cast cg)
+	set_scroll_modifiers(cg, modifiers)
 	ev := AK.Event.eventWithCGEvent(cg)
 	if ev == nil {
 		return {}, false
 	}
+	flags := transmute(u64)ev->modifierFlags()
+	if modifiers_from_flags(flags) != modifiers {return {},false}
 	native := Synthetic_Scroll {
 		dx      = f64(ev->scrollingDeltaX()),
 		dy      = f64(ev->scrollingDeltaY()),
@@ -116,6 +126,7 @@ send_synthetic_scroll :: proc(w: ^Window, vertical, horizontal: i32, at: ^[2]f64
 		if !finite(at.x) || !finite(at.y) || w.hooks.scroll == nil {return native,false}
 		return native, window_deliver_scroll(w, {
 			x=at.x, y=at.y, dx=native.dx, dy=native.dy, precise=native.precise,
+			flags=flags, modifiers=modifiers_from_flags(flags),
 		})
 	}
 	intrinsics.objc_send(nil, ns.view, "scrollWheel:", ev)
