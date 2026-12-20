@@ -320,14 +320,8 @@ Polyline_Nearest :: struct {
  distance_sq: f64,
 }
 
-// nearest_on_polyline finds the closest point on an open polyline. Equal exact
-// distances select the earliest segment. Invalid inputs or a squared distance
-// that rounds to infinity return false. The input is borrowed read-only for
-// this call; no allocation is performed. Ordinary rounding, including underflow
-// to zero, is accepted. Stroke radius comparisons use the exact distance. Inputs must contain at least two finite
-// vertices and a finite query. Failure returns a zero result. The result is a copy.
-// The input is borrowed read-only for this call; no allocation is performed.
-nearest_on_polyline :: proc(vertices: []Point, query: Point) -> (Polyline_Nearest, bool) {
+@(private)
+picking_wide_nearest :: proc(vertices: []Point, query: Point) -> (Polyline_Nearest, bool) {
  best, index, valid := picking_scan(vertices, query)
  if !valid {return {}, false}
  result: Polyline_Nearest
@@ -353,12 +347,8 @@ nearest_on_polyline :: proc(vertices: []Point, query: Point) -> (Polyline_Neares
  return result, true
 }
 
-// hit_polyline_stroke tests the closed radius around an open polyline in
-// logical screen points. The tolerance must be finite and nonnegative. Fewer
-// than two vertices, nonfinite coordinates, or a winning squared distance
-// that rounds to infinity return false. The input is borrowed read-only for
-// this call; no allocation is performed.
-hit_polyline_stroke :: proc(vertices: []Point, query: Point, tolerance: f64) -> bool {
+@(private)
+picking_wide_hit :: proc(vertices: []Point, query: Point, tolerance: f64) -> bool {
  radius, valid := picking_decode(tolerance)
  if !valid || radius.negative {return false}
  best, _, scan_ok := picking_scan(vertices, query)
