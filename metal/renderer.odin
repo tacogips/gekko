@@ -32,6 +32,7 @@ Renderer :: struct {
 	device:   ^MTL.Device,
 	queue:    ^MTL.CommandQueue,
 	pipeline: ^MTL.RenderPipelineState,
+	triangle_pipeline: ^MTL.RenderPipelineState,
 }
 
 PIXEL_FORMAT :: MTL.PixelFormat.BGRA8Unorm
@@ -81,9 +82,11 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 
 	vfn := library->newFunctionWithName(NS.AT("quad_vertex")) // +1
 	ffn := library->newFunctionWithName(NS.AT("quad_fragment")) // +1
+	tvfn := library->newFunctionWithName(NS.AT("triangle_vertex"))
 	library->release()
-	if vfn == nil || ffn == nil {
+	if vfn == nil || tvfn == nil || ffn == nil {
 		if vfn != nil {vfn->release()}
+		if tvfn != nil {tvfn->release()}
 		if ffn != nil {ffn->release()}
 		queue->release()
 		device->release()
@@ -92,6 +95,7 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 
 	desc := MTL.RenderPipelineDescriptor.alloc()->init() // +1
 	if desc == nil {
+		tvfn->release()
 		vfn->release()
 		ffn->release()
 		queue->release()
@@ -113,10 +117,17 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 
 	pipe_err: ^NS.Error
 	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err) // +1
+	triangle_pipeline: ^MTL.RenderPipelineState
+	if pipeline != nil {
+		desc->setVertexFunction(tvfn)
+		triangle_pipeline = device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
+	}
 	desc->release()
+	tvfn->release()
 	vfn->release()
 	ffn->release()
-	if pipeline == nil {
+	if pipeline == nil || triangle_pipeline == nil {
+		if pipeline != nil {pipeline->release()}
 		msg := fmt.aprintf("stage pipeline: %s", ns_error_text(pipe_err), allocator = allocator)
 		queue->release()
 		device->release()
@@ -126,6 +137,7 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 	r.device = device
 	r.queue = queue
 	r.pipeline = pipeline
+	r.triangle_pipeline = triangle_pipeline
 	r.state = .Ready
 	return ""
 }
@@ -145,6 +157,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 			cmd->waitUntilCompleted()
 		}
 	}
+	if r.triangle_pipeline != nil {r.triangle_pipeline->release()}
 	if r.pipeline != nil {r.pipeline->release()}
 	if r.queue != nil {r.queue->release()}
 	if r.device != nil {r.device->release()}
@@ -302,4 +315,81 @@ emit_quads :: proc(
 		}
 		remaining = remaining[consumed:]
 	}
+}
+
+// Inline triangle records match TriangleConstants in the shader.
+Triangle_Constants :: struct #align (16) {
+    xy01: [4]f32,
+    xy2: [4]f32,
+    color: [4]f32,
+}
+TRIANGLE_BATCH_CAPACITY :: 85
+#assert(size_of(Triangle_Constants) == 48)
+#assert(offset_of(Triangle_Constants, color) == 32)
+#assert(size_of([TRIANGLE_BATCH_CAPACITY]Triangle_Constants) == 4080)
+#assert(size_of([TRIANGLE_BATCH_CAPACITY + 1]Triangle_Constants) > 4096)
+
+// Validate the borrowed stream before modifying a render pass.
+triangles_valid :: proc(r: ^Renderer, triangles: []Triangle, quad_count, w, h: int) -> bool {
+    if len(triangles) == 0 {return true}
+    if r == nil || r.state != .Ready || r.triangle_pipeline == nil || quad_count < 0 || w <= 0 || h <= 0 {return false}
+    previous := 0
+    for t in triangles {
+        b := t.scissor
+        if t.quad_count < previous || t.quad_count > quad_count || b.left < 0 || b.top < 0 || b.left >= b.right || b.top >= b.bottom || b.right > w || b.bottom > h {return false}
+        previous = t.quad_count
+    }
+    return true
+}
+
+// Optional module-local observation of the arguments passed to Metal.
+@(private)
+Triangle_Probe :: struct {
+    draws: int,
+    upload_bytes: [128]int,
+    vertices: [128]int,
+    instances: [128]int,
+}
+
+// Caller validates the stream and owns the active encoder and viewport.
+emit_ordered :: proc(r: ^Renderer, enc: ^MTL.RenderCommandEncoder, logical: [2]f64, pixels: [2]int, quads: []Quad, triangles: []Triangle, stats: ^Encode_Stats, probe: ^Triangle_Probe = nil) {
+    if len(triangles) == 0 {emit_quads(r, enc, logical, pixels, quads, stats); return}
+    qi, i := 0, 0
+    for i < len(triangles) {
+        index := triangles[i].quad_count
+        if index > qi {
+            enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(pixels.x), NS.UInteger(pixels.y)})
+            emit_quads(r, enc, logical, pixels, quads[qi:index], stats)
+            qi = index
+        }
+        box := triangles[i].scissor
+        enc->setScissorRect(MTL.ScissorRect{NS.UInteger(box.left), NS.UInteger(box.top), NS.UInteger(box.right-box.left), NS.UInteger(box.bottom-box.top)})
+        enc->setRenderPipelineState(r.triangle_pipeline)
+        batch: [TRIANGLE_BATCH_CAPACITY]Triangle_Constants = ---
+        n := 0
+        for i < len(triangles) && n < TRIANGLE_BATCH_CAPACITY {
+            t := triangles[i]
+            if t.quad_count != index || t.scissor != box {break}
+            batch[n] = {xy01 = {t.vertices[0].x, t.vertices[0].y, t.vertices[1].x, t.vertices[1].y}, xy2 = {t.vertices[2].x, t.vertices[2].y, 0, 0}, color = t.rgba}
+            n += 1
+            i += 1
+        }
+        bytes := n * size_of(Triangle_Constants)
+        upload := ([^]byte)(&batch[0])[:bytes]
+        vertices := 3
+        instances := NS.UInteger(n)
+        enc->setVertexBytes(upload, 0)
+        enc->drawPrimitives(.Triangle, 0, NS.UInteger(vertices), instances)
+        if probe != nil {
+            if probe.draws < len(probe.upload_bytes) {
+                probe.upload_bytes[probe.draws] = len(upload)
+                probe.vertices[probe.draws] = vertices
+                probe.instances[probe.draws] = int(instances)
+            }
+            probe.draws += 1
+        }
+        if stats != nil {stats.draws += 1; stats.visible += u64(n); stats.bytes += u64(bytes)}
+    }
+    enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(pixels.x), NS.UInteger(pixels.y)})
+    emit_quads(r, enc, logical, pixels, quads[qi:], stats)
 }

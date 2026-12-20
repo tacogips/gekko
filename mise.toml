@@ -128,7 +128,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -155,12 +155,7 @@ run = [
 [tasks."verify:scene"]
 description = "Explore the finite focus, capture and hit testing model with TLC"
 depends = ["build:raven"]
-run = """
-root=$(pwd)
-mkdir -p .raven/scene-tlc
-cd .raven/scene-tlc
-"$root/.raven/raven" quint verify "$root/ui/scene.qnt" --backend tlc --max-steps 4 --invariant safe
-"""
+run = ".raven/raven quint verify ui/scene.qnt --backend tlc --max-steps 4 --invariant safe"
 
 [tasks."test:bridge"]
 depends = ["build:raven"]
@@ -352,3 +347,18 @@ sh tests/accessibility/verify_press.sh
 odin build tests/accessibility/panel -define:AX_TEST_POSTS=true -out:"$RAVEN_RUN_DIR/accessibility-panel"
 python3 -B -c 'import os, subprocess; subprocess.run([os.path.join(os.environ["RAVEN_RUN_DIR"], "accessibility-panel")], timeout=25, check=True)'
 '''
+
+[tasks."verify:triangles"]
+depends = ["build:raven"]
+run = ".raven/raven lean prove ui/TriangleSchedule.lean"
+
+[tasks."test:triangles"]
+depends = ["verify:triangles", "test:ui", "test:bridge", "test:metal", "test:scene-paint"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  "odin test metal -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/triangle-metal-speed",
+  "odin build tests/triangle_consumer -vet -debug -o:none -out:.raven/triangle-consumer-debug",
+  ".raven/triangle-consumer-debug",
+  "odin build tests/triangle_consumer -vet -o:speed -out:.raven/triangle-consumer-speed",
+  ".raven/triangle-consumer-speed",
+]

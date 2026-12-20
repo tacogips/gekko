@@ -146,3 +146,24 @@ commits and presents the command buffer. Release prepared paths with
 
 Run `mise run test:paths` on a Metal-capable Mac for the Raven proof audit,
 geometry tests and offscreen comparisons with a CPU reference.
+
+### Filled triangles
+
+`ui.add_triangle` submits a solid fill in the current frame. Vertices use absolute
+logical view coordinates, with the origin at the top left. Colors use straight RGBA.
+For a canvas embedded at `(x, y)`, add that origin to each vertex and use the
+clip stack to restrict painting:
+
+```odin
+ui.begin_frame(&window, {0, 0, width, height})
+ui.push_clip(&window, {x, y, canvas_width, canvas_height})
+ui.add_triangle(&window, {x + 4, y + 4}, {x + 40, y + 4},
+                {x + 4, y + 40}, {1, 0, 0, 1})
+ui.pop_clip(&window)
+scene, err := ui.commit_frame(&window)
+```
+
+Check the returned frame errors in production. Fills paint in submission order;
+labels paint afterward. Degenerate triangles produce no paint. A triangle can be
+accepted into a scene but rejected at capture or draw if its coordinates cannot be
+represented safely for that target extent.

@@ -562,6 +562,7 @@ expect_rejected :: proc(
 	want: Error,
 	queue: ^MTL.CommandQueue,
 	override := "",
+	triangles: []metal.Triangle = nil,
 ) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
@@ -588,7 +589,7 @@ expect_rejected :: proc(
 	cmd := queue->commandBuffer()
 	if !testing.expect(t, cmd != nil, "command buffer") {return}
 
-	err := encode_composite(p, cmd, rpd, lsize, quads, draws, clear)
+	err := encode_composite(p, cmd, rpd, lsize, quads, draws, clear, triangles)
 	testing.expectf(t, err == want, "%s: got %v want %v", name, err, want)
 	testing.expectf(t, att->texture() == tg.tex, "%s: texture binding changed", name)
 	testing.expectf(t, att->loadAction() == .Load, "%s: load action changed", name)
@@ -1110,4 +1111,19 @@ composite_flat_shader_and_scissor_edge_cases :: proc(t: ^testing.T) {
 		expect_matches_model(t, rname, rfused, rmodel, 2)
 		testing.expectf(t, images_differ(fused, rfused), "%dx: reversed edge-case draws must differ", factor)
 	}
+}
+
+@(test)
+composite_rejects_stale_triangle_scissor :: proc(t: ^testing.T) {
+	g: Gpu
+	if !gpu_init(t, &g) {return}
+	defer gpu_destroy(&g)
+	tg: Target
+	if !target_init(t, &g, &tg, 16, 16) {return}
+	defer target_destroy(&tg)
+	sentinel, ok := seed_sentinel(t, &g, &tg)
+	if !ok {return}
+	defer image_destroy(&sentinel)
+	triangles := [1]metal.Triangle{{scissor = {0, 0, 32, 32}}}
+	expect_rejected(t, &tg, &sentinel, "stale triangle scissor", &g.painter, {16, 16}, nil, nil, {0, 0, 0, 1}, .Bad_Input, g.renderer.queue, "", triangles[:])
 }

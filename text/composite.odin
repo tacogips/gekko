@@ -37,6 +37,7 @@ encode_composite :: proc(
 	quads: []metal.Quad,
 	draws: []Draw,
 	clear: MTL.ClearColor,
+	triangles: []metal.Triangle = nil,
 ) -> Error {
 	if p == nil || !p.ready || p.pipeline == nil || p.renderer == nil {
 		return .Not_Ready
@@ -118,6 +119,10 @@ encode_composite :: proc(
 		return perr
 	}
 
+	if !metal.triangles_valid(r, triangles, len(quads), w, h) {
+		return .Bad_Input
+	}
+
 	// Nothing below can fail except encoder creation. Remember the caller's values so
 	// that failure leaves the descriptor as it was.
 	prev_load := att->loadAction()
@@ -136,7 +141,7 @@ encode_composite :: proc(
 	defer enc->endEncoding()
 
 	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	metal.emit_quads(r, enc, logical_size, {w, h}, quads, nil)
+	metal.emit_ordered(r, enc, logical_size, {w, h}, quads, triangles, nil)
 	if visible_sprites > 0 {
 		tail := draws[tail_start:] if visible_sprites > saved_count else nil
 		emit_sprites(p, enc, logical_size, {w, h}, scale, &consts_buf, &binds_buf, saved_count, tail)

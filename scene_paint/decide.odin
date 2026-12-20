@@ -58,6 +58,7 @@ Facts :: struct {
 	labels_over:         bool,
 	project_closed:      bool,
 	project_short:       bool,
+	project_triangle_bad: bool,
 	label_scale:         bool, // 6
 	labels:              Error,
 }
@@ -99,6 +100,8 @@ first_failure :: proc(f: Facts) -> Error {
 		return .Capacity
 	case f.project_closed:
 		return .Not_Ready
+	case f.project_triangle_bad:
+		return .Bad_Input
 	case f.project_short:
 		return .Capacity
 	case f.label_scale:
@@ -192,7 +195,7 @@ capture_axis :: proc(dim, scale: f64) -> (px: int, ok: bool) {
 
 @(private)
 Plan :: struct {
-	quads, draws, slots, active, next, label_slot, staged: int, // byte offsets
+	quads, draws, slots, active, next, label_slot, staged, triangles: int, // byte offsets
 	total:                                                  int,
 }
 
@@ -246,6 +249,7 @@ plan_storage :: proc(header, quad_size, draw_size, slot_size, max_quads, max_lab
 	if !next_region(&cursor, &p.next, max_labels, size_of(int)) {return {}, false}
 	if !next_region(&cursor, &p.label_slot, max_labels, size_of(int)) {return {}, false}
 	if !next_region(&cursor, &p.staged, max_labels, size_of(int)) {return {}, false}
+	if !next_region(&cursor, &p.triangles, max_quads, size_of(metal.Triangle)) {return {}, false}
 	total, k4 := align_ok(cursor, 16)
 	if !k4 {return {}, false}
 	p.total = total

@@ -34,3 +34,18 @@ vertex VertexOut quad_vertex(uint vid [[vertex_id]],
 fragment float4 quad_fragment(VertexOut in [[stage_in]]) {
     return in.color;
 }
+
+struct TriangleConstants {
+    float4 xy01;
+    float4 xy2;
+    float4 color;
+};
+vertex VertexOut triangle_vertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                                 constant TriangleConstants *records [[buffer(0)]]) {
+    constant TriangleConstants &t = records[iid];
+    float2 p = vid == 0 ? t.xy01.xy : (vid == 1 ? t.xy01.zw : t.xy2.xy);
+    VertexOut out;
+    out.position = float4(p, 0.0, 1.0);
+    out.color = t.color;
+    return out;
+}

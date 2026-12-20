@@ -59,6 +59,9 @@ module scene {
     else if (v == 6) (if (inX(c)) 0 else if (inB(c)) 2 else if (inA(c)) 1 else 0)
     else (if (inB(c)) 2 else if (inA(c)) 1 else 0)
 
+  // Triangle is a clipped decoration and does not participate in picking.
+  pure def hitWithTriangle(v: int, c: int): int = hitAt(v, c)
+
   pure def reg(v: int, id: int): bool =
     if (id == 1) v >= 1 and v <= 6
     else if (id == 2) v == 1 or v == 2 or v == 4 or v == 5 or v == 6
@@ -121,7 +124,7 @@ module scene {
     frameKind' = r.v,
     cap' = r.c,
     foc' = r.f,
-    hit' = hitAt(r.v, coord(probeIdx(o, a))),
+    hit' = hitWithTriangle(r.v, coord(probeIdx(o, a))),
     n' = r.es.length(),
     k0' = slot(r.es, 0)._1,
     i0' = slot(r.es, 0)._2,

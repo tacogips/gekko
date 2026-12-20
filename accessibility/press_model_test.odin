@@ -1,4 +1,5 @@
 #+feature dynamic-literals
+#+test
 package accessibility
 
 import "core:testing"
@@ -161,4 +162,7 @@ press_raven_replay :: proc(t: ^testing.T) {
   count += 1
  }
  testing.expect(t, count == 256 && disabled && stale && last_slot && full)
+ if count == 256 && disabled && stale && last_slot && full {
+  fmt.println("press replay succeeded: 256 traces and all coverage cases")
+ }
 }

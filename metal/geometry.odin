@@ -104,3 +104,11 @@ ndc_x :: proc(p, w: int) -> f32 {
 ndc_y :: proc(p, h: int) -> f32 {
 	return 1 - 2 * f32(p) / f32(h)
 }
+
+// CPU-side ordered triangle record, in normalized device coordinates.
+Triangle :: struct {
+	vertices: [3][2]f32,
+	rgba: [4]f32,
+	scissor: Pixel_Box,
+	quad_count: int,
+}

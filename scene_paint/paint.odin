@@ -141,6 +141,7 @@ State :: struct {
 	max_quads:      int,
 	max_labels:     int,
 	quads:          []metal.Quad,
+	triangles:      []metal.Triangle,
 	draws:          []txt.Draw,
 	slots:          []Slot,
 	active:         []int,
@@ -182,6 +183,7 @@ Request :: struct {
 	pw, ph:  int,
 	scale:   [2]f64,
 	nquads:  int,
+	ntriangles: int,
 	layout:  Layout,
 	clear:   MTL.ClearColor,
 }
@@ -222,6 +224,7 @@ init :: proc(p: ^Painter, config: Config, allocator := context.allocator) -> Err
 	st.max_quads = config.max_quads
 	st.max_labels = config.max_labels
 	st.quads = region(raw, plan.quads, metal.Quad, config.max_quads)
+	st.triangles = region(raw, plan.triangles, metal.Triangle, config.max_quads)
 	st.draws = region(raw, plan.draws, txt.Draw, config.max_labels)
 	st.slots = region(raw, plan.slots, Slot, 2 * config.max_labels)
 	st.active = region(raw, plan.active, int, config.max_labels)
@@ -390,9 +393,10 @@ admit :: proc(p: ^Painter, scene: Scene, frame: ^window.Frame, req: ^Request) ->
 	if e := first_failure(f); e != .None {
 		return e
 	}
-	nq, perr := bridge.project(w, st.quads)
+	nq, nt, perr := bridge.project_mixed(w, lw, lh, pw, ph, st.quads, st.triangles)
 	f.project_closed = perr == .Closed
-	f.project_short = perr == .Short_Output
+	f.project_triangle_bad = perr == .Unsupported_Triangle
+	f.project_short = perr == .Short_Output || nq > st.max_quads || nt > st.max_quads - nq
 	if e := first_failure(f); e != .None {
 		return e
 	}
@@ -416,6 +420,7 @@ admit :: proc(p: ^Painter, scene: Scene, frame: ^window.Frame, req: ^Request) ->
 		ph     = ph,
 		scale  = scale,
 		nquads = nq,
+		ntriangles = nt,
 		layout = req.layout,
 		clear  = MTL.ClearColor{f64(c[0]) * f64(c[3]), f64(c[1]) * f64(c[3]), f64(c[2]) * f64(c[3]), f64(c[3])},
 	}
@@ -842,7 +847,7 @@ encode_scene :: proc(
 	if hook_fire(.Encode) {
 		return .Metal
 	}
-	te := txt.encode_composite(&st.tp, cmd, rpd, {req.lw, req.lh}, st.quads[:req.nquads], st.draws[:nd], req.clear)
+	te := txt.encode_composite(&st.tp, cmd, rpd, {req.lw, req.lh}, st.quads[:req.nquads], st.draws[:nd], req.clear, st.triangles[:req.ntriangles])
 	if te != .None {
 		return map_text_error(te)
 	}

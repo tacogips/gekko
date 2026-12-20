@@ -76,6 +76,9 @@ build_scene :: proc(w: ^ui.Window, kind: int) -> ui.Frame_Error {
 	case: e = .Invalid_Rect
 	}
 	if e != .None {return e}
+	if e := ui.push_clip(w, ui.Rect{1, 1, 4, 4}); e != .None {return e}
+	if e := ui.add_triangle(w, ui.Point{0, 0}, ui.Point{6, 0}, ui.Point{0, 6}, ui.Color{0, 1, 0, 0.25}); e != .None {return e}
+	if e := ui.pop_clip(w); e != .None {return e}
 	return ui.add_decoration(w, VIEWPORT, .Overlay, ui.Color{0, 1, 0, 0.25})
 }
 

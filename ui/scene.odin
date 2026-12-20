@@ -27,7 +27,12 @@ Command_Kind :: enum u8 {
 	Target, // picked, nonzero unique ID
 }
 
+Decoration_Shape :: enum u8 { Rectangle, Triangle }
+
 Command :: struct {
+	shape: Decoration_Shape,
+	vertices: [3]Point,
+	triangle_bounds: Bounds,
 	kind:      Command_Kind,
 	mode:      Hit_Mode,
 	focusable: bool,
@@ -279,6 +284,30 @@ append_command :: proc(w: ^Window, c: Command) -> Frame_Error {
 
 add_decoration :: proc(w: ^Window, r: Rect, mode: Hit_Mode, color: Color) -> Frame_Error {
 	return append_command(w, Command{kind = .Decoration, mode = mode, rect = r, color = color})
+}
+
+// Vertices are absolute logical view coordinates. Degenerate triangles paint nothing.
+add_triangle :: proc(w: ^Window, a, b, c: Point, color: Color) -> Frame_Error {
+	if e := builder_ready(w); e != .None {return e}
+	if !point_finite(a) || !point_finite(b) || !point_finite(c) {
+		return invalidate(w, .Invalid_Rect)
+	}
+	orientation := triangle_orientation(a, b, c)
+	if orientation == 0 {return .None}
+	v := [3]Point{a, b, c}
+	if orientation < 0 {v[1], v[2] = v[2], v[1]}
+	start := 0
+	for i in 1..<3 {
+		if v[i].x < v[start].x || (v[i].x == v[start].x && v[i].y < v[start].y) {start = i}
+	}
+	v = [3]Point{v[start], v[(start+1)%3], v[(start+2)%3]}
+	x0 := min(a.x, min(b.x, c.x)); x1 := max(a.x, max(b.x, c.x))
+	y0 := min(a.y, min(b.y, c.y)); y1 := max(a.y, max(b.y, c.y))
+	// The exact extrema remain available even when a finite f32 extent cannot represent their span.
+	width := f32(min(f64(x1)-f64(x0), f64(F32_MAX)))
+	height := f32(min(f64(y1)-f64(y0), f64(F32_MAX)))
+	return append_command(w, Command{kind = .Decoration, shape = .Triangle, vertices = v,
+		triangle_bounds = Bounds{x0, y0, x1, y1}, rect = Rect{x0, y0, width, height}, color = color})
 }
 
 add_blocker :: proc(w: ^Window, r: Rect, mode: Hit_Mode, color: Color) -> Frame_Error {
