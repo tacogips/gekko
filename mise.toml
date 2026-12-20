@@ -337,3 +337,18 @@ odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:
 description = "Verify window capture layout, lifecycle models and native readback"
 depends = ["build:raven"]
 run = "python -B tests/window_capture/check.py"
+
+[tasks."verify:accessibility"]
+description = "Verify accessibility dependencies, press behavior, and native panel"
+depends = ["build:raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = '''
+set -eu
+export TMPDIR="$RAVEN_RUN_DIR" TMP="$RAVEN_RUN_DIR" TEMP="$RAVEN_RUN_DIR"
+python -B .agents/skills/odin-package-design/scripts/deps.py accessibility --require window --forbid bridge
+sh tests/accessibility/boundary/check.sh
+odin test accessibility -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:"$RAVEN_RUN_DIR/accessibility-tests"
+sh tests/accessibility/verify_press.sh
+odin build tests/accessibility/panel -define:AX_TEST_POSTS=true -out:"$RAVEN_RUN_DIR/accessibility-panel"
+python3 -B -c 'import os, subprocess; subprocess.run([os.path.join(os.environ["RAVEN_RUN_DIR"], "accessibility-panel")], timeout=25, check=True)'
+'''
