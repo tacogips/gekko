@@ -27,11 +27,13 @@ or incomplete record is missing evidence. Scratch space lives under
 `$ODIN_BUILD_ROOT/<checkout>-<hash>/run.*` and only that run directory is removed on exit.
 """
 
+import errno
 import hashlib
 import json
 import os
 import platform
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -117,6 +119,171 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def child_exited(pid):
+    result = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    return (result is not None and result.si_pid == pid and
+            result.si_code in (os.CLD_EXITED, os.CLD_KILLED, os.CLD_DUMPED))
+
+
+def kill_owned_group(pid):
+    """Signal the group; tolerate Darwin EPERM only when no live member remains."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError as error:
+        if (sys.platform != "darwin" or error.errno != errno.EPERM):
+            raise
+        try:
+            if not child_exited(pid):
+                raise error
+            result = subprocess.run(
+                ["/bin/ps", "-axo", "pgid=,pid=,state="],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2, check=True,
+                text=True,
+            )
+            if not result.stdout.strip():
+                raise error
+            members = []
+            for line in result.stdout.splitlines():
+                fields = line.split()
+                if (len(fields) != 3 or not fields[0].isdigit() or
+                        not fields[1].isdigit()):
+                    raise error
+                if int(fields[0]) == pid:
+                    members.append((int(fields[1]), fields[2]))
+            if len(members) > 1 or any(member_pid != pid or not state.startswith("Z") for member_pid, state in members):
+                raise error
+        except (OSError, subprocess.SubprocessError, UnicodeError, ValueError) as inspection_error:
+            if inspection_error is error:
+                raise
+            raise error from inspection_error
+
+
+class ContractInterrupted(Exception):
+    def __init__(self, signum, stdout, stderr, returncode=None):
+        self.signum, self.stdout, self.stderr = signum, stdout, stderr
+        self.returncode = returncode
+
+
+def cleanup_owned_session(leader):
+    """Stop remaining members while the unreaped leader reserves the session ID."""
+    if leader == os.getsid(0):
+        raise OSError("refusing to clean our own session")
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            result = subprocess.run(["/bin/ps", "-axo", "pid="], stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, timeout=2, check=True)
+        except (subprocess.SubprocessError, UnicodeError) as exc:
+            raise OSError("cannot inspect owned session") from exc
+        fields = result.stdout.split()
+        if not fields or any(not field.isdigit() for field in fields):
+            raise OSError("invalid process listing")
+        survivors = []
+        for field in fields:
+            pid = int(field)
+            if pid == leader or pid <= 1:
+                continue
+            try:
+                if os.getsid(pid) == leader:
+                    survivors.append(pid)
+            except ProcessLookupError:
+                continue
+        if not survivors:
+            return
+        for pid in survivors:
+            try:
+                if os.getsid(pid) == leader:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if time.monotonic() >= deadline:
+            raise OSError("owned session members did not disappear")
+        time.sleep(0.05)
+
+
+def run_contract_suite(argv, cwd, env, timeout):
+    """Keep the suite leader unreaped until its entire process group is stopped."""
+    with tempfile.TemporaryFile(dir=env.get("TMPDIR")) as out, tempfile.TemporaryFile(dir=env.get("TMPDIR")) as err:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=err, start_new_session=True)
+        expired = False
+        received = None
+        cleanup_error = None
+        previous = {}
+        def interrupt(signum, _frame):
+            nonlocal received
+            if received is None:
+                received = signum
+        try:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous[signum] = signal.signal(signum, interrupt)
+            deadline = time.monotonic() + timeout
+            while not child_exited(proc.pid):
+                if received is not None:
+                    break
+                if time.monotonic() >= deadline:
+                    expired = True
+                    break
+                time.sleep(0.05)
+        finally:
+            try:
+                if expired or received is not None:
+                    try:
+                        os.kill(proc.pid, signal.SIGTERM)
+                        # A stopped leader cannot process termination until resumed.
+                        os.kill(proc.pid, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                    except OSError as exc:
+                        cleanup_error = exc
+                    # Allow nested owned helpers to finish their bounded cleanup.
+                    deadline = time.monotonic() + 45
+                    while not child_exited(proc.pid) and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                try:
+                    kill_owned_group(proc.pid)
+                except ProcessLookupError:
+                    pass
+                except OSError as exc:
+                    if cleanup_error is None:
+                        cleanup_error = exc
+                try:
+                    if not child_exited(proc.pid):
+                        proc.kill()
+                    deadline = time.monotonic() + 5
+                    while not child_exited(proc.pid):
+                        if time.monotonic() >= deadline:
+                            raise OSError("suite leader did not exit")
+                        time.sleep(0.05)
+                    cleanup_owned_session(proc.pid)
+                except OSError as exc:
+                    if cleanup_error is None:
+                        cleanup_error = exc
+            finally:
+                try:
+                    proc.kill() if not child_exited(proc.pid) else None
+                except ProcessLookupError:
+                    pass
+                finally:
+                    proc.wait()
+                    for signum, handler in previous.items():
+                        signal.signal(signum, handler)
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+        if cleanup_error is not None:
+            cleanup_error.stdout, cleanup_error.stderr = stdout, stderr
+            cleanup_error.returncode = proc.returncode
+            raise cleanup_error
+        if expired:
+            error = subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr)
+            error.returncode = proc.returncode
+            raise error
+        if received is not None:
+            raise ContractInterrupted(received, stdout, stderr, proc.returncode)
+        return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
 class Harness:
     def __init__(self):
         self.started = time.time()
@@ -195,10 +362,18 @@ class Harness:
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         began = time.time()
+        actual_returncode = None
+        cleanup_failed = False
+        interrupted = None
+        timed_out = False
         try:
-            done = subprocess.run(argv, cwd=cwd or REPO, env=env or self.env, capture_output=True,
-                                  timeout=timeout)
+            if name == "background-smoke-contract":
+                done = run_contract_suite(argv, cwd or REPO, env or self.env, timeout)
+            else:
+                done = subprocess.run(argv, cwd=cwd or REPO, env=env or self.env, capture_output=True,
+                                      timeout=timeout)
             rc = done.returncode
+            actual_returncode = rc
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
             if stdout_to is not None:
@@ -206,18 +381,40 @@ class Harness:
                 combined = err
             else:
                 combined = out + err
-        except subprocess.TimeoutExpired:
-            rc, combined = 124, f"timeout after {timeout}s\n"
+        except OSError as exc:
+            if not hasattr(exc, "returncode"):
+                raise
+            cleanup_failed = True
+            rc = exc.returncode
+            actual_returncode = exc.returncode
+            combined = (exc.stdout + exc.stderr).decode("utf-8", "replace") + f"\ncleanup error: {exc}\n"
+        except ContractInterrupted as exc:
+            interrupted = 128 + exc.signum
+            actual_returncode = exc.returncode
+            rc = 128 + exc.signum
+            combined = (exc.stdout + exc.stderr).decode("utf-8", "replace") + "\ninterrupted\n"
+        except subprocess.TimeoutExpired as exc:
+            timed_out = True
+            def decode_partial(value):
+                return value.decode("utf-8", "replace") if isinstance(value, bytes) else (value or "")
+            actual_returncode = getattr(exc, "returncode", None)
+            rc = 124
+            combined = decode_partial(exc.stdout) + decode_partial(exc.stderr) + f"\ntimeout after {timeout}s\n"
         with open(log, "w") as f:
             f.write("$ " + " ".join(argv) + "\n")
             f.write(f"# mode={mode} seed={seed} expect_fail={expect_fail}\n")
             f.write(combined)
-            f.write(f"\n--- EXIT {rc} ---\n")
+            f.write(f"\n--- PROCESS EXIT {actual_returncode} ---\n")
+            f.write(f"--- EXIT {rc} ---\n")
         record = {"name": name, "argv": argv, "mode": mode, "seed": seed, "log": str(log), "exit": rc,
-                  "expected_failure": expect_fail, "seconds": round(time.time() - began, 2)}
+                  "process_exit": actual_returncode, "expected_failure": expect_fail, "seconds": round(time.time() - began, 2)}
         self.commands.append(record)
         self.note_index(f"LOG {name} exit={rc} expected_failure={expect_fail} {log}")
-        if rc == 124:
+        if cleanup_failed:
+            raise Gate(f"{name}: cleanup error, log {log}")
+        if interrupted is not None:
+            raise SystemExit(interrupted)
+        if timed_out or rc == 124:
             raise Gate(f"{name}: timeout, log {log}")
         if (rc != 0) != expect_fail:
             raise Gate(f"{name}: exit {rc} (expected {'failure' if expect_fail else 'success'}), log {log}")
@@ -225,9 +422,10 @@ class Harness:
             raise Gate(f"{name}: incomplete log {log}")
         return combined
 
-    def finish(self, ok, error):
+    def finish(self, ok, error, exit_status=None):
+        status = (0 if ok else 1) if exit_status is None else exit_status
         manifest = {
-            "run": self.run_id, "overall_exit": 0 if ok else 1, "error": error, "started": self.started,
+            "run": self.run_id, "overall_exit": status, "error": error, "started": self.started,
             "finished": time.time(), "evidence": str(self.evidence), "versions": self.notes.get("versions", {}),
             "seed": RANDOM_SEED, "coverage": self.coverage, "notes": self.notes, "commands": self.commands,
             "log_index": str(self.index), "complete": True,
@@ -236,8 +434,8 @@ class Harness:
         }
         self.manifest.write_text(json.dumps(manifest, indent=1))
         shutil.rmtree(self.run_tmp, ignore_errors=True)
-        self.note_index(f"STATUS finished run={self.run_id} exit={0 if ok else 1}")
-        self.note_index(f"COMPLETE run={self.run_id} exit={0 if ok else 1} commands={len(self.commands)}")
+        self.note_index(f"STATUS finished run={self.run_id} exit={status}")
+        self.note_index(f"COMPLETE run={self.run_id} exit={status} commands={len(self.commands)}")
 
 
 # ---- hygiene ---------------------------------------------------------------------------------
@@ -448,15 +646,26 @@ def fresh(path):
     return path
 
 
+APPLE_LOG_PREFIX = r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} "
+
+
+def banner_pattern(process):
+    return re.compile(r"(?m)^(?:" + APPLE_LOG_PREFIX + re.escape(process) +
+                      r"\[[0-9]+:[0-9]+\] )?Metal API Validation Enabled[ \t]*\r?$")
+
+
+BANNER = banner_pattern("smoke")
+
+
 def scrub_banner(text):
-    return re.sub(r"(?m)^.*\bMetal API Validation Enabled\s*$\n?", "", text)
+    return BANNER.sub("", text)
 
 
 def check_test_log(log, expected, label):
     m = re.search(r"Finished (\d+) tests?", log)
     if not m or int(m.group(1)) != expected or int(m.group(1)) == 0:
         raise Gate(f"{label}: expected {expected} executed tests, saw {m.group(0) if m else None}")
-    scan = scrub_banner(log)
+    scan = banner_pattern(label).sub("", log)
     if re.search(r"(?i)memory leak|bad free|incorrect free|failed assertion|validation|mtldebug|skipp|leaked", scan):
         raise Gate(f"{label}: memory, validation or skip diagnostics in the log")
     if re.search(r"(?i)\b(was|were) not successful|test failed|tests failed", log):
@@ -597,7 +806,7 @@ def gate_builds(h):
         if not m or int(m.group(1)) == 0:
             raise Gate(f"consumer-{mode}: {m.group(0) if m else 'no CONSUMER line'}")
         h.coverage[f"consumer_checks_{mode}"] = int(m.group(1))
-        if re.search(r"(?i)failed assertion|validation|mtldebug", scrub_banner(out)):
+        if re.search(r"(?i)failed assertion|validation|mtldebug", banner_pattern(f"consumer-{mode}").sub("", out)):
             raise Gate(f"consumer-{mode}: Metal validation diagnostics")
     # Consumer source must not import native types.
     for path in (REPO / PKG / "consumer").glob("*.odin"):
@@ -735,7 +944,7 @@ def gate_tests_and_replay(h, oracle, traces):
             if kind == "directed" and not REQUIRED_OPS <= seen_ops:
                 raise Gate(f"replay-{kind}-{mode}: actions never replayed: {sorted(REQUIRED_OPS - seen_ops)}")
             check_replay_paths(out, files, f"replay-{kind}-{mode}")
-            if re.search(r"(?i)failed assertion|validation|mtldebug|leak|bad free", scrub_banner(out)):
+            if re.search(r"(?i)failed assertion|validation|mtldebug|leak|bad free", banner_pattern(exe.name).sub("", out)):
                 raise Gate(f"replay-{kind}-{mode}: validation or memory diagnostics")
             h.coverage[f"replayed_{kind}_{mode}"] = states
         replay_negatives(h, exe, traces["directed"][0], mode)
@@ -789,14 +998,212 @@ def machine_identity(h):
     return ident
 
 
+def run_smoke(h, exe, mode, timeout=120):
+    """Run the helper in an owned process group and validate its published evidence."""
+    import signal
+    name = f"smoke-run-{mode}"
+    root = h.evidence / name
+    h.counter += 1
+    log = h.evidence / "logs" / f"{h.counter:03d}-{name}.log"
+    argv = [sys.executable, "-B", f"{PKG}/background_smoke.py", str(exe), str(root)]
+    began = time.time()
+    timed_out = False
+    rc = None
+    failure = None
+    with log.open("wb") as output:
+        output.write(("$ " + " ".join(argv) + "\n").encode())
+        output.flush()
+        previous = {}
+        received = None
+        proc = None
+
+        def cancel(signum, _frame):
+            nonlocal received
+            if received is None:
+                received = signum
+
+        try:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous[signum] = signal.signal(signum, cancel)
+            proc = subprocess.Popen(argv, cwd=REPO, env=h.env, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=subprocess.STDOUT, process_group=0)
+            deadline = time.monotonic() + timeout
+            while received is None:
+                if child_exited(proc.pid):
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                time.sleep(0.05)
+            if received is not None or timed_out:
+                try:
+                    os.kill(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    # Observe termination without releasing the group leader's PID.
+                    os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+                    time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+                try:
+                    kill_owned_group(proc.pid)
+                except ProcessLookupError:
+                    pass
+                rc = proc.wait()
+                # The native supervisor owns its own cleanup after socket closure.
+                time.sleep(5)
+            else:
+                # The leader may have exited abruptly while its launcher remains.
+                # Retain its PID until the entire local group has been signaled.
+                try:
+                    kill_owned_group(proc.pid)
+                except ProcessLookupError:
+                    pass
+                rc = proc.wait()
+                # A disconnected native supervisor independently kills and reaps
+                # its child; do not finalize the gate before its cleanup window.
+                time.sleep(5)
+        except BaseException as exc:
+            failure = exc
+            if proc is not None and rc is None:
+                try:
+                    kill_owned_group(proc.pid)
+                except OSError as cleanup_error:
+                    output.write(f"\n--- cleanup signaling error: {cleanup_error} ---\n".encode())
+                try:
+                    rc = proc.wait(timeout=2)
+                except (subprocess.TimeoutExpired, OSError) as wait_error:
+                    output.write(f"\n--- cleanup wait error: {wait_error} ---\n".encode())
+                    try:
+                        proc.kill()
+                    except OSError as cleanup_error:
+                        output.write(f"\n--- cleanup kill error: {cleanup_error} ---\n".encode())
+                    try:
+                        rc = proc.wait()
+                    except OSError as cleanup_error:
+                        output.write(f"\n--- final wait error: {cleanup_error} ---\n".encode())
+                finally:
+                    time.sleep(5)  # Native supervisor reaps after disconnect.
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+            output.write(f"\n--- EXIT {rc} timeout={timed_out} ---\n".encode())
+    record = {"name": name, "argv": argv, "mode": mode, "log": str(log), "exit": rc,
+              "timeout": timed_out, "interruption": received,
+              "result": str(root / "result.json"), "launcher_log": str(root / "launcher.log"),
+              "preparation_log": str(root / "preparation.log"),
+              "stdout": str(root / "stdout.bin"), "stderr": str(root / "stderr.bin"),
+              "seconds": round(time.time()-began, 2)}
+    h.commands.append(record)
+    h.note_index(f"LOG {name} exit={rc} timeout={timed_out} {log} result={root / 'result.json'} launcher={root / 'launcher.log'} preparation={root / 'preparation.log'} stdout={root / 'stdout.bin'} stderr={root / 'stderr.bin'}")
+    primary = ('interrupted' if received is not None or isinstance(failure, (KeyboardInterrupt, SystemExit))
+               else 'gate timeout' if timed_out else 'spawn or execution error' if failure else None)
+    evidence_error = None
+    try:
+        result = json.loads((root / "result.json").read_text())
+        if (type(result['helper_exit']) is not int or result['helper_exit'] != rc or result['launcher_log'] != 'launcher.log'
+                or type(result['launcher_truncated']) is not bool
+                or not (root / 'launcher.log').is_file()
+                or result['preparation_log'] != 'preparation.log'
+                or not (root / 'preparation.log').is_file()
+                or (result['open_exit'] is not None and type(result['open_exit']) is not int)):
+            raise ValueError(f"malformed result: {result}")
+        streams = []
+        for stream_name in ('stdout', 'stderr'):
+            info = result['streams'][stream_name]
+            if info['path'] != stream_name + '.bin' or type(info['complete']) is not bool:
+                raise ValueError(f"incomplete {stream_name}")
+            data = (root / info['path']).read_bytes()
+            if type(info['bytes']) is not int or len(data) != info['bytes']:
+                raise ValueError(f"invalid {stream_name} size")
+            streams.append(data.decode('utf-8', 'replace'))
+        footer = f"\n--- EXIT {rc} timeout={timed_out} ---\n".encode()
+        if not log.read_bytes().endswith(footer):
+            raise ValueError('incomplete command log')
+        reason, kind, value = result['reason'], result['wait_kind'], result['wait_value']
+        if reason is None:
+            raise ValueError(f"missing native terminal result; helper error: {result['error']}")
+        if (reason is not None and type(reason) is not int) or (kind is not None and type(kind) is not int):
+            raise ValueError('invalid terminal status types')
+        valid_wait = (type(value) is int and ((kind == 1 and 0 <= value <= 255) or (kind == 2 and 1 <= value < 32)))
+        if result['error'] is not None and not isinstance(result['error'], str):
+            raise ValueError('invalid error type')
+        if reason not in (None, 0, 1, 2):
+            raise ValueError('invalid terminal reason')
+        if reason in (0, 1) and not valid_wait:
+            raise ValueError('invalid wait status')
+        if reason is None and (kind is not None or value is not None):
+            raise ValueError('wait status without terminal result')
+        if reason == 2 and not (valid_wait or (type(kind) is int and kind == 0 and type(value) is int and value == 0)):
+            raise ValueError('invalid supervisor failure wait status')
+        if reason == 0 and not all(result['streams'][name]['complete'] for name in ('stdout', 'stderr')):
+            raise ValueError('incomplete completed result')
+        expected_rc = (1 if result['error'] is not None or reason in (None, 2) else
+                       124 if reason == 1 else value if kind == 1 else 128 + value)
+        if rc != expected_rc:
+            raise ValueError('helper exit does not match terminal status')
+        if result['error'] is not None or result['open_exit'] != 0 or result['launcher_truncated'] or reason == 2:
+            outcome = 'infrastructure failure'
+        elif reason == 1:
+            outcome = 'supervisor timeout'
+        elif reason == 0 and kind == 2:
+            outcome = f'child signal {value}'
+        elif reason == 0 and kind == 1 and type(value) is int and 0 <= value <= 255:
+            outcome = 'success' if value == 0 else f'child exit {value}'
+        else:
+            raise ValueError('invalid terminal status')
+        if outcome == 'success' and not primary:
+            out, err = streams
+            marker = re.search(r"^SMOKE_FIRST_SUBMITTED pid=[1-9]\d*$", out, re.M)
+            banner = any(BANNER.search(stream) for stream in streams)
+            diagnostics = any(re.search(r"(?i)failed assertion|validation|mtldebug", BANNER.sub("", stream))
+                              for stream in streams)
+            summary = re.search(r"^SMOKE ok frames=(\d+) submitted=(\d+) pid_samples=(\d+)", out, re.M)
+            if not marker or not banner or diagnostics or not summary or int(summary.group(2)) < 3 or int(summary.group(3)) < 2:
+                outcome = 'smoke assertion failure'
+        record['evidence_valid'] = True
+        record['outcome'] = primary or outcome
+        if primary:
+            outcome = primary
+        h.note_index(f"OUTCOME {name} {outcome} exit={rc} log={log}")
+        if primary:
+            if failure is not None:
+                raise failure
+            if received is not None:
+                if received == signal.SIGINT:
+                    raise KeyboardInterrupt
+                raise SystemExit(128 + received)
+            raise Gate(f'{name}: {primary}; helper exit {rc}; log {log}')
+        if outcome != 'success' or rc != 0:
+            raise Gate(f"{mode}: {outcome}; helper exit {rc}; log {log}")
+        return streams
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        evidence_error = exc
+        record['evidence_valid'] = False
+        record['evidence_error'] = str(exc)
+        record['outcome'] = primary or 'missing or invalid evidence'
+        h.note_index(f"OUTCOME {name} {record['outcome']} evidence_valid=false exit={rc} log={log}")
+    if received is not None:
+        if received == signal.SIGINT:
+            raise KeyboardInterrupt
+        raise SystemExit(128 + received)
+    if failure is not None:
+        raise failure
+    if timed_out:
+        raise Gate(f"{name}: gate timeout; helper exit {rc}; evidence: {evidence_error}; log {log}")
+    raise Gate(f"{mode}: missing or invalid smoke evidence: {evidence_error}; log {log}") from evidence_error
+
+
 def gate_smoke_and_bench(h):
     for mode in MODES:
         exe = build_exe(h, mode, "smoke", f"{PKG}/smoke", "smoke")
         check_otool(h, exe, f"smoke-{mode}", True)
-        out = h.run(f"smoke-run-{mode}", [sys.executable, "-B", f"{PKG}/background_smoke.py", exe],
-                    mode=mode, timeout=120)
-        if not re.search(r"^SMOKE_FIRST_SUBMITTED pid=[1-9]\d*$", out, re.M) or "Metal API Validation Enabled" not in out:
+        out, err = run_smoke(h, exe, mode)
+        if not re.search(r"^SMOKE_FIRST_SUBMITTED pid=[1-9]\d*$", out, re.M) or not any(BANNER.search(stream) for stream in (out, err)):
             raise Gate(f"smoke-{mode}: missing foreground PID or Metal validation")
+        if any(re.search(r"(?i)failed assertion|validation|mtldebug", BANNER.sub("", stream))
+               for stream in (out, err)):
+            raise Gate(f"smoke-{mode}: Metal validation diagnostics")
         m = re.search(r"^SMOKE ok frames=(\d+) submitted=(\d+) pid_samples=(\d+)", out, re.M)
         if not m or int(m.group(2)) < 3 or int(m.group(3)) < 2:
             raise Gate(f"smoke-{mode}: {m.group(0) if m else 'no SMOKE line'}")
@@ -997,20 +1404,21 @@ def gate_controls(h, oracle, traces):
 
 def main():
     h = None
-    ok, error = False, None
+    ok, error, exit_status = False, None, None
     try:
         h = Harness()
         print(f"evidence: {h.evidence}", flush=True)
         print(f"log index: {h.index}", flush=True)
         pinned = {rel: sha256(REPO / rel) for rel in sorted(
             str(p.relative_to(REPO)) for p in (REPO / PKG).rglob("*")
-            if p.is_file() and p.suffix in (".odin", ".metal", ".lean", ".qnt", ".py", ".json"))}
+            if p.is_file() and p.suffix in (".odin", ".metal", ".lean", ".qnt", ".py", ".json", ".c"))}
         gate_tools(h)
         check_hygiene(h)
         oracle = gate_proof(h)
         traces = gate_quint(h)
         gate_builds(h)
         gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
+        h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=600)
         gate_smoke_and_bench(h)
         gate_controls(h, oracle, traces)
         for rel, digest in pinned.items():
@@ -1021,6 +1429,11 @@ def main():
             if not h.notes.get(key):
                 raise Gate(f"missing evidence: {key} was not recorded in the manifest")
         ok = True
+    except KeyboardInterrupt:
+        exit_status, error = 130, "interrupted by SIGINT"
+    except SystemExit as e:
+        exit_status = e.code if type(e.code) is int else 1
+        error = f"interrupted (exit {exit_status})"
     except Gate as e:
         error = str(e)
         print(f"FAIL: {error}", file=sys.stderr)
@@ -1029,11 +1442,11 @@ def main():
         print(f"FAIL: {error}", file=sys.stderr)
     finally:
         if h is not None:
-            h.finish(ok, error)
+            h.finish(ok, error, exit_status)
             print(f"evidence: {h.evidence}")
             print(f"manifest: {h.manifest}")
     print("PASS" if ok else "FAIL")
-    return 0 if ok else 1
+    return exit_status if exit_status is not None else (0 if ok else 1)
 
 
 if __name__ == "__main__":
