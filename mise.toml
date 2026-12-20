@@ -313,3 +313,11 @@ run = [
   "python -B pixel_buffer/pass/lifetime/verify.py",
   "python -B pixel_buffer/pass/lifetime/verify_traces.py",
 ]
+
+[tasks."verify:picking"]
+depends = ["build:raven"]
+run = [
+  ".raven/raven lean prove paths/Picking.lean",
+  "odin test tests/picking -vet -debug -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/picking-debug",
+  "odin test tests/picking -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/picking-speed",
+]
