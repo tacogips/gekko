@@ -57,12 +57,12 @@ replay_observe :: proc(res: int) -> [REPLAY_COLS]int {
 	o: [REPLAY_COLS]int
 	for i in 0 ..< 2 {
 		s := &g_registry.slots[i]
-		o[i] = 1 if s.live else 0
-		o[2 + i] = int(g_graphs[i].host) // 0 none, 1 registered, 2 detached
-		o[4 + i] = int(s.revision) if s.live else 0
-		o[6 + i] = int(s.serial)
-		o[8 + i] = s.count
-		o[10 + i] = 1 if s.overflow else 0
+		o[int(Replay_Col.Live0) + i] = 1 if s.live else 0
+		o[int(Replay_Col.Host0) + i] = int(g_graphs[i].host) // 0 none, 1 registered, 2 detached
+		o[int(Replay_Col.Rev0) + i] = int(s.revision) if s.live else 0
+		o[int(Replay_Col.Ser0) + i] = int(s.serial)
+		o[int(Replay_Col.Qn0) + i] = s.count
+		o[int(Replay_Col.Ovf0) + i] = 1 if s.overflow else 0
 	}
 	o[Replay_Col.Regs] = g_status_registered
 	o[Replay_Col.Peak] = g_status_peak
