@@ -41,7 +41,21 @@ begin :: proc(e: st.Entry) -> Result {
 
 // ---- attach / update / detach ---------------------------------------------------------
 
+// Publishes `spec` as a system status item. Requires an existing NSApplication.
 attach :: proc(spec: Spec) -> (Handle, Result) {
+	return attach_host(spec, .Registered)
+}
+
+// Commits `spec` as a detached native graph: a standalone, unpublished NSButton owns the
+// menu, images and target/action. Never reaches the system status bar, registers nothing,
+// activates nothing and presents nothing. Requires an existing NSApplication. The handle
+// works with update, detach, poll, take_overflow and dispatch_one exactly as `attach`'s.
+attach_unattended :: proc(spec: Spec) -> (Handle, Result) {
+	return attach_host(spec, .Detached)
+}
+
+@(private = "file")
+attach_host :: proc(spec: Spec, host: Host) -> (Handle, Result) {
 	if res := begin(.Mutation); res != .Ok {
 		return {}, res
 	}
@@ -63,24 +77,15 @@ attach :: proc(spec: Spec) -> (Handle, Result) {
 		st.abort(&cand)
 		return {}, .Native_Failure
 	}
-	// The status item is acquired last; any later failure removes it again.
-	if fault() {
-		graph_destroy(&staged)
-		st.abort(&cand)
-		return {}, .Native_Failure
-	}
-	bar := retain(.Status_Bar, intrinsics.objc_send(Id, class_id("NSStatusBar"), "systemStatusBar"))
-	staged.bar = bar
-	if bar != nil && !fault() { // status item seam, separate from the status bar seam above
-		item := intrinsics.objc_send(Id, bar, "statusItemWithLength:", f64(VARIABLE_LENGTH))
-		if item != nil {
-			g_status_registered += 1
-			staged.item = retain(.Status_Item, item)
-		}
-	}
+	// The host is acquired last; any later failure releases it again.
+	staged.host = host
 	button: Id
-	if staged.item != nil && !fault() {
-		button = intrinsics.objc_send(Id, staged.item, "button")
+	switch host {
+	case .Registered:
+		button = acquire_registered(&staged)
+	case .Detached:
+		button = acquire_detached(&staged)
+	case .None:
 	}
 	if button == nil {
 		graph_destroy(&staged)
@@ -93,7 +98,7 @@ attach :: proc(spec: Spec) -> (Handle, Result) {
 		graph_destroy(&staged)
 		return {}, .Native_Failure
 	}
-	install_graph(staged.item, button, &staged)
+	install_graph(menu_owner(&staged), button, &staged)
 	graph_release_temps(&staged)
 	g_graphs[h.slot] = staged
 	return h, .Ok
@@ -119,9 +124,18 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 		st.abort(&cand)
 		return .Native_Failure
 	}
+	// The existing host is validated before commit and never touched by staging.
 	button: Id
-	if old.item != nil && !fault() {
-		button = intrinsics.objc_send(Id, old.item, "button")
+	switch old.host {
+	case .Registered:
+		if old.item != nil && !fault() {
+			button = intrinsics.objc_send(Id, old.item, "button")
+		}
+	case .Detached:
+		if old.button != nil && !fault() {
+			button = old.button
+		}
+	case .None:
 	}
 	if button == nil {
 		graph_destroy(&staged)
@@ -132,10 +146,11 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 		graph_destroy(&staged)
 		return .Native_Failure
 	}
-	// The retained item and creating bar move to the new revision.
-	staged.item, staged.bar = old.item, old.bar
-	old.item, old.bar = nil, nil
-	install_graph(staged.item, button, &staged)
+	// The host moves to the new revision exactly once, after the commit succeeded.
+	staged.host = old.host
+	staged.item, staged.bar, staged.button = old.item, old.bar, old.button
+	old.item, old.bar, old.button, old.host = nil, nil, nil, .None
+	install_graph(menu_owner(&staged), button, &staged)
 	graph_release_temps(&staged)
 	retired := old^
 	old^ = staged

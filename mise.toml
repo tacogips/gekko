@@ -128,7 +128,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -238,6 +238,11 @@ description = "Verify native dialog primitives: state, Lean and Quint replay, is
 depends = ["build:raven"]
 run = "python -B tests/dialogs/check.py"
 
+[tasks."verify:unattended-status-item"]
+description = "Verify status_item.attach_unattended: detached native graphs never register, in private accessory processes, debug and speed, Lean and Quint replay, controls (30-minute limit)"
+depends = ["build:raven"]
+run = "python -B tests/unattended_status_item/check.py"
+
 [tasks."verify:file-sheet"]
 description = "Verify the nonblocking file sheet: state, Lean and Quint replay, production host against a controlled presenter"
 depends = ["build:raven"]
@@ -293,6 +298,7 @@ production_deps gpu --require metal
 production_deps metal --forbid ui --forbid window
 production_deps bridge --require ui --require metal
 production_deps window --require metal --forbid bridge --forbid status_item --forbid scene_paint
+production_deps status_item/unattended_consumer --require status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps tests/resident_unattended/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
 production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui

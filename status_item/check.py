@@ -1242,12 +1242,25 @@ def replay_negatives(h, exe, traces):
             raise Gate(f"replay-negative-{vname}: expected diagnostic {needle!r}")
 
     variant("unknown-op", lambda d: d["states"][2].__setitem__("op", "bogus"), "step 2")
-    variant("missing-column", lambda d: d["states"][2].pop("res"), "Missing_Field: res")
-    variant("extra-column", lambda d: d["states"][2].__setitem__("extra", 1), "Unexpected_Field: extra")
+    # With vars present Raven checks row shape before dispatch. Without the
+    # optional schema, the status-item comparator must reject the same edits.
+    def edit_column(d, *, add, declared):
+        if not declared:
+            del d["vars"]
+        row = d["states"][2]
+        if add:
+            row["extra"] = 1
+        else:
+            del row["res"]
+
+    variant("schema-missing", lambda d: edit_column(d, add=False, declared=True), "invalid trace")
+    variant("schema-extra", lambda d: edit_column(d, add=True, declared=True), "invalid trace")
+    variant("missing-column", lambda d: edit_column(d, add=False, declared=False), "Missing_Field: res")
+    variant("extra-column", lambda d: edit_column(d, add=True, declared=False), "Unexpected_Field: extra")
     variant("wrong-res", lambda d: d["states"][3].__setitem__("res", 99), "field res: expected 99")
     variant("wrong-live", lambda d: d["states"][1].__setitem__("live", [0] * 16), "field live")
     variant("bad-arg", lambda d: d["states"][3].__setitem__("a", 99), "bad argument a")
-    variant("no-init", lambda d: d["states"].pop(0), "step 0")
+    variant("no-init", lambda d: d["states"].pop(0), "invalid row selector 0")
     variant("empty", lambda d: d.__setitem__("states", []), "missing states")
     variant("truncated", None, "", raw=text[: len(text) // 2])
 

@@ -785,7 +785,7 @@ def write_negative_traces(h, directed_file):
     variant("column", column, "field rdata")
     variant("unknown", lambda d: d["states"][2].__setitem__("op", "bogus"), "action bogus")
     variant("empty", lambda d: d.__setitem__("states", []), "missing states")
-    variant("no-init", lambda d: d["states"].pop(0), "step 0")
+    variant("no-init", lambda d: d["states"].pop(0), "invalid row selector 0")
     variant("bad-initial", lambda d: d["states"][0].__setitem__("cur", {"#bigint": "3"}), "field cur")
     short = ndir / "malformed.itf.json"
     short.write_text('{"states": [')

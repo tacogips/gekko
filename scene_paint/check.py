@@ -981,7 +981,12 @@ def replay_negatives(h, exe, directed_files, mode):
     variant("empty", lambda d: d.__setitem__("states", []), "missing states")
     variant("bad-hits", bump_last("hits"), "field hits")
     variant("bad-generation", bump_last("gen"), "field gen")
-    variant("missing-field", lambda d: d["states"][-1].pop("ukeys"), "malformed")
+    def missing_field(d):
+        # Use schema-free ITF to exercise the painter's own column checks.
+        del d["vars"]
+        del d["states"][-1]["ukeys"]
+
+    variant("missing-field", missing_field, "malformed")
     bad = ndir / "malformed.itf.json"
     bad.write_text('{"states": [')
     h.run(f"replay-negative-malformed-{mode}", [exe, bad], mode=mode, expect_fail=True)

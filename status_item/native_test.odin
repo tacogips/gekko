@@ -1568,7 +1568,7 @@ media_faults :: proc(t: ^testing.T) {
 	testing.expect(t, seam_count(&trace, n, "make_row", -2, -1) >= 1, "partial rows")
 	testing.expect(t, seam_count(&trace, n, "make_target", -1, -1) == 1, "target")
 	testing.expect(t, seam_count(&trace, n, "build_menu", -1, -1) == 1, "menu")
-	testing.expect(t, seam_count(&trace, n, "attach", -1, -1) >= 3, "status bar, status item and button after registration")
+	testing.expect(t, seam_count(&trace, n, "acquire_registered", -1, -1) == 3, "status bar, status item and button after registration")
 	// A row index is recorded for each imaged row in order.
 	for want_row in ([?]int{0, 1, 5}) { // rendered positions of the imaged actions
 		testing.expectf(t, seam_count(&trace, n, "assemble_image", want_row, -1) == 1, "row %d image seam", want_row)

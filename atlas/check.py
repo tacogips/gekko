@@ -888,7 +888,7 @@ def replay_negatives(h, exe, directed_files, mode):
 
     variant("unknown-op", lambda d: d["states"][2].__setitem__("op", "bogus"), "action bogus")
     variant("empty", lambda d: d.__setitem__("states", []), "missing states")
-    variant("no-init", lambda d: d["states"].pop(0), "step 0")
+    variant("no-init", lambda d: d["states"].pop(0), "invalid row selector 0")
     variant("bad-result", lambda d: d["states"][3].__setitem__("res", 4), "field res")
     variant("bad-balance", lambda d: d["states"][3]["st"].__setitem__("acq", 99), "field st.acq")
     bad = ndir / "malformed.itf.json"

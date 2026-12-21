@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""Fail-closed acceptance gate of status_item.attach_unattended
+(impl-plans/gekko-detached-status/design.md).
+
+Run from the repository root, in the foreground, through mise so the pinned tools are on PATH:
+
+    mise run --jobs 1 verify:unattended-status-item
+
+Nothing here publishes a status item, shows a menu, orders a window or activates an application:
+every native child is a finite private LSUIElement accessory process that only builds detached
+native objects. Gates, in order (missing evidence is a failure, never a skip):
+
+  tools     odin dev-2026-12, quint, lean and the local .raven/raven
+  hygiene   every status selector site is reachable only from registered-only procedures; the
+            detached procedures, the facade entry and the non-test consumer contain no desktop,
+            process, environment or private-API call; required Lean theorems; no absolute paths
+  lean      `.raven/raven lean prove` with its axiom audit
+  quint     typecheck, directed traces with independent final-state expectations, seeded random
+            traces with the `safe` invariant
+  builds    the package tests, the replay and the non-test consumer in debug (-o:none) and speed,
+            with memory tracking and fail-on-bad-memory, clipboard disabled; every other
+            status_item test and live control is compiled with -build-mode:test and NOT run
+  native    detached lifecycle, fault enumeration and worker rejection, per mode, inside a
+            bundled accessory app; exact test counts and the explicit DETACHED_MARKER evidence
+  replay    every ITF row through the real facade in a fresh process, both modes
+  consumer  the public non-test consumer, both modes
+  controls  a truncated trace and a corrupted post-state must each fail the replay
+
+Every child is a direct supervised child with a timeout (30 s native, 300 s build or check); the
+task has a limit. Evidence (argv, exit, complete logs) lives in a unique `.raven/unattended-status-item.*`
+directory; the summary is published as `.raven/unattended-status-item-check.log` on every outcome.
+Scratch is under the supplied TMPDIR. Nothing is deleted here.
+"""
+
+import json
+import os
+import plistlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+TESTS = REPO / "tests" / "unattended_status_item"
+PKG = REPO / "status_item"
+MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+       "-define:ODIN_TEST_CLIPBOARD=false"]
+NATIVE_TIMEOUT = 30
+OTHER_TIMEOUT = 300
+TASK_LIMIT = 1800
+QUINT_SEED = 20261221
+RANDOM_TRACES = 8
+RANDOM_STEPS = 30
+DIRECTED = {"lifecycle": 20, "overflow": 42}
+REQUIRED_THEOREMS = [
+    "attach_detached_requests_nothing", "attach_registered_requests_one", "attach_host",
+    "update_preserves_host", "update_preserves_regs", "update_preserves_life",
+    "update_abort_preserves_committed_state", "update_commit_advances_revision", "update_commit_clears_queue",
+    "detach_invalidates_authority", "detach_keeps_serial", "detach_requests_nothing", "reuse_cannot_revive",
+    "attach_advances_serial", "stepD_regs", "detached_run_never_registers",
+]
+# Procedures allowed to contain a system status bar selector or class lookup.
+REGISTERED_ONLY = {"acquire_registered", "graph_remove_item"}
+STATUS_SELECTORS = ["NSStatusBar", "systemStatusBar", "statusItemWithLength", "removeStatusItem", "statusBar",
+                    "NSStatusItem"]
+DESKTOP_CALLS = [
+    "activate(", '"activate"', "activateIgnoringOtherApps", "orderFront", "makeKeyAndOrderFront", "makeKeyWindow",
+    "popUpMenu", "popUpContextMenu", "NSWorkspace", "NSTask", "posix_spawn", "popen", "system(", "unhide",
+    "NSStatusBar", "systemStatusBar", "statusItemWithLength", "removeStatusItem", "setActivationPolicy",
+    "NSRunningApplication", "terminate", "hide", "get_env", "lookup_env", "args", "getenv",
+]
+SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
+BOUND_MARKER = re.compile(r"^DETACHED_MARKER name=(\w+) a=(\d+) b=(\d+) balanced=(\w+) button_acquired=(\d+) "
+                          r"button_dealloc=(\d+) lookups=(\d+) attempts=(\d+) registered=(\d+) removed=(\d+) "
+                          r"peak=(\d+)$", re.M)
+COLUMNS = ["live0", "live1", "host0", "host1", "rev0", "rev1", "ser0", "ser1", "qn0", "qn1", "ovf0", "ovf1",
+           "regs", "peak", "res", "pc", "cap"]
+
+
+class Gate(Exception):
+    pass
+
+
+def rel_to_repo(path):
+    path = Path(path)
+    if not path.is_absolute():
+        return path
+    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
+        try:
+            return prefix / path.relative_to(base)
+        except ValueError:
+            continue
+    raise Gate(f"path outside the checkout and .raven: {path.name}")
+
+
+def itf_int(v):
+    if isinstance(v, dict) and "#bigint" in v:
+        return int(v["#bigint"])
+    return v
+
+
+class Harness:
+    def __init__(self):
+        os.chdir(REPO)
+        self.started = time.time()
+        Path(".raven").mkdir(exist_ok=True)
+        self.evidence = Path(tempfile.mkdtemp(prefix="unattended-status-item.", dir=".raven")).resolve()
+        self.logs = self.evidence / "logs"
+        self.bin = self.evidence / "bin"
+        self.logs.mkdir()
+        self.bin.mkdir()
+        self.summary = []
+        self.coverage = {}
+        if shutil.which("mise") is not None:
+            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
+            root = where.stdout.strip()
+            if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
+                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        for tool in ("odin", "quint", "lean", "python3", "codesign"):
+            if shutil.which(tool) is None:
+                raise Gate(f"missing tool: {tool}")
+        if not (REPO / ".raven" / "raven").is_file():
+            raise Gate("missing .raven/raven (run mise run build:raven)")
+        base = os.environ.get("TMPDIR")
+        if not base or not Path(base).is_dir():
+            base = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            Path(base).mkdir(parents=True, exist_ok=True)
+        self.scratch = Path(tempfile.mkdtemp(prefix="unattended-status-item.", dir=base)).resolve()
+        self.home = self.scratch / "home"
+        self.tmp = self.scratch / "tmp"
+        self.home.mkdir()
+        self.tmp.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), TMP=str(self.tmp), TEMP=str(self.tmp))
+        self.native_env = dict(self.env, HOME=str(self.home), CFFIXED_USER_HOME=str(self.home))
+        # Never inherit switches that change the library under test.
+        for key in [k for k in self.native_env if k.startswith("GEKKO") or k.startswith("ODIN_TEST")]:
+            del self.native_env[key]
+        self.count = 0
+        self.last_exit = None
+
+    def note(self, line):
+        self.summary.append(line)
+        print(line, flush=True)
+
+    def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False):
+        remaining = TASK_LIMIT - (time.time() - self.started)
+        if remaining <= 0:
+            raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
+        timeout = min(timeout, remaining)
+        self.count += 1
+        log = self.logs / f"{self.count:03d}-{name}.log"
+        start = time.time()
+        argv = [str(a) for a in argv]
+        proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            so, se = proc.communicate(timeout=timeout)
+            status, timed_out = proc.returncode, False
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            so, se = proc.communicate()
+            status, timed_out = -signal.SIGKILL, True
+        self.last_exit = status
+        with open(log, "wb") as out:
+            out.write(f"argv: {argv}\nexit: {status}\ntimeout: {timeout:.0f} timed_out: {timed_out}\n".encode())
+            out.write(b"--- stdout ---\n" + so + b"\n--- stderr ---\n" + se)
+        rel = rel_to_repo(log)
+        self.note(f"{'ok  ' if (status == 0) != expect_fail else 'FAIL'} {name} exit={status} "
+                  f"{time.time() - start:.1f}s log={rel}")
+        if timed_out:
+            raise Gate(f"{name}: timeout after {timeout:.0f}s (log {rel})")
+        if status < 0:
+            raise Gate(f"{name}: terminated by signal {-status} (log {rel})")
+        if (status == 0) == expect_fail:
+            raise Gate(f"{name}: {'unexpected success' if expect_fail else 'failed'} (exit {status}, log {rel})")
+        return so.decode(errors="replace"), se.decode(errors="replace")
+
+    def finish(self, ok, error):
+        self.note(f"{'PASS' if ok else 'FAIL'} unattended-status-item {time.time() - self.started:.0f}s "
+                  f"coverage={json.dumps(self.coverage, sort_keys=True)}")
+        text = "\n".join(self.summary) + (f"\nerror: {error}" if error else "") + "\n"
+        (self.evidence / "summary.log").write_text(text)
+        (REPO / ".raven" / "unattended-status-item-check.log").write_text(text)
+
+
+def strip_comments(text):
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def procedures(text):
+    """(name, body) of every top-level procedure of an Odin file, comments removed."""
+    code = strip_comments(text)
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r"^(\w+) :: proc", code, re.M)]
+    out = []
+    for i, (pos, name) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(code)
+        out.append((name, code[pos:end]))
+    return out
+
+
+# ---- gates -------------------------------------------------------------------------------------
+
+def gate_tools(h):
+    out, _ = h.run("odin-version", ["odin", "version"])
+    if "dev-2026-12" not in out:
+        raise Gate(f"odin version is not dev-2026-12: {out.strip()}")
+    h.run("quint-version", ["quint", "--version"])
+    h.run("lean-version", ["lean", "--version"])
+
+
+def gate_hygiene(h):
+    native = (PKG / "native.odin").read_text()
+    facade = (PKG / "status_item.odin").read_text()
+    # 1. every selector site is inside a registered-only procedure
+    sites = 0
+    for name, body in procedures(native) + procedures(facade):
+        for token in STATUS_SELECTORS:
+            if token in body:
+                sites += 1
+                if name not in REGISTERED_ONLY:
+                    raise Gate(f"status selector {token!r} reachable from {name}, allowed only in {sorted(REGISTERED_ONLY)}")
+    if sites < 4:
+        raise Gate(f"expected the registered selector sites, found {sites}")
+    code = strip_comments(facade)
+    if any(t in code for t in STATUS_SELECTORS):
+        raise Gate("the facade names a status bar selector; it must go through acquire_registered")
+    procs = dict(procedures(native))
+    for need in ("acquire_registered", "acquire_detached", "graph_remove_button", "graph_destroy", "menu_owner"):
+        if need not in procs:
+            raise Gate(f"native.odin lacks {need}")
+    for name in ("acquire_detached", "graph_remove_button", "menu_owner", "install_graph"):
+        for token in DESKTOP_CALLS:
+            if token in procs[name]:
+                raise Gate(f"{name} contains {token!r}")
+    if "NSButton" not in procs["acquire_detached"] or "initWithFrame" not in procs["acquire_detached"]:
+        raise Gate("acquire_detached must build an actual NSButton with a frame")
+    if "attach_unattended :: proc(spec: Spec) -> (Handle, Result)" not in facade:
+        raise Gate("the public attach_unattended signature changed")
+    if re.search(r"\bODIN_TEST\b", facade.split("attach_unattended")[1].split("@(private")[0]):
+        raise Gate("attach_unattended must be available outside tests")
+    # 2. the whole production facade stays free of process, environment and desktop switches
+    for path in (PKG / "status_item.odin", PKG / "native.odin"):
+        text = strip_comments(path.read_text())
+        for token in ("core:os", "os.args", "get_env", "lookup_env", "getenv", "NSWorkspace", "NSTask",
+                      "orderFront", "activateIgnoringOtherApps", "popUpMenu", "NSRunningApplication"):
+            if token in text:
+                raise Gate(f"{path.name}: forbidden {token!r}")
+        if re.search(r"^import\s+(?:\w+\s+)?\"[^\"]*(window|metal|ui|gpu|bridge|text)\b", text, re.M):
+            raise Gate(f"{path.name}: imports a window, Metal or UI package")
+    # 3. the consumer: public import only, never the registered entry
+    cons = (PKG / "unattended_consumer" / "main.odin").read_text()
+    if re.search(r"\bsi\.attach\(", cons):
+        raise Gate("the unattended consumer calls the registered attach")
+    imports = set(re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', cons, re.M))
+    if imports - {"core:fmt", "core:mem", "core:os", "core:thread", "../"}:
+        raise Gate(f"consumer imports outside the allowed set: {sorted(imports)}")
+    # 4. no machine specific paths in anything new
+    for path in [*TESTS.rglob("*"), PKG / "detached_test.odin", PKG / "detached_replay_test.odin",
+                 PKG / "unattended_consumer" / "main.odin"]:
+        if path.is_file() and path.suffix in (".odin", ".py", ".lean", ".qnt", ".md") and path != Path(__file__).resolve():
+            if re.search(r"/(?:tmp|private|Users|Volumes)/", path.read_text()):
+                raise Gate(f"{rel_to_repo(path)}: machine-specific absolute path")
+    lean = (TESTS / "Contract.lean").read_text()
+    lean_code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", lean, flags=re.S))
+    for banned in ("sorry", "axiom", "native_decide", "unsafe", "implemented_by", "partial"):
+        if re.search(rf"\b{banned}\b", lean_code):
+            raise Gate(f"Contract.lean uses {banned!r}")
+    for thm in REQUIRED_THEOREMS:
+        if not re.search(rf"^theorem {thm}\b", lean, re.M):
+            raise Gate(f"required theorem missing: {thm}")
+    h.coverage["selector_sites"] = sites
+    h.note("ok   hygiene")
+
+
+def gate_lean(h):
+    source = TESTS / "Contract.lean"
+    before = source.read_bytes()
+    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/unattended_status_item/Contract.lean"])
+    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
+    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
+    if not m or int(m.group(2)) < n_thm:
+        raise Gate("Lean axiom audit evidence missing or too few theorems")
+    if source.read_bytes() != before:
+        raise Gate("Contract.lean changed during proof")
+    h.coverage["lean_theorems"] = int(m.group(2))
+
+
+def load_trace(path):
+    data = json.loads(Path(path).read_text())
+    states = data["states"]
+    if not states or states[0]["op"] != "init" or any(s["op"] == "init" for s in states[1:]):
+        raise Gate(f"{path}: malformed trace")
+    return states
+
+
+def trace_rows(states):
+    rows = []
+    for n, s in enumerate(states):
+        cols = [itf_int(s["live"][0]), itf_int(s["live"][1]), itf_int(s["host"][0]), itf_int(s["host"][1]),
+                itf_int(s["rev"][0]), itf_int(s["rev"][1]), itf_int(s["ser"][0]), itf_int(s["ser"][1]),
+                itf_int(s["qn"][0]), itf_int(s["qn"][1]), itf_int(s["ovf"][0]), itf_int(s["ovf"][1]),
+                itf_int(s["regs"]), itf_int(s["peak"]), itf_int(s["res"]), itf_int(s["pc"]),
+                itf_int(s["cap"][0]) + 2 * itf_int(s["cap"][1])]
+        rows.append((n, s["op"], itf_int(s["a"]), cols))
+    return rows
+
+
+def rows_text(rows):
+    return "".join(f"ROW {n} {op} {a} | " + " ".join(str(c) for c in cols) + "\n" for n, op, a, cols in rows)
+
+
+def quint_run(h, name, step, steps, samples, seed, outdir):
+    outdir.mkdir(parents=True, exist_ok=True)
+    h.run(name, ["quint", "run", "tests/unattended_status_item/host.qnt", "--backend", "rust", "--init", "init",
+                 "--step", step, "--max-steps", str(steps), "--max-samples", str(samples), "--invariant", "safe",
+                 "--seed", str(seed), "--out-itf", f"{outdir}/{{seq}}.itf.json"])
+    files = sorted(outdir.glob("*.itf.json"))
+    if not files:
+        raise Gate(f"{name}: no ITF traces")
+    return files
+
+
+def gate_quint(h):
+    h.run("quint-typecheck", ["quint", "typecheck", "tests/unattended_status_item/host.qnt"])
+    traces = {}
+    for name, length in DIRECTED.items():
+        files = quint_run(h, f"quint-{name}", name, length, 1, QUINT_SEED, h.evidence / "quint" / name)
+        states = load_trace(files[0])
+        require_length(states, length + 1)
+        last = states[-1]
+        regs = itf_int(last["regs"]), itf_int(last["peak"])
+        if regs != (0, 0):
+            raise Gate(f"directed trace {name}: registrations {regs}")
+        live = [itf_int(v) for v in last["live"]]
+        ser = [itf_int(v) for v in last["ser"]]
+        want = {"lifecycle": ([0, 0], [3, 1]), "overflow": ([0, 0], [2, 0])}[name]
+        if (live, ser) != want:
+            raise Gate(f"directed trace {name}: final live/serial {(live, ser)} != {want}")
+        results = [itf_int(s["res"]) for s in states[1:]]
+        for code in ((1, 5, 8) if name == "lifecycle" else (5, 7)):
+            if code not in results:
+                raise Gate(f"directed trace {name}: result code {code} never occurs")
+        traces[name] = files[0]
+    files = quint_run(h, "quint-random", "step", RANDOM_STEPS, RANDOM_TRACES, QUINT_SEED, h.evidence / "quint" / "random")
+    for i, f in enumerate(files[:RANDOM_TRACES]):
+        load_trace(f)
+        traces[f"random{i}"] = f
+    h.coverage["traces"] = len(traces)
+    return traces
+
+
+def build_bundle(h, exe, label):
+    """The test executable as a private LSUIElement accessory bundle: no Dock icon, never active."""
+    app = h.bin / f"{label}.app"
+    binary = app / "Contents/MacOS/Accessory"
+    binary.parent.mkdir(parents=True)
+    shutil.copy2(exe, binary)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleExecutable": binary.name, "CFBundleIdentifier": "org.gekko.tests.detachedstatus",
+        "CFBundlePackageType": "APPL", "LSUIElement": True,
+    }))
+    h.run(f"sign-{label}", ["codesign", "--force", "--sign", "-", app])
+    return binary
+
+
+def odin_test_exe(pkg, mode, out, names, inline=True):
+    return ["odin", "build", pkg, "-build-mode:test", "-vet", *MODES[mode], *MEM,
+            f"-define:ODIN_TEST_INLINE={'true' if inline else 'false'}", f"-define:ODIN_TEST_NAMES={names}",
+            f"-out:{out}"]
+
+
+def check_test_log(text, expected, label):
+    m = re.search(r"Finished (\d+) tests?", text)
+    if not m or int(m.group(1)) != expected or expected == 0:
+        raise Gate(f"{label}: expected {expected} executed tests, saw {m.group(0) if m else None}")
+    # Odin prints the singular form when exactly one test ran.
+    if not re.search(r"(All tests were successful|The test was successful)\.", text):
+        raise Gate(f"{label}: not all tests were successful")
+    if re.search(r"(?i)memory leak|bad free|incorrect free|failed assertion|skipp|leaked|\bFAILED\b", text):
+        raise Gate(f"{label}: memory, skip or failure diagnostics in the log")
+
+
+def markers(text, label):
+    return {m.group(1): m for m in BOUND_MARKER.finditer(text)}
+
+
+def require_length(rows, want):
+    if len(rows) != want:
+        raise Gate(f"truncated or padded trace: {len(rows)} rows, want {want}")
+
+
+def zero_registration(m, label, need_button=True):
+    lookups, attempts, registered, removed, peak = (int(m.group(i)) for i in (7, 8, 9, 10, 11))
+    if (lookups, attempts, registered, removed, peak) != (0, 0, 0, 0, 0):
+        raise Gate(f"{label}: system registration evidence nonzero {(lookups, attempts, registered, removed, peak)}")
+    if m.group(4) != "true":
+        raise Gate(f"{label}: per-kind release balance is not exact")
+    if (need_button and int(m.group(5)) <= 0) or m.group(5) != m.group(6):
+        raise Gate(f"{label}: button acquisitions {m.group(5)} and deallocation witnesses {m.group(6)} differ")
+
+
+def gate_native(h):
+    for mode in MODES:
+        # the worker rejection runs on a non-main thread and has no application
+        exe = h.bin / f"worker-{mode}"
+        h.run(f"build-worker-{mode}", odin_test_exe("status_item", mode, exe, "status_item.detached_worker_rejection", inline=False))
+        out, err = h.run(f"test-worker-{mode}", [exe], env=h.native_env, timeout=NATIVE_TIMEOUT)
+        check_test_log(out + err, 1, f"worker-{mode}")
+        for scenario, floor in (("detached_lifecycle", 0), ("detached_faults", 10), ("detached_capacity", 0)):
+            exe = h.bin / f"{scenario}-{mode}"
+            h.run(f"build-{scenario}-{mode}", odin_test_exe("status_item", mode, exe, f"status_item.{scenario}"))
+            binary = build_bundle(h, exe, f"{scenario}-{mode}")
+            out, err = h.run(f"test-{scenario}-{mode}", [binary], env=h.native_env, timeout=NATIVE_TIMEOUT)
+            check_test_log(out + err, 1, f"{scenario}-{mode}")
+            ms = markers(out + err, scenario)
+            key = scenario.split("_", 1)[1]
+            if key not in ms:
+                raise Gate(f"{scenario}-{mode}: DETACHED_MARKER for {key} missing")
+            zero_registration(ms[key], f"{scenario}-{mode}")
+            if min(int(ms[key].group(2)), int(ms[key].group(3))) < floor:
+                raise Gate(f"{scenario}-{mode}: too few fault ordinals ({ms[key].group(2)}, {ms[key].group(3)})")
+            h.note(f"mark {scenario}-{mode} {ms[key].group(0)}")
+        h.coverage[f"native_{mode}"] = 4
+
+
+def gate_replay(h, traces, controls=True):
+    exes = {}
+    for mode in MODES:
+        exe = h.bin / f"replay-{mode}"
+        h.run(f"build-replay-{mode}", odin_test_exe("status_item", mode, exe, "status_item.detached_replay"))
+        exes[mode] = build_bundle(h, exe, f"replay-{mode}")
+    rows_dir = h.evidence / "rows"
+    rows_dir.mkdir()
+    total = 0
+    for name, path in sorted(traces.items()):
+        rows = trace_rows(load_trace(path))
+        file = rows_dir / f"{name}.rows"
+        file.write_text(rows_text(rows))
+        for mode, binary in exes.items():
+            out, err = h.run(f"replay-{name}-{mode}", [binary, file], env=h.native_env, timeout=NATIVE_TIMEOUT)
+            check_test_log(out + err, 1, f"replay-{name}-{mode}")
+            m = re.search(r"^DETACHED_REPLAY rows=(\d+) mismatches=(\d+)$", out, re.M)
+            if not m or int(m.group(1)) != len(rows) or int(m.group(2)) != 0:
+                raise Gate(f"replay-{name}-{mode}: marker {m.group(0) if m else None}, want rows={len(rows)} mismatches=0")
+            if len(re.findall(r"^STEP ", out, re.M)) != len(rows):
+                raise Gate(f"replay-{name}-{mode}: step lines do not match the trace")
+            ms = markers(out + err, name)
+            if "replay" not in ms:
+                raise Gate(f"replay-{name}-{mode}: DETACHED_MARKER missing")
+            attached = any(op == "attachD" for _, op, _, _ in rows)
+            zero_registration(ms["replay"], f"replay-{name}-{mode}", need_button=attached)
+            total += len(rows)
+    h.coverage["replay_rows"] = total
+    if not controls:
+        return
+    # negative controls: a truncated trace and a corrupted post-state must fail, in both modes
+    lc = trace_rows(load_trace(traces["lifecycle"]))
+    try:
+        require_length(lc[: len(lc) // 2], DIRECTED["lifecycle"] + 1)
+    except Gate:
+        pass
+    else:
+        raise Gate("control: a truncated trace was accepted")
+    corrupt_rows = [(n, op, a, list(cols)) for n, op, a, cols in lc]
+    n, op, a, cols = corrupt_rows[8]
+    cols[COLUMNS.index("qn0")] += 1
+    corrupted = rows_dir / "corrupted.rows"
+    corrupted.write_text(rows_text(corrupt_rows))
+    for mode, binary in exes.items():
+        out, err = h.run(f"control-corrupt-{mode}", [binary, corrupted], env=h.native_env, timeout=NATIVE_TIMEOUT,
+                         expect_fail=True)
+        if not re.search(r"^MISMATCH row=\d+ op=\w+ field=\w+ expected=\d+ actual=\d+$", out, re.M):
+            raise Gate(f"control-corrupt-{mode}: no explicit MISMATCH line")
+    h.coverage["controls"] = ["corrupted post-state", "truncated trace"]
+
+
+def gate_consumer(h):
+    for mode in MODES:
+        exe = h.bin / f"consumer-{mode}"
+        h.run(f"build-consumer-{mode}", ["odin", "build", "status_item/unattended_consumer", "-vet", *MODES[mode],
+                                         f"-out:{exe}"])
+        out, _ = h.run(f"otool-consumer-{mode}", ["otool", "-L", exe])
+        libs = [line.split(" (")[0].strip() for line in out.splitlines()[1:] if line.startswith("\t")]
+        if any(not lib.startswith(SYSTEM_PREFIXES) for lib in libs) or not any("AppKit" in lib for lib in libs):
+            raise Gate(f"consumer-{mode}: unexpected dependencies {libs}")
+        binary = build_bundle(h, exe, f"consumer-{mode}")
+        out, err = h.run(f"run-consumer-{mode}", [binary], env=h.native_env, timeout=NATIVE_TIMEOUT)
+        m = re.search(r"^UNATTENDED_CONSUMER ok=1 checks=(\d+) failures=0$", out, re.M)
+        if not m or int(m.group(1)) < 20 or re.search(r"FAIL|leak:", err):
+            raise Gate(f"consumer-{mode}: marker {m.group(0) if m else None}, stderr {err.strip()[:200]!r}")
+        h.coverage[f"consumer_{mode}"] = int(m.group(1))
+
+
+def gate_compile_only(h):
+    """Compile, never run: the whole package test binary (ordinary live status-item controls included),
+    the example, and the staged-source compatibility of status_item/check.py."""
+    for mode in MODES:
+        out = h.bin / f"all-tests-{mode}"
+        h.run(f"compile-package-tests-{mode}", ["odin", "build", "status_item", "-build-mode:test", "-vet",
+                                                *MODES[mode], *MEM, f"-out:{out}"])
+        ex = h.bin / f"example-{mode}"
+        h.run(f"compile-example-{mode}", ["odin", "build", "status_item/example", "-vet", *MODES[mode], f"-out:{ex}"])
+        ct = h.bin / f"consumer-test-{mode}"
+        h.run(f"compile-consumer-test-{mode}", ["odin", "build", "status_item/consumer_test", "-build-mode:test",
+                                                "-vet", *MODES[mode], *MEM, f"-out:{ct}"])
+    # The staged native sources of status_item/check.py (state, native, native_test, facade) must
+    # still compile with the host change, pristine and with its unique second-representation anchor
+    # mutated. Compile only: the live controls are never run by this gate.
+    anchor = "img := make_pair_image(f.images, g.space)"
+    native = (PKG / "native.odin").read_text()
+    if native.count(anchor) != 1:
+        raise Gate(f"the staged mutation anchor occurs {native.count(anchor)} times, required exactly once")
+    for case, text in (("pristine", native), ("mutant", native.replace(anchor, "img := make_image(f.images.one, g.space)"))):
+        root = h.evidence / "staged" / case
+        shutil.copytree(PKG / "state", root / "status_item" / "state", ignore=shutil.ignore_patterns("__pycache__"))
+        for name in ("native_test.odin", "status_item.odin"):
+            shutil.copyfile(PKG / name, root / "status_item" / name)
+        (root / "status_item" / "native.odin").write_text(text)
+        h.run(f"compile-staged-{case}", ["odin", "build", root / "status_item", "-build-mode:test", "-vet",
+                                         *MODES["debug"], *MEM, f"-out:{h.bin}/staged-{case}"])
+
+
+def main():
+    h, ok, error = None, False, None
+    try:
+        h = Harness()
+        pinned = {str(p.relative_to(REPO)): p.read_bytes() for p in list(TESTS.rglob("*")) + list(PKG.rglob("*"))
+                  if p.is_file() and p.suffix in (".odin", ".lean", ".qnt", ".py")}
+        gate_tools(h)
+        gate_hygiene(h)
+        gate_lean(h)
+        traces = gate_quint(h)
+        gate_native(h)
+        gate_replay(h, traces)
+        gate_consumer(h)
+        gate_compile_only(h)
+        for rel, data in pinned.items():
+            if not (REPO / rel).is_file() or (REPO / rel).read_bytes() != data:
+                raise Gate(f"{rel} changed while the gate ran")
+        ok = True
+    except Gate as e:
+        error = str(e)
+        print(f"FAIL: {error}", file=sys.stderr)
+    except Exception as e:  # fail closed on anything unexpected
+        error = f"{type(e).__name__}: {e}"
+        print(f"FAIL: {error}", file=sys.stderr)
+    finally:
+        if h is not None:
+            h.finish(ok, error)
+            print(f"evidence: {rel_to_repo(h.evidence)}")
+    print("PASS" if ok else "FAIL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

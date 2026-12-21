@@ -936,7 +936,7 @@ def replay_negatives(h, exe, directed_files, mode):
 
     variant("unknown-op", lambda d: d["states"][2].__setitem__("op", "bogus"), "action bogus")
     variant("empty", lambda d: d.__setitem__("states", []), "missing states")
-    variant("no-init", lambda d: d["states"].pop(0), "step 0")
+    variant("no-init", lambda d: d["states"].pop(0), "invalid row selector 0")
     variant("bad-result", bump(None, "res"), "field res")
     variant("bad-effects", bump(None, "eff"), "field eff")
     variant("bad-balance", bump("st", "acq"), "field st.acq")

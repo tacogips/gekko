@@ -86,6 +86,7 @@ Kind :: enum {
 	Status_Item,
 	Status_Bar,
 	Witness,
+	Button, // the standalone NSButton owned by a detached graph
 }
 
 @(private = "package")
@@ -96,6 +97,12 @@ g_released: [Kind]int
 g_status_registered: int
 @(private = "package")
 g_status_removed: int
+@(private = "package")
+g_status_peak: int // peak outstanding registrations from process start, never reset
+@(private = "package")
+g_bar_lookups: int // attempts at the systemStatusBar call site (registered branch only)
+@(private = "package")
+g_item_attempts: int // attempts at the statusItemWithLength: call site (registered branch only)
 @(private = "package")
 g_dealloc: [Kind]int // deallocation witnesses (test seam)
 @(private = "package")
@@ -308,7 +315,15 @@ make_pair_image :: proc(p: st.Image_Pair, space: Id) -> Id {
 
 // Everything one committed revision owns. All references are +1 and released exactly
 // once by `graph_destroy`. The row table is parallel to the state routes.
+Host :: enum u8 {
+	None, // vacant or not yet acquired; owns no host
+	Registered, // creating bar and item are owned; the item's button is borrowed
+	Detached, // one standalone, unpublished NSButton is owned; no bar, no item
+}
+
 Graph :: struct {
+	host:    Host,
+	button:  Id, // detached host only, +1 until retirement
 	bar:     Id,
 	item:    Id,
 	empty:   Id,
@@ -379,9 +394,67 @@ graph_remove_item :: proc(g: ^Graph) {
 	g.bar = nil
 }
 
+// Unlinks menu and image from the standalone button, then releases it. Never touches a
+// status bar or item.
+graph_remove_button :: proc(g: ^Graph) {
+	if g.button != nil {
+		intrinsics.objc_send(nil, g.button, "setMenu:", Id(nil))
+		intrinsics.objc_send(nil, g.button, "setImage:", Id(nil))
+		release(.Button, g.button)
+		g.button = nil
+	}
+}
+
 graph_destroy :: proc(g: ^Graph) {
-	graph_remove_item(g)
+	switch g.host {
+	case .Detached:
+		graph_remove_button(g)
+	case .Registered:
+		graph_remove_item(g)
+	case .None:
+		// Construction failed before acquiring a host.
+	}
 	graph_release_parts(g)
+}
+
+// Acquires the registered host: the system bar, then an item and its button. Registered
+// attach only. Returns the borrowed button or nil; partial acquisitions stay on `g`.
+acquire_registered :: proc(g: ^Graph) -> Id {
+	if fault() {return nil}
+	g_bar_lookups += 1
+	bar := retain(.Status_Bar, intrinsics.objc_send(Id, class_id("NSStatusBar"), "systemStatusBar"))
+	g.bar = bar
+	if bar != nil && !fault() { // status item seam, separate from the status bar seam
+		g_item_attempts += 1
+		item := intrinsics.objc_send(Id, bar, "statusItemWithLength:", f64(VARIABLE_LENGTH))
+		if item != nil {
+			g_status_registered += 1
+			if out := g_status_registered - g_status_removed; out > g_status_peak {
+				g_status_peak = out
+			}
+			g.item = retain(.Status_Item, item)
+		}
+	}
+	if g.item != nil && !fault() {
+		return intrinsics.objc_send(Id, g.item, "button")
+	}
+	return nil
+}
+
+// Acquires the detached host: one standalone NSButton with a frame, no window, no
+// superview. Never reaches the system bar.
+acquire_detached :: proc(g: ^Graph) -> Id {
+	if fault() {
+		return nil
+	}
+	raw := intrinsics.objc_send(Id, class_id("NSButton"), "alloc")
+	if raw == nil {
+		return nil
+	}
+	frame := NS.Rect{{0, 0}, {22, 22}}
+	g.button = own(.Button, intrinsics.objc_send(Id, raw, "initWithFrame:", frame))
+	attach_witness(g.button, .Button) // outside the fault seams, like the image and menu witnesses
+	return g.button
 }
 
 // ---- target class ---------------------------------------------------------------------
@@ -712,7 +785,7 @@ build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> 
 }
 
 // Installs prepared fields with void setters. No allocation or recoverable branch.
-install_graph :: proc(item: Id, button: Id, g: ^Graph) {
+install_graph :: proc(menu_owner: Id, button: Id, g: ^Graph) {
 	intrinsics.objc_send(nil, button, "setTitle:", g.title if g.title != nil else g.empty)
 	intrinsics.objc_send(nil, button, "setToolTip:", g.tip)
 	intrinsics.objc_send(nil, button, "setImage:", g.image)
@@ -722,7 +795,20 @@ install_graph :: proc(item: Id, button: Id, g: ^Graph) {
 		pos = IMAGE_LEFT if g.has_ttl else IMAGE_ONLY
 	}
 	intrinsics.objc_send(nil, button, "setImagePosition:", NS.Integer(pos))
-	intrinsics.objc_send(nil, item, "setMenu:", g.menu)
+	intrinsics.objc_send(nil, menu_owner, "setMenu:", g.menu)
+}
+
+// The native object that owns the installed menu: the item (registered) or the standalone
+// button (detached).
+menu_owner :: proc(g: ^Graph) -> Id {
+	switch g.host {
+	case .Registered:
+		return g.item
+	case .Detached:
+		return g.button
+	case .None:
+	}
+	return nil
 }
 
 // NSApp when it exists. Never creates the shared application.
@@ -748,11 +834,12 @@ when ODIN_TEST {
 			r := s.routes[i]
 			if r.kind == .Action && r.id == id && r.enabled { idx = i; break }
 		}
-		if idx < 0 || g.item == nil || g.menu == nil || g.target == nil ||
+		owner := menu_owner(g)
+		if idx < 0 || owner == nil || g.menu == nil || g.target == nil ||
 		   g.nrows != s.nroutes || g.rows[idx] == nil { return false }
 		pool := NS.AutoreleasePool.alloc()->init()
 		defer pool->drain()
-		if intrinsics.objc_send(Id, g.item, "menu") != g.menu ||
+		if intrinsics.objc_send(Id, owner, "menu") != g.menu ||
 		   int(intrinsics.objc_send(NS.Integer, g.menu, "numberOfItems")) != g.nrows ||
 		   intrinsics.objc_send(Id, g.menu, "itemAtIndex:", NS.Integer(idx)) != g.rows[idx] { return false }
 		row := g.rows[idx]
