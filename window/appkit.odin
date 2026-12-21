@@ -81,6 +81,15 @@ Native_State :: struct {
 	// Synthetic-event bookkeeping for the smoke demo.
 	synthetic:       rawptr, // the NSEvent being delivered by this library, nil otherwise
 	event_number:    int,
+	// Unattended mode only (main thread). See unattended_darwin.odin.
+	u_service_active: bool, // the unattended service hook is on the stack
+	u_pending:       bool, // coalesced display request awaiting a loop turn
+	u_path:          Present_Path, // selected once per run
+	u_misses:        int,
+	u_target:        ^MTL.Texture, // owned offscreen target, released at the View slot after the drain barrier
+	u_last:          Frame_Outcome, // outcome of the last delegate draw
+	u_delegate_calls: int,
+	u_direct_draws:  int, // turns that had to call the draw delegate directly
 }
 
 // ---- public controls ----------------------------------------------------------
@@ -106,7 +115,7 @@ defer_frame :: proc(w: ^Window) -> bool {
 // The window's activation setting also applies to subsequent requests.
 request_focus :: proc(w: ^Window) -> bool {
 	if !bool(NS.Thread.isMainThreadStatic()) || w == nil || !deliverable(w) ||
-	   w.config.nonactivating || w.depth != 0 || w.in_draw || w.b == nil || w.b.front == nil { return false }
+	   w.config.nonactivating || w.config.unattended || w.depth != 0 || w.in_draw || w.b == nil || w.b.front == nil { return false }
 	return w.b.front(w.b,w) && !w.stopped
 }
 
@@ -185,6 +194,13 @@ run :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 	if (config.capture_drawable || config.nonactivating) && config.backend != nil ||
 	   config.nonactivating && config.activate {
 		return Result{failure = .Bad_Config}
+	}
+	if config.unattended {
+		// Validated before any backend selection or AppKit access.
+		if unattended_config_failure(config, config.backend != nil) != .None {
+			return Result{failure = .Bad_Config}
+		}
+		return run_unattended(config, hooks, user)
 	}
 	cfg := config
 	if cfg.backend == nil {

@@ -33,6 +33,9 @@ config_valid :: proc(c: Config, h: Hooks) -> bool {
 	if h.draw == nil {
 		return false
 	}
+	if unattended_config_failure(c, false) != .None {
+		return false
+	}
 	// init and close are a pair.
 	if (h.init == nil) != (h.close == nil) {
 		return false
@@ -170,7 +173,7 @@ window_go_live :: proc(w: ^Window) -> bool {
 	}
 	w.callbacks = true
 	w.phase = .Live
-	if !w.b.front(w.b, w) && !w.stopped {
+	if !w.config.unattended && !w.b.front(w.b, w) && !w.stopped {
 		window_fail(w, .Front, "fronting the window failed")
 		return false
 	}
@@ -755,7 +758,7 @@ window_cleanup :: proc(w: ^Window) -> bool {
 	if w.phase == .Closed {
 		return true
 	}
-	if w.phase != .Draining || callback_active(w) || gpu_outstanding(&w.gpu) {
+	if !cleanup_allowed(w.phase == .Draining, callback_active(w), gpu_outstanding(&w.gpu)) {
 		return false
 	}
 	window_poll(w) // errors are checked again after the barrier

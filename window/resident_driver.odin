@@ -557,7 +557,7 @@ rd_apply_turn :: proc(d: ^Driver, req: Resident_Request) -> u16 {
 		op = .Turn_Wait
 	case .Open:
 		op = .Turn_Open
-		if req.config.backend != nil || req.config.capture_drawable || req.config.nonactivating {
+		if unattended_refused(req.config) || req.config.backend != nil || req.config.capture_drawable || req.config.nonactivating {
 			a = 1
 		}
 	case .Close:

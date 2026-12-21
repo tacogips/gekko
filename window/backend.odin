@@ -435,18 +435,20 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		if !bd_verify_install(w) {
 			return false
 		}
-		ns.window->setAcceptsMouseMovedEvents(true)
-		area := AK.TrackingArea.alloc()->initWithRect(
-			ns.view->bounds(),
-			{.MouseEnteredAndExited, .MouseMoved, .ActiveAlways, .InVisibleRect},
-			ns.view,
-			nil,
-		)
-		if area == nil {
-			return false // tracking failure: snapshots stay invalid
+		if !w.config.unattended { // unattended: no input tracking of any kind
+			ns.window->setAcceptsMouseMovedEvents(true)
+			area := AK.TrackingArea.alloc()->initWithRect(
+				ns.view->bounds(),
+				{.MouseEnteredAndExited, .MouseMoved, .ActiveAlways, .InVisibleRect},
+				ns.view,
+				nil,
+			)
+			if area == nil {
+				return false // tracking failure: snapshots stay invalid
+			}
+			ns.tracking = area
+			ns.view->addTrackingArea(area)
 		}
-		ns.tracking = area
-		ns.view->addTrackingArea(area)
 		ns.window->setDelegate((^AK.WindowDelegate)(del))
 		if !bd_verify_install(w) {
 			return false
@@ -696,7 +698,8 @@ ak_draw_in_view :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MTK.View) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	window_poll(w)
-	window_frame_cycle(w)
+	w.native_state.u_delegate_calls += 1
+	w.native_state.u_last = window_frame_cycle(w)
 }
 
 ak_drawable_size_will_change :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MTK.View, size: NS.Size) {

@@ -53,6 +53,14 @@ Config :: struct {
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
 	backend:   ^Backend, // nil selects AppKit. Tests inject a fake.
 	appearance: Backdrop_Request, // zero value keeps the opaque window unchanged
+	// Opt-in background render mode for automation of real native applications. The window
+	// is created but never ordered, fronted, made key or shown; the application stays an
+	// Accessory singleton and never activates; no application loop runs and no event is
+	// posted or tracked. The session runs its own main-thread loop and paints through the
+	// real MTKView, Metal queue and the normal draw hooks. Incompatible with activate,
+	// nonactivating, utility_panel, capture_drawable, appearance, a caller backend,
+	// run_retained and run_resident (Bad_Config). See window/unattended.odin.
+	unattended: bool,
 }
 
 Native :: struct {
@@ -161,6 +169,14 @@ Hooks :: struct {
 	// submitted resources alive for close and the normal retirement contract.
 	quiesce: proc(user: rawptr, reason: Reason),
 	close:  proc(w: ^Window, user: rawptr, native: Native, reason: Reason),
+	// Optional, used only by window.run with Config.unattended; ignored by every other
+	// mode. At most once per loop turn on the main thread at dispatch depth zero, outside
+	// draws and dispositions, after a successful init and before stop. Never called
+	// synchronously from request_display, request_close or a draw, and never after stop,
+	// init failure or GPU failure. May poll gpu_snapshot, reconcile client work and call
+	// request_display or request_close, then must return promptly. Polling alone never
+	// renews the stall budget.
+	unattended_service: proc(w: ^Window, user: rawptr),
 }
 
 // ---- failure and result ----------------------------------------------------
@@ -190,6 +206,7 @@ Failure :: enum u8 {
 	Drain_Timeout,
 	Loop_Exited,
 	Allocation,
+	Stalled, // unattended mode: five seconds without a commit
 }
 
 Gpu_Snapshot :: struct {

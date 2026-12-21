@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""Fail-closed acceptance gate of Config.unattended (impl-plans/gekko-background/design.md).
+
+Run from the repository root, in the foreground, through mise so the pinned tools are on PATH:
+
+    mise run --jobs 1 verify:unattended-window
+
+Gates, in order (missing evidence is a failure, never a skip):
+
+  tools        odin dev-2026-12, quint, lean and the local .raven/raven
+  hygiene      forbidden desktop-affecting calls absent from the unattended sources, consumer free of
+               launchers and permission helpers, required Lean theorems, no machine-specific path
+  unit         the windowless unattended tests of the window package, checked and speed
+  lean         `.raven/raven lean prove` with its axiom audit
+  quint        typecheck, directed witnesses with their own postconditions and seeded random traces
+  replay       Quint ITF rows replayed through the PRODUCTION decisions of window/unattended.odin by a
+               separate consumer, every column compared per row, checked and speed
+  native       the importing native consumer in fresh processes, checked and speed, with
+               MTL_DEBUG_LAYER=1 and validation: sequences, invalid configurations, singleton, injected
+               failure with clean reuse, the five-second stall bound
+  controls     a false Lean theorem and an ITF trace with one flipped front expectation must fail,
+               the latter at its row and field, after the unflipped trace passed
+
+Every child is a direct, supervised child with a timeout (60 s per native process, ten minutes for
+the whole task). Evidence (argv, exit status, timeout, complete log) lives in a unique
+`.raven/unattended-window.XXXXXXXX` directory; its `summary.log` is published as
+`.raven/unattended-window-check.log` on every outcome. Scratch space is under the supplied TMPDIR
+(otherwise the scripts/odin_paths.py build root). Nothing is deleted here; the coordinator owns
+cleanup. No terminal emulator, launcher, activation helper, accessibility permission or settings
+change is involved.
+"""
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+TESTS = REPO / "tests" / "unattended_window"
+MODES = {"checked": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+NATIVE_TIMEOUT = 60
+OTHER_TIMEOUT = 300
+TASK_LIMIT = 600
+QUINT_SEED = 20261221
+QUINT_TRACES = 60
+QUINT_STEPS = 24
+
+UNIT_TESTS = [
+    "unattended_invalid_combinations_are_bad_config", "unattended_run_rejects_caller_backend_before_appkit",
+    "unattended_text_client_keeps_ordinary_validation", "unattended_singleton_decisions",
+    "unattended_turn_decisions", "unattended_stall_bound", "unattended_release_barrier",
+    "unattended_path_selection_is_final", "unattended_fake_session_never_fronts",
+    "unattended_model_stop_with_debt_blocks_cleanup", "unattended_model_stall_fails_never_closes_cleanly",
+    "unattended_service_eligibility_exclusions", "unattended_service_model_polls_make_no_progress",
+    "unattended_service_polling_then_stall",
+]
+REQUIRED_THEOREMS = [
+    "draw_sound", "waiting_never_draws", "reentry_never_draws", "stopped_exits", "stall_beats_draw",
+    "clean_request_dropped", "single_reuse_is_inert", "single_fresh_creates", "single_running_is_nested",
+    "debt_blocks_release", "active_blocks_release", "release_needs_draining", "inv_init", "inv_request",
+    "inv_complete", "inv_close", "inv_unwind", "inv_cleanup", "inv_stall", "inv_turn", "stop_absorbing",
+    "stall_stops_without_close", "debt_refuses_cleanup", "cleanup_once", "stop_in_draw_abandons",
+    "commit_counts_once", "deferral_waits",
+    "service_iff", "service_ready_delivers", "service_no_recursion", "service_suppressed", "inv_service",
+    "service_poll_is_noop", "service_stopped_noop", "service_no_progress", "service_request_wakes",
+    "service_close_blocks_draw",
+]
+# Calls that order, front, activate, focus, run the application loop or inject events. None may appear
+# in the code the unattended mode owns. `unattended_darwin.odin` is the backend of the mode.
+FORBIDDEN_CALLS = [
+    "makeKeyAndOrderFront", "orderFront", "orderFrontRegardless", "makeKeyWindow", "makeMainWindow",
+    "makeFirstResponder", "activateIgnoringOtherApps", "activate(", '"activate"', "unhide", "deminiaturize",
+    "setNeedsDisplay", "postEvent", "otherEventWithType", "finishLaunching", "sendEvent", "stop(nil)",
+    "->run()", "setActivationPolicy(.Regular", "NSTask", "NSWorkspace", "posix_spawn", "popen", "system(",
+]
+CONSUMER_FORBIDDEN = [
+    "Terminal", "Ghostty", '.command"', "osascript", "AXIsProcessTrusted", "NSWorkspace", "NSTask",
+    "posix_spawn", "popen", "system(", "core:os/os2", "launchctl", "defaults write", "tccutil",
+    "CGEventPost", "activateIgnoringOtherApps", "makeKeyAndOrderFront", "orderFront", "setActivationPolicy:\", NS.Integer(0",
+]
+
+
+class Gate(Exception):
+    pass
+
+
+def rel_to_repo(path):
+    """Checkout-relative path; .raven may be a symlink to an external build directory."""
+    path = Path(path)
+    if not path.is_absolute():
+        return path
+    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
+        try:
+            return prefix / path.relative_to(base)
+        except ValueError:
+            continue
+    raise Gate(f"path outside the checkout and .raven: {path.name}")
+
+
+def itf_int(v):
+    if isinstance(v, dict) and "#bigint" in v:
+        return int(v["#bigint"])
+    return v
+
+
+class Harness:
+    def __init__(self):
+        os.chdir(REPO)
+        self.started = time.time()
+        Path(".raven").mkdir(exist_ok=True)
+        self.evidence = Path(tempfile.mkdtemp(prefix="unattended-window.", dir=".raven")).resolve()
+        self.logs = self.evidence / "logs"
+        self.bin = self.evidence / "bin"
+        self.logs.mkdir()
+        self.bin.mkdir()
+        self.summary = []
+        self.notes = {}
+        if shutil.which("mise") is not None:
+            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
+            root = where.stdout.strip()
+            if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
+                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        for tool in ("odin", "quint", "lean", "python3"):
+            if shutil.which(tool) is None:
+                raise Gate(f"missing tool: {tool}")
+        if not (REPO / ".raven" / "raven").is_file():
+            raise Gate("missing .raven/raven (run mise run build:raven)")
+        base = os.environ.get("TMPDIR")
+        if not base or not Path(base).is_dir():
+            base = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True,
+                                  check=True).stdout.strip()
+            Path(base).mkdir(parents=True, exist_ok=True)
+        self.scratch = Path(tempfile.mkdtemp(prefix="unattended.", dir=base)).resolve()
+        self.home = self.scratch / "home"
+        self.tmp = self.scratch / "tmp"
+        self.home.mkdir()
+        self.tmp.mkdir()
+        self.env = dict(os.environ, TMPDIR=str(self.tmp), TMP=str(self.tmp), TEMP=str(self.tmp))
+        self.native_env = dict(self.env, HOME=str(self.home), CFFIXED_USER_HOME=str(self.home), MTL_DEBUG_LAYER="1")
+        self.count = 0
+
+    def note(self, line):
+        self.summary.append(line)
+        print(line, flush=True)
+
+    def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, stdout_to=None):
+        remaining = TASK_LIMIT - (time.time() - self.started)
+        if remaining <= 0:
+            raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
+        timeout = min(timeout, remaining)
+        self.count += 1
+        log = self.logs / f"{self.count:03d}-{name}.log"
+        start = time.time()
+        proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            so, se = proc.communicate(timeout=timeout)
+            status, timed_out = proc.returncode, False
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            so, se = proc.communicate()
+            status, timed_out = -9, True
+        with open(log, "wb") as out:
+            out.write(f"argv: {argv}\nexit: {status}\ntimeout: {timeout:.0f} timed_out: {timed_out}\n".encode())
+            out.write(b"--- stdout ---\n" + so + b"\n--- stderr ---\n" + se)
+        if stdout_to is not None:
+            Path(stdout_to).write_bytes(so)
+        rel = rel_to_repo(log)
+        self.note(f"{'ok  ' if (status == 0) != expect_fail else 'FAIL'} {name} exit={status} "
+                  f"{time.time() - start:.1f}s log={rel}")
+        if timed_out:
+            raise Gate(f"{name}: timeout after {timeout:.0f}s (log {rel})")
+        if (status == 0) == expect_fail:
+            raise Gate(f"{name}: {'unexpected success' if expect_fail else 'failed'} (exit {status}, log {rel})")
+        return so.decode(errors="replace"), se.decode(errors="replace")
+
+    def build(self, name, pkg, out, mode, extra=()):
+        return self.run(f"build-{name}-{mode}", ["odin", "build", pkg, "-vet", *MODES[mode], *extra,
+                                                  f"-out:{out}"])
+
+
+def gate_tools(h):
+    out, _ = h.run("odin-version", ["odin", "version"])
+    if "dev-2026-12" not in out:
+        raise Gate(f"odin version is not dev-2026-12: {out.strip()}")
+    h.run("quint-version", ["quint", "--version"])
+    h.run("lean-version", ["lean", "--version"])
+
+
+def gate_hygiene(h):
+    for name in ("unattended.odin", "unattended_darwin.odin", "unattended_observe.odin"):
+        text = (REPO / "window" / name).read_text()
+        for token in FORBIDDEN_CALLS:
+            if token in text:
+                raise Gate(f"window/{name}: forbidden call {token!r}")
+        if re.search(r"/(?:tmp|private|Users|Volumes)/", text):
+            raise Gate(f"window/{name}: machine-specific absolute path")
+    backend = (REPO / "window" / "unattended_darwin.odin").read_text()
+    if backend.count("unattended_forbidden_hit()") < 1 or "ak_unattended_front" not in backend:
+        raise Gate("the forbidden front entry is not instrumented")
+    if "unattended_service_eligible(si)" not in backend or "ak_unattended_deliver(w)" not in backend:
+        raise Gate("the unattended loop does not deliver the service hook through the eligibility decision")
+    if "unattended_service" not in (REPO / "window" / "types.odin").read_text():
+        raise Gate("Hooks.unattended_service is missing")
+    session = (REPO / "window" / "session.odin").read_text()
+    if "!w.config.unattended && !w.b.front(" not in session:
+        raise Gate("window_go_live does not skip the front call in the unattended mode")
+    for path in sorted((TESTS / "consumer").rglob("*.odin")):
+        text = path.read_text()
+        for token in CONSUMER_FORBIDDEN:
+            if token in text:
+                raise Gate(f"{path.relative_to(REPO)}: forbidden token {token!r}")
+    for name in ("Contract.lean", "lifecycle.qnt", "replay/main.odin", "consumer/main.odin"):
+        if not (TESTS / name).is_file():
+            raise Gate(f"missing {name}")
+    lean = (TESTS / "Contract.lean").read_text()
+    for banned in ("sorry", "axiom ", "native_decide", "unsafe", "implemented_by"):
+        if banned in lean:
+            raise Gate(f"Contract.lean uses {banned!r}")
+    for thm in REQUIRED_THEOREMS:
+        if not re.search(rf"^theorem {thm}\b", lean, re.M):
+            raise Gate(f"required theorem missing: {thm}")
+    h.note("ok   hygiene")
+
+
+def gate_unit(h):
+    names = ",".join(f"window.{n}" for n in UNIT_TESTS)
+    for mode in MODES:
+        o, e = h.run(f"unit-{mode}", ["odin", "test", "window", "-vet", *MODES[mode], *MEM,
+                                      "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+                                      f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/unit-{mode}"])
+        m = re.search(r"Finished (\d+) tests?", o + e)
+        if not m or int(m.group(1)) != len(UNIT_TESTS):
+            raise Gate(f"unit ({mode}): expected {len(UNIT_TESTS)} tests, saw {m.group(1) if m else 'none'}")
+        if "All tests were successful" not in o + e:
+            raise Gate(f"unit ({mode}): not all tests were successful")
+
+
+def gate_lean(h):
+    source = TESTS / "Contract.lean"
+    before = source.read_bytes()
+    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/unattended_window/Contract.lean"])
+    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
+    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
+    if not m or int(m.group(2)) < n_thm:
+        raise Gate("Lean axiom audit evidence missing or too few theorems")
+    if source.read_bytes() != before:
+        raise Gate("Contract.lean changed during proof")
+    h.notes["lean_theorems"] = int(m.group(2))
+
+
+def load_trace(path):
+    data = json.loads(Path(path).read_text())
+    states = data["states"]
+    if not states or states[0]["op"] != "init" or any(s["op"] == "init" for s in states[1:]):
+        raise Gate(f"{path}: malformed trace")
+    return states
+
+
+def quint_run(h, name, extra, outdir, seed):
+    outdir.mkdir(parents=True, exist_ok=True)
+    argv = ["quint", "run", "tests/unattended_window/lifecycle.qnt", "--backend", "rust", "--invariant", "safe",
+            "--init", "init", *extra, "--seed", str(seed), "--out-itf", f"{outdir}/{{seq}}.itf.json"]
+    return h.run(name, argv)
+
+
+DIRECTED = {  # name: (steps, expected result codes)
+    "startup": (4, [1, 1, 1, 0]),
+    "rerequest": (7, [1, 1, 0, 1, 1, 1, 1]),
+    "stopDebt": (9, [1, 1, 1, 0, 1, 0, 1, 1, 0]),
+    "stopDraw": (4, [1, 1, 1, 1]),
+    "stall": (6, [1, 1, 1, 0, 1, 1]),
+    "pathSelect": (4, [1, 1, 1, 0]),
+    # service opportunity witnesses
+    "svcIdle": (6, [1, 1, 1, 1, 1, 1]),
+    "svcSettled": (6, [1, 1, 1, 1, 1, 1]),
+    "svcDeferWake": (7, [1, 1, 1, 0, 1, 1, 1]),
+    "svcClose": (7, [1, 1, 1, 1, 0, 1, 1]),
+    "svcStopped": (6, [1, 1, 0, 1, 0, 1]),
+    "svcGpu": (7, [1, 1, 1, 0, 0, 1, 1]),
+    "svcStall": (9, [1, 1, 1, 1, 1, 1, 0, 1, 1]),
+}
+
+
+def gate_quint(h):
+    h.run("quint-typecheck", ["quint", "typecheck", "tests/unattended_window/lifecycle.qnt"])
+    qdir = h.evidence / "quint"
+    files = {}
+    for name, (budget, codes) in DIRECTED.items():
+        d = qdir / "directed" / name
+        quint_run(h, f"quint-directed-{name}", ["--step", name, "--max-samples", "1", "--n-traces", "1",
+                                                 "--max-steps", str(budget), "--observation", f"{name}Done"],
+                  d, QUINT_SEED)
+        got = sorted(d.glob("*.itf.json"))
+        if len(got) != 1:
+            raise Gate(f"directed {name}: expected one trace, got {len(got)}")
+        states = load_trace(got[0])
+        seq = [itf_int(s["code"]) for s in states[1:]]
+        if seq != codes:
+            raise Gate(f"directed {name}: result codes {seq} differ from the independent expectation {codes}")
+        files[name] = got[0]
+    d = qdir / "random"
+    quint_run(h, "quint-random", ["--step", "step", "--max-samples", str(QUINT_TRACES), "--n-traces",
+                                   str(QUINT_TRACES), "--max-steps", str(QUINT_STEPS)], d, QUINT_SEED)
+    rand = sorted(d.glob("*.itf.json"))
+    if len(rand) < QUINT_TRACES:
+        raise Gate(f"random traces: {len(rand)} < {QUINT_TRACES}")
+    ops = set()
+    for f in rand:
+        ops.update(s["op"] for s in load_trace(f)[1:])
+    h.notes["random_ops"] = sorted(ops)
+    return files, rand
+
+
+def gate_replay(h, files, rand):
+    everything = [str(p) for p in files.values()] + [str(p) for p in rand]
+    binaries = {}
+    for mode in MODES:
+        binary = h.bin / f"replay-{mode}"
+        h.build("replay", "tests/unattended_window/replay", binary, mode)
+        binaries[mode] = binary
+        o, _ = h.run(f"replay-itf-{mode}", [str(binary), "itf", *everything])
+        m = re.search(r"REPLAY traces=(\d+) steps=(\d+)", o)
+        if not m or int(m.group(1)) != len(everything) or int(m.group(2)) < len(everything):
+            raise Gate(f"replay ({mode}): empty or incomplete coverage: {o[-200:]!r}")
+        ops = dict(re.findall(r"(\w+)=(\d+)", next((ln for ln in o.splitlines() if ln.startswith("OPS ")), "")))
+        for op in ("Request", "Turn", "Complete", "Idle_Stall", "Close", "Unwind", "Cleanup", "Probe", "Service",
+                   "Gpu_Fail"):
+            if int(ops.get(op, 0)) < 1:
+                raise Gate(f"replay ({mode}): operation {op} never replayed")
+        h.notes[f"replay_steps_{mode}"] = int(m.group(2))
+    return binaries
+
+
+SESSION = re.compile(r"^SESSION (\S+) frames=(\d+) committed=(\d+) .* path=(\w+) gpu=(\d+)/(\d+)/(\d+) failure=(\w+) closes=(\d+)$",
+                     re.M)
+CONSUMER = re.compile(r"^CONSUMER scenario=([\w-]+) ok=(\w+) checks=(\d+) failed=(\d+)$", re.M)
+SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped"]
+
+
+def gate_native(h):
+    for mode in MODES:
+        binary = h.bin / f"consumer-{mode}"
+        h.build("consumer", "tests/unattended_window/consumer", binary, mode)
+        for sc in SCENARIOS:
+            o, _ = h.run(f"native-{sc}-{mode}", [str(binary), "--scenario", sc], env=h.native_env,
+                         timeout=NATIVE_TIMEOUT)
+            m = CONSUMER.search(o)
+            if not m or m.group(1) != sc or m.group(2) != "true" or int(m.group(4)) != 0 or int(m.group(3)) < 10:
+                raise Gate(f"native {sc} ({mode}): no passing CONSUMER line with checks")
+            sessions = SESSION.findall(o)
+            if sc == "sequence":
+                if len(sessions) != 6:
+                    raise Gate(f"native sequence ({mode}): {len(sessions)} sessions, wanted 6")
+                if [int(s[2]) for s in sessions] != [1, 2, 1, 1, 2, 1]:
+                    raise Gate(f"native sequence ({mode}): commit counts {[s[2] for s in sessions]}")
+                for s in sessions:
+                    if not (int(s[4]) == int(s[5]) == int(s[2]) and int(s[6]) == 0 and s[7] == "None" and int(s[8]) == 1):
+                        raise Gate(f"native sequence ({mode}): session {s[0]} accounting {s}")
+                path = re.search(r"^PATH (\w+)$", o, re.M)
+                if not path or path.group(1) not in ("drawable", "offscreen"):
+                    raise Gate(f"native sequence ({mode}): no selected presentation path")
+                h.notes[f"path_{mode}"] = path.group(1)
+            if sc == "service":
+                # advanced only by service after GPU completions: three milestones, three draws,
+                # two commits and completions, one abandoned deferral, nothing after close
+                sv = re.search(r"^SERVICE milestones=3 calls=(\d+) draws=3 committed=2 abandoned=1 completions=2 "
+                               r"late=0 closes=1$", o, re.M)
+                if not sv or int(sv.group(1)) < 5:
+                    raise Gate(f"native service ({mode}): milestones or accounting missing")
+            if sc == "service-dropped":
+                # negative control: with delivery dropped the same client must stall, never advance
+                dr = re.search(r"^DROPPED failure=Stalled committed=1 draws=1 calls=0 seconds=([\d.]+)$", o, re.M)
+                if not dr or not 4.5 <= float(dr.group(1)) < 20:
+                    raise Gate(f"native service-dropped ({mode}): the dropped-delivery control did not stall")
+            if sc == "stall":
+                st = re.search(r"^STALL seconds=([\d.]+)$", o, re.M)
+                if not st or not 4.5 <= float(st.group(1)) < 20:
+                    raise Gate(f"native stall ({mode}): bound not observed")
+
+
+def gate_controls(h, files, binaries):
+    ctl = h.evidence / "controls"
+    (ctl / "lean").mkdir(parents=True)
+    bad = ctl / "lean" / "Contract.lean"
+    bad.write_text((TESTS / "Contract.lean").read_text().replace(
+        "end Gekko.Unattended", "theorem control_false : (1 : Nat) = 2 := by decide\n\nend Gekko.Unattended"))
+    h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))], expect_fail=True)
+    replay = str(binaries["checked"])
+    src = files["stopDebt"]
+    h.run("control-baseline-trace", [replay, "itf", str(src)])
+    data = json.loads(Path(src).read_text())
+    row = 6  # the cleanup refused for outstanding debt: a front expectation of 1 is false in production
+    if data["states"][row]["fr"] not in (0, {"#bigint": "0"}):
+        raise Gate("control: the front column is not zero in the baseline trace")
+    data["states"][row]["fr"] = 1
+    flipped = ctl / "flipped-front.itf.json"
+    flipped.write_text(json.dumps(data))
+    _, err = h.run("control-flipped-front", [replay, "itf", str(flipped)], expect_fail=True)
+    if f"step {row} " not in err or "field fr: model 1, production 0" not in err:
+        raise Gate(f"control: the flipped front expectation was not rejected at row {row} field fr: {err[-300:]!r}")
+    h.note(f"ok   control-flipped-front failed at step {row} field fr")
+
+
+def finish(h, status, error=None):
+    h.summary.append(f"RESULT {status}" + (f": {error}" if error else ""))
+    h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
+    text = "\n".join(h.summary) + "\n"
+    (h.evidence / "summary.log").write_text(text)
+    tmp = REPO / ".raven" / "unattended-window-check.log.tmp"
+    tmp.write_text(text)
+    os.replace(tmp, REPO / ".raven" / "unattended-window-check.log")
+    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/unattended-window-check.log")
+
+
+def main():
+    h = Harness()
+    try:
+        gate_tools(h)
+        gate_hygiene(h)
+        gate_unit(h)
+        gate_lean(h)
+        files, rand = gate_quint(h)
+        binaries = gate_replay(h, files, rand)
+        gate_native(h)
+        gate_controls(h, files, binaries)
+    except (Gate, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+        finish(h, "FAIL", str(e))
+        return 1
+    finish(h, "PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

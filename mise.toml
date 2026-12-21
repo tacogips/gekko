@@ -223,6 +223,11 @@ description = "Verify window reopen, menu events, GPU drain and teardown on macO
 depends = ["build:raven"]
 run = "python -B tests/resident_window/check.py"
 
+[tasks."verify:unattended-window"]
+description = "Verify Config.unattended: no ordering, activation or focus, real Metal frames, Lean and Quint replay (ten-minute limit)"
+depends = ["build:raven"]
+run = "python -B tests/unattended_window/check.py"
+
 [tasks."verify:dialogs"]
 description = "Verify native dialog primitives: state, Lean and Quint replay, isolated AppKit fixtures"
 depends = ["build:raven"]
