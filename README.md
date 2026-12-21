@@ -129,6 +129,68 @@ See the [external consumer](tests/resident_window/consumer/main.odin)
 and run `mise run verify:resident-window` for the native lifecycle tests,
 Lean checks and Quint replay.
 
+## Native file sheet
+
+`dialogs/file_sheet` attaches one nonblocking single-file chooser to a
+window as a sheet. It is main-thread only, never runs a nested loop,
+never waits and never activates the application. The application owns
+every policy: the title, message and prompt text, the allowed
+extensions, what a chosen path means, and whether it may still act on
+it. A path grants no authority. The package imports neither `window`
+nor any graphics package, and `window` does not import it.
+
+```odin
+number, ok := window.native_window_number(w) // sample now, never cache
+req, reason, started := file_sheet.begin(number, file_sheet.Options{
+	title = "Import", prompt = "Import", extensions = {"pdf", "epub"},
+})
+```
+
+`begin` borrows its strings and the extension slice until it returns;
+the package copies what it keeps. An empty extension list is
+unrestricted. Each extension is a nonempty bare ASCII alphanumeric
+suffix (no dot, separator, space or wildcard); one bad entry rejects the
+whole list (`.Invalid`) before any native object exists, never falling
+back to a wider filter. A parent that already has a request or a
+sheet is `.Busy`, a missing or closing parent or a worker thread is
+`.Unavailable`, and exhausted storage is `.Allocation`. A failed `begin`
+leaves no request and nothing behind. Different parents are independent.
+
+Poll on ordinary main-loop ticks, drawing or not, with a byte slice you
+own (`file_sheet.MAX_PATH` bytes always suffice):
+
+```odin
+status, n := file_sheet.poll(req, buf[:])
+```
+
+`.Pending` keeps waiting. `.Chosen` wrote exactly `n` bytes (no
+terminator) that you keep for as long as you like; a slice that is too
+short consumes the result as `.Failed` and writes nothing. `.Cancelled`
+and `.Failed` carry no bytes. A terminal result is delivered once; the
+handle is then `.Stale`. A worker thread gets `.Unavailable` and
+consumes nothing. Re-check that you may still act (the window, the
+document, the user's intent) before using a path, then forget the handle.
+
+Teardown order. On revocation, and in the window's close hook before you
+release the window or application state, call `file_sheet.cancel(req)`
+and then forget the handle. `cancel` consumes the handle immediately,
+ends the matching sheet at most once and releases the panel without
+waiting for any callback; no later `poll` is needed. The package also
+observes the parent's close itself and revokes even an unread choice, so
+a closed window never delivers a path. A completion that arrives late,
+twice or for a discarded request resolves no record. Never pump a nested
+loop or wait for completion.
+
+Run `mise run verify:file-sheet` for the state tests, Lean and Quint
+replay against the production state procedures, the production host on
+the real main thread against a controlled presenter with the real
+Objective-C block ABI, the isolated [consumer](tests/file_sheet/consumer/main.odin)
+and negative controls. These tests show no window, start no
+application, open no picker and touch no user file. What stays
+unautomated, by design and disclosed: the real `NSOpenPanel` sheet
+presentation, visual filtering by extension, and the timing of a system
+dismissal. Check those by hand in an interactive macOS session.
+
 ## Metal vector paths
 
 The [paths package](paths/design.md) fills and strokes line segments,

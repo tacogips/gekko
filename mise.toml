@@ -128,7 +128,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -228,6 +228,11 @@ description = "Verify native dialog primitives: state, Lean and Quint replay, is
 depends = ["build:raven"]
 run = "python -B tests/dialogs/check.py"
 
+[tasks."verify:file-sheet"]
+description = "Verify the nonblocking file sheet: state, Lean and Quint replay, production host against a controlled presenter"
+depends = ["build:raven"]
+run = "python -B tests/file_sheet/check.py"
+
 [tasks."smoke:window"]
 depends = ["test:window"]
 run = ".raven/window-demo --smoke"
@@ -270,6 +275,8 @@ production_deps() {
 }
 production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal
+production_deps dialogs/file_sheet --require dialogs/file_sheet/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal --forbid bridge --forbid paths
+production_deps dialogs/file_sheet/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal --forbid bridge --forbid paths
 production_deps layout --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps ui --forbid metal --forbid window
 production_deps gpu --require metal

@@ -5,6 +5,7 @@ package window
 // resource slots, the application loop and the public `run` entry. Main thread only.
 // Typed C entry points restore an Odin context before touching runtime services.
 
+import "base:intrinsics"
 import "core:sync"
 import bd "backdrop"
 import gm "../metal"
@@ -129,6 +130,22 @@ native_view :: proc(w: ^Window) -> ^MTK.View {
 
 native_window :: proc(w: ^Window) -> ^AK.Window {
 	return w.native_state.window
+}
+
+// The live native window's numeric window number, as a borrowed value for an immediate
+// main-thread call (for example to attach a native single-file chooser sheet; see the
+// README). Never cache it across events and
+// never use it as an identity: the number is meaningful only while the window is open.
+// ok is false without a live native window (not yet created, closed or a fake backend).
+native_window_number :: proc(w: ^Window) -> (number: int, ok: bool) {
+	if w == nil || w.native_state.window == nil {
+		return 0, false
+	}
+	n := intrinsics.objc_send(NS.Integer, w.native_state.window, "windowNumber")
+	if n <= 0 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 gpu_snapshot :: proc(w: ^Window) -> Gpu_Snapshot {
