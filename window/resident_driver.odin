@@ -51,6 +51,7 @@ Res_Op :: enum u8 {
 	Ended_Reply, // a: 0 wait, 1 open, 2 close, 3 quit
 	Enter_Cb,
 	Leave_Cb,
+	Quarantine, // unattended scope only: the drain deadline passed and debt persisted after a recheck
 }
 
 FX_START :: 1 // call window_begin and acquire
@@ -296,6 +297,17 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 		if s.depth == 1 {
 			s.depth = 0
 		}
+
+	case .Quarantine:
+		// Terminal exception: Ended without release. Only after a recorded timeout with
+		// debt, detached, at depth zero. Never reachable by ordinary resident scopes.
+		if s.depth == 0 && s.ph == .Draining && s.det && s.timed && s.out > 0 {
+			s.ph = .Ended
+			s.retires += 1
+			s.end_r = s.reason
+			s.end_e = true
+			fx |= FX_ENDED
+		}
 	}
 	return
 }
@@ -320,6 +332,7 @@ Driver :: struct {
 	fx:        u16, // effects since the last reset (observation for tests)
 	ret_ended: bool,
 	bad:       bool, // an internal contradiction; unreachable by construction
+	u:         Rdu, // unattended resident scope (resident_unattended.odin); zero for run_resident
 }
 
 rd_init :: proc(d: ^Driver, base: ^Backend, turn: proc(event: Resident_Event, user: rawptr) -> Resident_Request, user: rawptr) {
@@ -552,12 +565,29 @@ rd_apply_turn :: proc(d: ^Driver, req: Resident_Request) -> u16 {
 	rd_sync_depth(d)
 	op: Res_Op
 	a := 0
+	req := req
+	if d.u.on && req.action != .Quit && (d.rs.ph != d.u.entry_ph || d.rs.epoch != d.u.entry_epoch) {
+		req.action = .Wait // stale: decided at another phase or epoch (a Quit stays sticky)
+	}
+	if d.u.on && req.action == .Close && d.rs.ph == .Live {
+		// A late clean Close never outranks an expired progress budget.
+		n, cfx, out := rdu_decide(d.u.latch, .Close_Gate, .Live, rdu_stalled(d), .None)
+		d.u.latch = n
+		if .Stop_Failed in cfx {
+			window_fail(&d.w, out, "no commit within the unattended stall bound")
+			rd_observe(d)
+		}
+	}
 	switch req.action {
 	case .Wait:
 		op = .Turn_Wait
 	case .Open:
 		op = .Turn_Open
-		if unattended_refused(req.config) || req.config.backend != nil || req.config.capture_drawable || req.config.nonactivating {
+		if d.u.on {
+			if rdu_config_refused(req) {
+				a = 1
+			}
+		} else if unattended_refused(req.config) || req.config.backend != nil || req.config.capture_drawable || req.config.nonactivating {
 			a = 1
 		}
 	case .Close:
@@ -568,6 +598,7 @@ rd_apply_turn :: proc(d: ^Driver, req: Resident_Request) -> u16 {
 	fx := rd_step(d, op, a)
 	if fx & FX_START != 0 {
 		d.req = req
+		d.u.tag = d.rs.epoch
 	}
 	if fx & FX_REFUSE != 0 {
 		d.ended_res = Result{failure = .Bad_Config}
@@ -579,10 +610,14 @@ rd_apply_turn :: proc(d: ^Driver, req: Resident_Request) -> u16 {
 	}
 	if fx & FX_UPDATE != 0 {
 		// At depth zero, outside dispatch: let AppKit apply deferred display state.
-		NS.scoped_autoreleasepool()
-		if d.be.update != nil && deliverable(&d.w) {
-			d.be.update(&d.be, &d.w)
-			rd_observe(d)
+		if d.u.on {
+			rdu_pump(d)
+		} else {
+			NS.scoped_autoreleasepool()
+			if d.be.update != nil && deliverable(&d.w) {
+				d.be.update(&d.be, &d.w)
+				rd_observe(d)
+			}
 		}
 	}
 	return fx
@@ -596,11 +631,16 @@ rd_turn_step :: proc(d: ^Driver) -> u16 {
 		return 0
 	}
 	ev := Resident_Event{phase = rd_public_phase(ph), attempt = d.rs.epoch}
+	if d.u.on {
+		d.u.turns += 1
+		d.u.entry_ph, d.u.entry_epoch = ph, d.rs.epoch
+	}
 	req: Resident_Request
 	{
 		NS.scoped_autoreleasepool()
 		req = d.turn(ev, d.user)
 	}
+	rdu_check(d)
 	return rd_apply_turn(d, req)
 }
 
@@ -608,6 +648,10 @@ rd_turn_step :: proc(d: ^Driver) -> u16 {
 rd_deliver_ended :: proc(d: ^Driver) {
 	rd_sync_depth(d)
 	if d.rs.ph != .Ended || d.rs.depth != 0 {
+		return
+	}
+	if d.u.on {
+		rdu_deliver_ended(d)
 		return
 	}
 	ev := Resident_Event{phase = .Ended, attempt = d.rs.epoch, result = d.ended_res}
@@ -624,6 +668,9 @@ rd_deliver_ended :: proc(d: ^Driver) {
 }
 
 rd_result :: proc(d: ^Driver) -> Result {
+	if d.u.on {
+		return rdu_result(d)
+	}
 	if d.rs.xf {
 		return Result{failure = .Bad_Config}
 	}
@@ -642,7 +689,15 @@ rd_run :: proc(d: ^Driver) -> Result {
 			d.rs.xf = true
 			break
 		}
+		rdu_top(d)
+		if d.rs.ph == .Done {
+			break
+		}
 		rd_boundary(d)
+		rdu_check(d)
+		if d.u.on && d.rs.ph == .Draining && d.rs.timed && rdu_quarantine(d) {
+			continue
+		}
 		#partial switch d.rs.ph {
 		case .Done:
 		case .Ended:
@@ -659,6 +714,11 @@ rd_run :: proc(d: ^Driver) -> Result {
 			fx := rd_turn_step(d)
 			if fx & FX_START != 0 {
 				rd_startup(d)
+				if d.u.on {
+					rdu_started(d)
+				}
+			} else if d.u.on && d.rs.ph != .Live {
+				time.sleep(time.Millisecond) // brief sleeping wait: no spin and no timer
 			}
 		case:
 			d.bad = true // Starting, Stopping or Retiring cannot persist across a boundary

@@ -228,6 +228,11 @@ description = "Verify Config.unattended: no ordering, activation or focus, real 
 depends = ["build:raven"]
 run = "python -B tests/unattended_window/check.py"
 
+[tasks."verify:resident-unattended"]
+description = "Verify run_resident_unattended: never-visible native Metal sequences, recovery, scope bounds, quarantine, Lean and Quint replay, controls (25-minute limit)"
+depends = ["build:raven"]
+run = "python -B tests/resident_unattended/check.py"
+
 [tasks."verify:dialogs"]
 description = "Verify native dialog primitives: state, Lean and Quint replay, isolated AppKit fixtures"
 depends = ["build:raven"]
@@ -287,7 +292,8 @@ production_deps ui --forbid metal --forbid window
 production_deps gpu --require metal
 production_deps metal --forbid ui --forbid window
 production_deps bridge --require ui --require metal
-production_deps window --require metal --forbid bridge
+production_deps window --require metal --forbid bridge --forbid status_item --forbid scene_paint
+production_deps tests/resident_unattended/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
 production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui
 production_deps atlas --require gpu --forbid window --forbid ui
