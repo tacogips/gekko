@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -75,9 +76,10 @@ DESKTOP_CALLS = [
     "NSRunningApplication", "terminate", "hide", "get_env", "lookup_env", "args", "getenv",
 ]
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/Library/")
-BOUND_MARKER = re.compile(r"^DETACHED_MARKER name=(\w+) a=(\d+) b=(\d+) balanced=(\w+) button_acquired=(\d+) "
-                          r"button_dealloc=(\d+) lookups=(\d+) attempts=(\d+) registered=(\d+) removed=(\d+) "
-                          r"peak=(\d+)$", re.M)
+BOUND_MARKER = re.compile(r"^DETACHED_MARKER name=(?P<name>\w+) a=(?P<a>\d+) b=(?P<b>\d+) balanced=(?P<balanced>\w+) "
+                          r"button_acquired=(?P<button_acquired>\d+) button_dealloc=(?P<button_dealloc>\d+) "
+                          r"lookups=(?P<lookups>\d+) attempts=(?P<attempts>\d+) registered=(?P<registered>\d+) "
+                          r"removed=(?P<removed>\d+) peak=(?P<peak>\d+)$", re.M)
 COLUMNS = ["live0", "live1", "host0", "host1", "rev0", "rev1", "ser0", "ser1", "qn0", "qn1", "ovf0", "ovf1",
            "regs", "peak", "res", "pc", "cap"]
 
@@ -116,8 +118,11 @@ class Harness:
         self.bin.mkdir()
         self.summary = []
         self.coverage = {}
+        lean_key = next(k for k in tomllib.loads((REPO / "mise.toml").read_text())["tools"] if k.endswith("/lean4"))
+        # The pinned mise install must win over any PATH shim (an elan shim without a default
+        # toolchain resolves on PATH yet cannot run), so mise is always consulted first.
         if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
+            where = subprocess.run(["mise", "where", lean_key], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
                 os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
@@ -165,7 +170,7 @@ class Harness:
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             so, se = proc.communicate()
-            status, timed_out = -signal.SIGKILL, True
+            status, timed_out = -int(signal.SIGKILL), True
         self.last_exit = status
         with open(log, "wb") as out:
             out.write(f"argv: {argv}\nexit: {status}\ntimeout: {timeout:.0f} timed_out: {timed_out}\n".encode())
@@ -208,8 +213,9 @@ def procedures(text):
 
 def gate_tools(h):
     out, _ = h.run("odin-version", ["odin", "version"])
-    if "dev-2026-12" not in out:
-        raise Gate(f"odin version is not dev-2026-12: {out.strip()}")
+    want = tomllib.loads((REPO / "mise.toml").read_text())["tools"]["odin"]
+    if want not in out:
+        raise Gate(f"odin version is not {want}: {out.strip()}")
     h.run("quint-version", ["quint", "--version"])
     h.run("lean-version", ["lean", "--version"])
 
@@ -242,7 +248,8 @@ def gate_hygiene(h):
         raise Gate("acquire_detached must build an actual NSButton with a frame")
     if "attach_unattended :: proc(spec: Spec) -> (Handle, Result)" not in facade:
         raise Gate("the public attach_unattended signature changed")
-    if re.search(r"\bODIN_TEST\b", facade.split("attach_unattended")[1].split("@(private")[0]):
+    attach_body = dict(procedures(facade)).get("attach_unattended", "")
+    if not attach_body or re.search(r"\bODIN_TEST\b", attach_body):
         raise Gate("attach_unattended must be available outside tests")
     # 2. the whole production facade stays free of process, environment and desktop switches
     for path in (PKG / "status_item.odin", PKG / "native.odin"):
@@ -387,7 +394,7 @@ def check_test_log(text, expected, label):
 
 
 def markers(text, label):
-    return {m.group(1): m for m in BOUND_MARKER.finditer(text)}
+    return {m["name"]: m for m in BOUND_MARKER.finditer(text)}
 
 
 def require_length(rows, want):
@@ -396,13 +403,13 @@ def require_length(rows, want):
 
 
 def zero_registration(m, label, need_button=True):
-    lookups, attempts, registered, removed, peak = (int(m.group(i)) for i in (7, 8, 9, 10, 11))
+    lookups, attempts, registered, removed, peak = (int(m[k]) for k in ("lookups", "attempts", "registered", "removed", "peak"))
     if (lookups, attempts, registered, removed, peak) != (0, 0, 0, 0, 0):
         raise Gate(f"{label}: system registration evidence nonzero {(lookups, attempts, registered, removed, peak)}")
-    if m.group(4) != "true":
+    if m["balanced"] != "true":
         raise Gate(f"{label}: per-kind release balance is not exact")
-    if (need_button and int(m.group(5)) <= 0) or m.group(5) != m.group(6):
-        raise Gate(f"{label}: button acquisitions {m.group(5)} and deallocation witnesses {m.group(6)} differ")
+    if (need_button and int(m["button_acquired"]) <= 0) or m["button_acquired"] != m["button_dealloc"]:
+        raise Gate(f"{label}: button acquisitions {m['button_acquired']} and deallocation witnesses {m['button_dealloc']} differ")
 
 
 def gate_native(h):
@@ -423,8 +430,8 @@ def gate_native(h):
             if key not in ms:
                 raise Gate(f"{scenario}-{mode}: DETACHED_MARKER for {key} missing")
             zero_registration(ms[key], f"{scenario}-{mode}")
-            if min(int(ms[key].group(2)), int(ms[key].group(3))) < floor:
-                raise Gate(f"{scenario}-{mode}: too few fault ordinals ({ms[key].group(2)}, {ms[key].group(3)})")
+            if floor > 0 and min(int(ms[key]["a"]), int(ms[key]["b"])) < floor:
+                raise Gate(f"{scenario}-{mode}: too few fault ordinals ({ms[key]['a']}, {ms[key]['b']})")
             h.note(f"mark {scenario}-{mode} {ms[key].group(0)}")
         h.coverage[f"native_{mode}"] = 4
 

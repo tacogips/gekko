@@ -615,8 +615,10 @@ os.kill(os.getpid(), signal.SIGSTOP)
                     now[0] = 19.9
                     stub.write_text(f'''#!{sys.executable}
 import os, socket
+data = memoryview(b'x' * {LIMIT * 3})
+while data:
+    data = data[os.write(2, data):]
 s = socket.create_connection(('127.0.0.1', {port}))
-os.write(2, b'x' * {LIMIT * 3})
 s.sendall({(MAGIC + hello)!r})
 reply = s.recv(100)
 if reply:

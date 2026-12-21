@@ -32,6 +32,27 @@ replay_save_args :: proc "contextless" () {
 REPLAY_COLS :: 17
 REPLAY_KEYS := [REPLAY_COLS]string{"live0", "live1", "host0", "host1", "rev0", "rev1", "ser0", "ser1", "qn0", "qn1", "ovf0", "ovf1", "regs", "peak", "res", "pc", "cap"}
 
+// Column positions in REPLAY_KEYS order.
+Replay_Col :: enum int {
+	Live0,
+	Live1,
+	Host0,
+	Host1,
+	Rev0,
+	Rev1,
+	Ser0,
+	Ser1,
+	Qn0,
+	Qn1,
+	Ovf0,
+	Ovf1,
+	Regs,
+	Peak,
+	Res,
+	Pc,
+	Cap,
+}
+
 replay_observe :: proc(res: int) -> [REPLAY_COLS]int {
 	o: [REPLAY_COLS]int
 	for i in 0 ..< 2 {
@@ -43,9 +64,9 @@ replay_observe :: proc(res: int) -> [REPLAY_COLS]int {
 		o[8 + i] = s.count
 		o[10 + i] = 1 if s.overflow else 0
 	}
-	o[12] = g_status_registered
-	o[13] = g_status_peak
-	o[14] = res
+	o[Replay_Col.Regs] = g_status_registered
+	o[Replay_Col.Peak] = g_status_peak
+	o[Replay_Col.Res] = res
 	return o
 }
 
@@ -181,14 +202,14 @@ detached_replay :: proc(t: ^testing.T) {
 			return
 		}
 		got := replay_observe(res)
-		got[15] = want[15] // the script counter is not a production quantity
-		got[16] = want[16] // the capture flag is held by the replay's own handle table
+		got[Replay_Col.Pc] = want[Replay_Col.Pc] // the script counter is not a production quantity
+		got[Replay_Col.Cap] = want[Replay_Col.Cap] // the capture flag is held by the replay's own handle table
 		fmt.printf("STEP %d %s %d |", n, op, a)
 		for v in got {
 			fmt.printf(" %d", v)
 		}
 		fmt.println()
-		for i in 0 ..< 15 {
+		for i in 0 ..< int(Replay_Col.Pc) {
 			if got[i] != want[i] {
 				mismatches += 1
 				fmt.printfln("MISMATCH row=%d op=%s field=%s expected=%d actual=%d", n, op, REPLAY_KEYS[i], want[i], got[i])
