@@ -35,6 +35,7 @@ Attach_Error :: enum {
 	Bad_View, // nil view or nil session
 	Not_Installed, // the view's class was not prepared by `install`
 	Not_Ready, // session not initialized
+	Busy, // session is executing a transaction or native conversion
 	Session_Bound, // the session is already attached to a view
 	View_Bound, // the view already has a session
 }
@@ -148,6 +149,9 @@ attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
 	}
 	if !s.inited {
 		return .Not_Ready
+	}
+	if s.busy > 0 || s.pins > 0 {
+		return .Busy
 	}
 	if s.bound {
 		return .Session_Bound
@@ -333,13 +337,21 @@ imp_insert_text ::proc "c" (self: rawptr, _: NS.SEL, str: rawptr, repl: NS._NSRa
 	if !native_edit_ready(s) {
 		return
 	}
-	utf8, err := ns_to_utf8(str, s.allocator)
+	allocator := s.allocator
+	s.pins += 1
+	defer s.pins -= 1
+	s.busy += 1
+	utf8, err := ns_to_utf8(str, allocator)
+	s.busy -= 1
 	if err != .None {
 		s.last = err
 		return
 	}
-	defer delete(utf8, s.allocator)
-	insert_text(s, string(utf8), to_range(repl))
+	outcome := insert_text(s, string(utf8), to_range(repl))
+	s.busy += 1
+	delete(utf8, allocator)
+	s.last = outcome
+	s.busy -= 1
 }
 
 @(private)
@@ -352,13 +364,21 @@ imp_set_marked_text :: proc "c" (self: rawptr, _: NS.SEL, str: rawptr, sel_range
 	if !native_edit_ready(s) {
 		return
 	}
-	utf8, err := ns_to_utf8(str, s.allocator)
+	allocator := s.allocator
+	s.pins += 1
+	defer s.pins -= 1
+	s.busy += 1
+	utf8, err := ns_to_utf8(str, allocator)
+	s.busy -= 1
 	if err != .None {
 		s.last = err
 		return
 	}
-	defer delete(utf8, s.allocator)
-	mark_text(s, string(utf8), to_range(sel_range), to_range(repl))
+	outcome := mark_text(s, string(utf8), to_range(sel_range), to_range(repl))
+	s.busy += 1
+	delete(utf8, allocator)
+	s.last = outcome
+	s.busy -= 1
 }
 
 @(private)

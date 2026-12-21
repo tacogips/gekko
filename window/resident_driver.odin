@@ -337,7 +337,7 @@ rd_step :: proc(d: ^Driver, op: Res_Op, a: int) -> u16 {
 }
 
 rd_sync_depth :: proc(d: ^Driver) {
-	d.rs.depth = 1 if d.w.depth > 0 else 0
+	d.rs.depth = 1 if callback_active(&d.w) else 0
 }
 
 rd_public_phase :: proc(ph: Res_Phase) -> Resident_Phase {
@@ -592,7 +592,7 @@ rd_apply_turn :: proc(d: ^Driver, req: Resident_Request) -> u16 {
 // decision. The decision is associated with this entry snapshot.
 rd_turn_step :: proc(d: ^Driver) -> u16 {
 	ph := d.rs.ph
-	if !(ph == .Idle || ph == .Live || ph == .Draining) || d.w.depth > 0 {
+	if !(ph == .Idle || ph == .Live || ph == .Draining) || callback_active(&d.w) {
 		return 0
 	}
 	ev := Resident_Event{phase = rd_public_phase(ph), attempt = d.rs.epoch}

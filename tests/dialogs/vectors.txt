@@ -1,0 +1,136 @@
+# Deterministic vectors of the dialogs completion machine. Replayed by the Lean evaluator
+# (tests/dialogs/Eval.lean) and the Odin driver (tests/dialogs/replay) from the same text.
+# `T name` starts a trace on a fresh machine; the other lines are `op a b c d` (see
+# lifecycle.qnt for the operations, token modes and result codes).
+T nested_rejection
+admit 0 1 0 2
+admit 1 0 0 2
+admit 1 1 0 3
+admit 1 1 1 0
+admit 1 0 0 5
+native 0 2 0 0
+take 0 0 0 0
+T duplicate_completion
+admit 1 1 0 4
+native 0 1 0 0
+finish 0 1 -1 0
+finish 1 0 0 0
+take 1 0 0 0
+take 0 0 0 0
+take 0 0 0 0
+T cancel_after_success
+admit 1 1 0 3
+native 0 1 0 0
+native 0 2 0 0
+take 0 0 0 0
+T reuse_after_failure
+admit 1 1 1 0
+finish 0 4 -1 1
+take 0 0 0 0
+admit 1 1 1 0
+finish 1 0 -1 1
+finish 0 0 -1 1
+take 0 0 0 0
+T stale_token_next_admission
+admit 1 1 1 0
+finish 0 1 -1 0
+take 0 0 0 0
+admit 1 1 0 2
+finish 1 0 0 0
+finish 2 0 0 0
+native 1 0 0 0
+release 1 0 0 0
+native 0 0 0 0
+take 0 0 0 0
+T choice_two
+admit 1 1 0 2
+native 0 -1 0 0
+native 0 0 0 0
+take 0 0 0 0
+admit 1 1 0 2
+native 0 1 0 0
+take 0 0 0 0
+admit 1 1 0 2
+native 0 2 0 0
+take 0 0 0 0
+T choice_three
+admit 1 1 0 3
+native 0 0 0 0
+take 0 0 0 0
+admit 1 1 0 3
+native 0 1 0 0
+take 0 0 0 0
+admit 1 1 0 3
+native 0 2 0 0
+take 0 0 0 0
+admit 1 1 0 3
+native 0 3 0 0
+take 0 0 0 0
+T choice_four
+admit 1 1 0 4
+native 0 2 0 0
+take 0 0 0 0
+admit 1 1 0 4
+native 0 3 0 0
+take 0 0 0 0
+admit 1 1 0 4
+native 0 4 0 0
+take 0 0 0 0
+T choice_bad_count
+admit 1 1 0 5
+native 0 0 0 0
+take 0 0 0 0
+admit 1 1 0 1
+native 0 0 0 0
+finish 0 0 0 0
+take 0 0 0 0
+T choose_payload_contract
+admit 1 1 0 3
+finish 0 0 2 0
+take 0 0 0 0
+admit 1 1 0 3
+finish 0 0 1 0
+take 0 0 0 0
+admit 1 1 0 3
+finish 0 0 0 1
+take 0 0 0 0
+admit 1 1 0 3
+finish 0 1 2 1
+take 0 0 0 0
+T open_payload_contract
+admit 1 1 1 0
+finish 0 0 -1 0
+take 0 0 0 0
+admit 1 1 1 0
+finish 0 0 0 1
+take 0 0 0 0
+admit 1 1 1 0
+finish 0 0 -1 1
+take 0 0 0 0
+admit 1 1 1 0
+finish 0 1 -1 1
+take 0 0 0 0
+admit 1 1 1 0
+finish 0 3 -1 0
+take 0 0 0 0
+admit 1 1 1 0
+finish 0 2 -1 0
+take 0 0 0 0
+T release_semantics
+release 0 0 0 0
+admit 1 1 0 2
+release 1 0 0 0
+release 2 0 0 0
+release 0 0 0 0
+take 0 0 0 0
+admit 1 1 0 2
+finish 0 0 0 0
+release 0 0 0 0
+take 0 0 0 0
+T pending_take_refused
+admit 1 1 1 0
+take 0 0 0 0
+take 2 0 0 0
+finish 2 0 -1 1
+finish 0 0 -1 1
+take 0 0 0 0

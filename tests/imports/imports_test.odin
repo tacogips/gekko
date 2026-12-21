@@ -7,6 +7,7 @@ package imports
 import "core:testing"
 import _ "../../atlas"
 import _ "../../bridge"
+import _ "../../dialogs"
 import _ "../../gpu"
 import _ "../../images"
 import _ "../../ime"

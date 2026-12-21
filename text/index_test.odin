@@ -216,3 +216,24 @@ caret_stops_fail_closed :: proc(t: ^testing.T) {
 	_, err = caret_stop_units("a😀b", &tab, nil, context.allocator)
 	testing.expect_value(t, err, Error.Inconsistent_Ranges)
 }
+
+@(test)
+multiline_index_boundaries_and_validation :: proc(t: ^testing.T) {
+	s := "日\n\v\f\r\u0085\u2028\u2029😀\x00�"
+	tab: Index_Table
+	err := index_table_init_multiline(&tab, s)
+	if testing.expectf(t, err == .None, "multiline init: %v", err) {
+		for b in -1 ..= len(s) + 1 {
+			testing.expect_value(t, table_byte_to_utf16(&tab, b), lin_b2u(s, b))
+		}
+		for u in -1 ..= tab.units[len(tab.units)-1] + 1 {
+			testing.expect_value(t, table_utf16_to_byte(&tab, u), lin_u2b(s, u))
+		}
+		index_table_destroy(&tab)
+	}
+	testing.expect_value(t, index_table_init(&tab, s), Error.Hard_Break)
+	invalid_inputs := [?]string{"\xc0\x80", "\xe2\x82", "\xed\xa0\x80", "\xf4\x90\x80\x80"}
+	for invalid in invalid_inputs {
+		testing.expect_value(t, index_table_init_multiline(&tab, invalid), Error.Invalid_UTF8)
+	}
+}

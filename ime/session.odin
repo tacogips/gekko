@@ -51,6 +51,7 @@ Error :: enum {
 	Not_Ready, // session not initialized
 	Bound, // session or view already bound
 	Composing, // host edit while a composition is active
+	Rejected, // host declined the proposed transition
 	Native, // native text system failure
 }
 
@@ -89,6 +90,13 @@ View :: struct {
 	mark_hi:  int,
 }
 
+// Acceptance views are borrowed for the duration of the call. A false result
+// leaves the session and composition unchanged. Nested mutations are busy.
+Options :: struct {
+	multiline: bool,
+	accept: proc(user: rawptr, kind: Change_Kind, old, proposed: View) -> bool,
+}
+
 Hooks :: struct {
 	// One call per accepted mark or insert (even with identical bytes) and per
 	// effective unmark or cancel. Cannot veto. Copy anything that must outlive it.
@@ -119,6 +127,7 @@ Session :: struct {
 	mark_lo:     int,
 	mark_hi:     int,
 	hooks:       Hooks,
+	options:     Options,
 	user:        rawptr,
 	last:        Error, // outcome of the most recent mutation request
 	busy:        int, // mutation guard and hook depth
@@ -149,9 +158,15 @@ boundary_ok :: proc(t: ^text.Index_Table, b: int) -> bool {
 	return text.table_utf16_to_byte(t, text.table_byte_to_utf16(t, b)) == b
 }
 
+@(private)
+table_init :: proc(t: ^text.Index_Table, src: string, multiline: bool, allocator: runtime.Allocator) -> text.Error {
+	if multiline {return text.index_table_init_multiline(t, src, allocator)}
+	return text.index_table_init(t, src, allocator)
+}
+
 // Copies `src` (validated) into a fresh snapshot with a table and the given selection.
 @(private = "package")
-snapshot_make :: proc(src: string, lo, hi: int, allocator: runtime.Allocator) -> (snap: Snapshot, err: Error) {
+snapshot_make :: proc(src: string, lo, hi: int, multiline: bool, allocator: runtime.Allocator) -> (snap: Snapshot, err: Error) {
 	if len(src) > text.MAX_TEXT_BYTES {
 		return {}, .Too_Large
 	}
@@ -161,7 +176,8 @@ snapshot_make :: proc(src: string, lo, hi: int, allocator: runtime.Allocator) ->
 	}
 	copy(buf, src)
 	snap.bytes = buf
-	if terr := text.index_table_init(&snap.table, string(buf), allocator); terr != .None {
+	terr := table_init(&snap.table, string(buf), multiline, allocator)
+	if terr != .None {
 		delete(buf, allocator)
 		return {}, from_text_error(terr)
 	}
@@ -249,7 +265,7 @@ stage_splice :: proc(s: ^Session, a, b: int, payload: string) -> (next: Snapshot
 	copy(buf[a:a + p], payload)
 	copy(buf[a + p:], s.live.bytes[b:])
 	next.bytes = buf
-	if terr := text.index_table_init(&next.table, string(buf), s.allocator); terr != .None {
+	if terr := table_init(&next.table, string(buf), s.options.multiline, s.allocator); terr != .None {
 		delete(buf, s.allocator)
 		return {}, from_text_error(terr)
 	}
@@ -272,6 +288,11 @@ view_of :: proc(s: ^Session) -> View {
 }
 
 @(private)
+accepted :: proc(s: ^Session, kind: Change_Kind, old, proposed: View) -> bool {
+	return s.options.accept == nil || s.options.accept(s.user, kind, old, proposed)
+}
+
+@(private)
 notify :: proc(s: ^Session, kind: Change_Kind, old: View) {
 	if s.hooks.changed != nil {
 		s.hooks.changed(s.user, kind, old, view_of(s))
@@ -289,13 +310,17 @@ session_init :: proc(
 	user: rawptr,
 	allocator := context.allocator,
 ) -> Error {
+	return session_init_with_options(s, src, sel_lo, sel_hi, hooks, user, {}, allocator)
+}
+
+session_init_with_options :: proc(s: ^Session, src: string, sel_lo, sel_hi: int, hooks: Hooks, user: rawptr, options: Options, allocator := context.allocator) -> Error {
 	if s == nil {
 		return .Bad_Input
 	}
 	if s.inited {
 		return .Bound
 	}
-	snap, err := snapshot_make(src, sel_lo, sel_hi, allocator)
+	snap, err := snapshot_make(src, sel_lo, sel_hi, options.multiline, allocator)
 	if err != .None {
 		return err
 	}
@@ -303,6 +328,7 @@ session_init :: proc(
 	s.allocator = allocator
 	s.live = snap
 	s.hooks = hooks
+	s.options = options
 	s.user = user
 	s.inited = true
 	return .None
@@ -355,12 +381,15 @@ session_reset :: proc(s: ^Session, src: string, sel_lo, sel_hi: int) -> Error {
 	if s.has_mark {
 		return .Composing
 	}
-	snap, err := snapshot_make(src, sel_lo, sel_hi, s.allocator)
+	s.busy += 1
+	defer s.busy -= 1
+	snap, err := snapshot_make(src, sel_lo, sel_hi, s.options.multiline, s.allocator)
 	if err != .None {
 		return err
 	}
-	snapshot_free(&s.live, s.allocator)
+	displaced := s.live
 	s.live = snap
+	snapshot_free(&displaced, s.allocator)
 	return .None
 }
 
@@ -410,7 +439,7 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 		return terr
 	}
 	ptab: text.Index_Table
-	if e := text.index_table_init(&ptab, payload, s.allocator); e != .None {
+	if e := table_init(&ptab, payload, s.options.multiline, s.allocator); e != .None {
 		return from_text_error(e)
 	}
 	defer text.index_table_destroy(&ptab)
@@ -441,6 +470,9 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 	next.sel_hi = sel_hi
 
 	old_view := view_of(s)
+	proposed := View{text = string(next.bytes), sel_lo = sel_lo, sel_hi = sel_hi}
+	if p > 0 {proposed.has_mark = true; proposed.mark_lo = a; proposed.mark_hi = a + p}
+	if !accepted(s, .Mark, old_view, proposed) {snapshot_free(&next, s.allocator); return .Rejected}
 	old_live := s.live
 	had_saved := s.has_saved
 	old_saved := s.saved
@@ -490,8 +522,8 @@ insert_text_inner :: proc(s: ^Session, payload: string, repl: Range) -> Error {
 	s.busy += 1
 	defer s.busy -= 1
 
-	if e := text.validate_line_text(payload); e != .None {
-		return from_text_error(e)
+	if !s.options.multiline {
+		if e := text.validate_line_text(payload); e != .None {return from_text_error(e)}
 	}
 	a, b, terr := resolve_target(s, repl)
 	if terr != .None {
@@ -510,6 +542,8 @@ insert_text_inner :: proc(s: ^Session, payload: string, repl: Range) -> Error {
 	next.sel_hi = end
 
 	old_view := view_of(s)
+	proposed := View{text = string(next.bytes), sel_lo = end, sel_hi = end}
+	if !accepted(s, .Commit, old_view, proposed) {snapshot_free(&next, s.allocator); return .Rejected}
 	old_live := s.live
 	had_saved := s.has_saved
 	old_saved := s.saved
@@ -548,6 +582,10 @@ unmark_inner :: proc(s: ^Session) -> Error {
 	s.busy += 1
 	defer s.busy -= 1
 	old_view := view_of(s)
+	proposed := old_view
+	proposed.has_mark = false
+	proposed.mark_lo, proposed.mark_hi = 0, 0
+	if !accepted(s, .Unmark, old_view, proposed) {return .Rejected}
 	old_saved := s.saved
 	s.has_mark = false
 	s.has_saved = false
@@ -580,6 +618,8 @@ cancel_inner :: proc(s: ^Session) -> Error {
 	s.busy += 1
 	defer s.busy -= 1
 	old_view := view_of(s)
+	proposed := View{text = string(s.saved.bytes), sel_lo = s.saved.sel_lo, sel_hi = s.saved.sel_hi}
+	if !accepted(s, .Cancel, old_view, proposed) {return .Rejected}
 	old_live := s.live
 	s.live = s.saved
 	s.saved = {}

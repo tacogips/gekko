@@ -69,6 +69,8 @@ Fake :: struct {
 	complete_on_commit: int, // 0 none, 1 completes ok during commit, 2 completes with an error
 	loop_script:     proc(w: ^Window, f: ^Fake),
 	front_script:    proc(w: ^Window, f: ^Fake), // runs inside front, as a reentrant native call
+	sample_script:  proc(w: ^Window, f: ^Fake), // runs inside sample before its result is read
+	borrows:        int, // renderer borrows (not a ledger op, so ledger-shaped tests are unaffected)
 	update_script:   proc(w: ^Window, f: ^Fake), // runs inside the resident owner update
 	renderer:        gm.Renderer, // never initialized: state Empty
 	user:            rawptr, // free for the test or replay driver
@@ -180,6 +182,9 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		sample = proc(b: ^Backend, w: ^Window) -> (Metrics, bool) {
 			f := fake_of(b)
 			fake_note(f, .Sample)
+			if f.sample_script != nil {
+				f.sample_script(w, f)
+			}
 			return f.metrics, !f.fail_sample
 		},
 		display = proc(b: ^Backend, w: ^Window) {
@@ -204,6 +209,7 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			return {}
 		},
 		renderer = proc(b: ^Backend, w: ^Window) -> ^gm.Renderer {
+			fake_of(b).borrows += 1
 			return &fake_of(b).renderer
 		},
 		frame_begin = proc(b: ^Backend, w: ^Window, fr: ^Frame) -> Frame_Decision {

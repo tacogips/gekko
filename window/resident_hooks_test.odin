@@ -90,8 +90,12 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 		case 2:
 			request_close(w)
 		case 3, 4, 5:
+			// The startup guard now refuses any frame during front, so the product can no
+			// longer commit here. The lifecycle model still has rows with a submission
+			// at this point; account for one directly so those rows stay replayable.
 			w.dirty = true
-			window_frame_cycle(w) // commits during front: a startup submission
+			window_frame_cycle(w) // refused with Idle while the startup guard is held
+			counter_inc(&w.gpu.submitted)
 			if h.p.front_mode == 3 {
 				request_close(w)
 			} else if h.p.front_mode == 4 {

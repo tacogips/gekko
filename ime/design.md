@@ -12,7 +12,7 @@ This is a design for Odin dev-2026-12 on macOS. Proposed files inside `ime/` are
 | `../emaki-legacy/crates/emaki-gpui/src/kit/input.rs`, lines 840–898 | Explicit document replacement takes priority over composition, then selection. Translate the new selection against the inserted text. Commit moves the caret to the end. Unmark only clears composition. |
 | Same file, `ime_mark_and_commit_use_utf16_and_history` and `bounds_for_range` | Replacing the emoji in `a😀b` with marked `猫` then committing `犬` yields `a犬b`. Empty preedit can delete the target. The editor owns history and resolves geometry from layout. Expose each successful edit separately for that purpose. |
 
-Emaki's conversion helpers floor and clamp. Gekko uses exact boundaries for native requests. Other deliberate choices are rollback on cancel, handling selection-only updates even when bytes match, and accepting only the single-line domain supported by `../text/index.odin`. These are adapter policies.
+Emaki's conversion helpers floor and clamp. Gekko uses exact boundaries for native requests. Other deliberate choices are rollback on cancel, handling selection-only updates even when bytes match, and using the single-line domain by default. These are adapter policies.
 
 ## Installation and lifetime
 
@@ -26,6 +26,10 @@ Use `vendor:darwin/AppKit`, `core:sys/darwin/Foundation`, `core:sys/darwin/Objec
 ## Editing contract
 
 A snapshot owns bytes, a matching `text.Index_Table` and half-open byte selection `[s,e)`. A session adds an optional nonempty byte mark, an optional original snapshot, hooks and last status. `read` borrows the current snapshot until the next successful change or destruction. `reset` atomically copies a new host document and selection only while idle. Host edits during composition must first commit, unmark or cancel.
+
+For multiline editors, use `session_init_with_options` with `Options{multiline = true}`. The same validated hard-break policy applies to initial text, reset, marked text, and insertion; the default `session_init` remains single-line. `text.index_table_init_multiline` provides scalar-boundary byte/UTF-16 mapping without changing the line shaping API.
+
+An optional `Options.accept` hook receives the change kind and borrowed old and proposed views after staging succeeds and before publication. Returning false rejects the transition without a changed notification or loss of composition. Do not retain the views or re-enter session mutations from the hook. The normal `changed` hook follows an accepted transition. `session_reset` is a host-driven synchronization operation, rejects active composition, and does not invoke either hook; use it to reflect a separate edit or accepted submission.
 
 Use synchronous hooks `changed(user, kind, old, new)`, `command(user, sel) -> handled`, `caret(user, snapshot, byteRange) -> (screenRect, actualBytes, ok)` and optional `hit(user, snapshot, screenPoint) -> (byte, ok)`. One notification per accepted mark or insert, including identical bytes, and per effective unmark or cancel. Publish first, keep old data alive through delivery, then release superseded storage. Borrowed arguments cannot escape. The notification cannot veto. A host needing deferred work copies data. Guard mutations, detach and recursive hook calls during delivery or staging. Pure range queries see the last published snapshot. Reject nested edits with Busy. Never hold a mutation guard across event interpretation, which must call back into the client. Pin the binding separately until key dispatch returns.
 

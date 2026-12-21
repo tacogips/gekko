@@ -120,13 +120,31 @@ Index_Table :: struct {
 	units:     []int,
 }
 
-// Builds the table for already validated text.
+// Builds a validated single-line table. Hard breaks are rejected.
 index_table_init :: proc(t: ^Index_Table, text: string, allocator := context.allocator) -> Error {
+	return index_table_build(t, text, false, allocator)
+}
+
+// Builds a strictly validated table that also permits hard breaks. Each scalar,
+// including each half of CRLF, has its own byte and UTF-16 boundary.
+index_table_init_multiline :: proc(t: ^Index_Table, text: string, allocator := context.allocator) -> Error {
+	return index_table_build(t, text, true, allocator)
+}
+
+@(private)
+index_table_build :: proc(t: ^Index_Table, text: string, multiline: bool, allocator: runtime.Allocator) -> Error {
 	if t == nil {
 		return .Bad_Input
 	}
 	t^ = {}
-	if err := validate_line_text(text); err != .None {
+	if multiline {
+		if len(text) > MAX_TEXT_BYTES {
+			return .Too_Large
+		}
+		if !utf8_strict_valid(text) {
+			return .Invalid_UTF8
+		}
+	} else if err := validate_line_text(text); err != .None {
 		return err
 	}
 	count := 0

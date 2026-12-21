@@ -150,7 +150,24 @@ call_init :: proc(w: ^Window, ctx: runtime.Context, native: Native, renderer: ^g
 }
 
 // Enables dispatch, fronts the window, publishes the first metrics and requests display.
+// The startup frame guard is held for the whole span (model phases front, sample and
+// initial resize): no frame, drawable, renderer borrow, submit or release happens before
+// ready, nested display requests collapse into one flushed after the guard lifts, and
+// teardown is held (see callback_active).
 window_go_live :: proc(w: ^Window) -> bool {
+	if w.phase != .Starting || !w.init_ok || w.stopped || w.depth != 0 || w.startup_frame_guard {
+		return false
+	}
+	w.startup_frame_guard = true // before callbacks/phase so dispatch is never enabled unguarded
+	defer {
+		w.startup_frame_guard = false
+		if w.deferred_display && w.depth == 0 {
+			w.deferred_display = false
+			if deliverable(w) {
+				w.b.display(w.b, w)
+			}
+		}
+	}
 	w.callbacks = true
 	w.phase = .Live
 	if !w.b.front(w.b, w) && !w.stopped {
@@ -160,10 +177,22 @@ window_go_live :: proc(w: ^Window) -> bool {
 	if w.stopped {
 		return false
 	}
+	inv0 := w.startup_invalidations
 	m, ok := w.b.sample(w.b, w)
+	// A stop inside sample ends startup with nothing published, whatever the result was.
+	if w.stopped {
+		return false
+	}
 	if !ok || !metrics_valid(m) {
 		window_fail(w, .Metrics, "initial metrics are invalid")
 		return false
+	}
+	if w.startup_invalidations != inv0 {
+		// Raced by an invalidation: the sample is stale. Publish nothing; dirty and the
+		// display below resample through the normal path.
+		w.dirty = true
+		window_request_display(w)
+		return true
 	}
 	window_publish_metrics(w, m)
 	if w.stopped {
@@ -172,6 +201,12 @@ window_go_live :: proc(w: ^Window) -> bool {
 	w.dirty = true
 	window_request_display(w)
 	return true
+}
+
+// True while code that borrows the session is on the stack: a dispatch callback (depth)
+// or any startup callout (startup_frame_guard). Teardown waits for it to return.
+callback_active :: proc(w: ^Window) -> bool {
+	return w.depth > 0 || w.startup_frame_guard
 }
 
 // ---- loop -------------------------------------------------------------------
@@ -366,7 +401,7 @@ window_health_tick :: proc(w: ^Window) {
 		return
 	}
 	window_poll(w)
-	if dirty_draw_eligible(w) && !w.in_draw && w.depth == 0 {
+	if dirty_draw_eligible(w) && !w.in_draw && w.depth == 0 && !w.startup_frame_guard {
 		w.native_state.retry_ticks += 1
 		if w.native_state.retry_ticks >= RETRY_TICKS {
 			w.native_state.retry_ticks = 0
@@ -409,7 +444,7 @@ dispatch_begin :: proc(w: ^Window) -> bool {
 
 dispatch_end :: proc(w: ^Window) {
 	w.depth -= 1
-	if w.depth == 0 && w.deferred_display {
+	if w.depth == 0 && w.deferred_display && !w.startup_frame_guard {
 		w.deferred_display = false
 		if deliverable(w) {
 			w.b.display(w.b, w)
@@ -428,7 +463,7 @@ window_request_display :: proc(w: ^Window) {
 		w.frame_deferral = .None
 	}
 	w.dirty = true
-	if w.in_draw || w.depth > 0 {
+	if w.startup_frame_guard || w.in_draw || w.depth > 0 {
 		w.deferred_display = true
 		return
 	}
@@ -441,6 +476,7 @@ window_geometry_changed :: proc(w: ^Window) {
 		return
 	}
 	w.metrics_stale = true
+	w.startup_invalidations += 1
 	window_request_display(w)
 }
 
@@ -533,7 +569,7 @@ Frame_Outcome :: enum u8 {
 // invalidation inside the draw survives. A stop inside draw or resize prevents the
 // commit. Nothing is submitted unless the host drew successfully.
 window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
-	if !deliverable(w) || (w.config.capture_drawable && !w.loop_ever) {
+	if !deliverable(w) || w.startup_frame_guard || (w.config.capture_drawable && !w.loop_ever) {
 		return .Idle
 	}
 	if w.in_draw {
@@ -676,7 +712,7 @@ call_draw :: proc(w: ^Window, ctx: runtime.Context, f: Frame) -> bool {
 
 // Stopping -> Draining: native input is disconnected and submission is frozen.
 window_unwind_begin :: proc(w: ^Window) -> bool {
-	if w.phase != .Stopping || w.loop_active || w.depth > 0 {
+	if w.phase != .Stopping || w.loop_active || callback_active(w) {
 		return false
 	}
 	w.b.detach(w.b, w)
@@ -719,7 +755,7 @@ window_cleanup :: proc(w: ^Window) -> bool {
 	if w.phase == .Closed {
 		return true
 	}
-	if w.phase != .Draining || w.depth > 0 || gpu_outstanding(&w.gpu) {
+	if w.phase != .Draining || callback_active(w) || gpu_outstanding(&w.gpu) {
 		return false
 	}
 	window_poll(w) // errors are checked again after the barrier

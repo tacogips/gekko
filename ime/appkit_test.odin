@@ -16,6 +16,72 @@ import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 
+// Observe each retired allocation after it has actually been released.
+@(private = "file")
+Reset_Free_Observer :: struct {
+	inner: runtime.Allocator,
+	session: ^Session,
+	view: rawptr,
+	active: bool,
+	count: int,
+	valid: bool,
+}
+
+@(private = "file")
+reset_free_observer :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	o := (^Reset_Free_Observer)(data)
+	result, err := o.inner.procedure(o.inner.data, mode, size, alignment, old_memory, old_size, loc)
+	if o.active && mode == .Free {
+		o.count += 1
+		c := (^AK.TextInputClient)(o.view)
+		r := c->selectedRange()
+		actual := n_range(9, 9)
+		sub := c->attributedSubstringForProposedRange(n_range(1, 2), &actual)
+		ok := r.location == 1 && r.length == 2 && actual.location == 1 && actual.length == 2
+		if sub == nil {
+			ok = false
+		} else {
+			ok = ok && sub->string()->odinString() == "😀"
+		}
+		ok = ok && session_read(o.session).text == "a😀b"
+		ok = ok && session_reset(o.session, "nested", 0, 0) == .Busy
+		o.valid = o.valid && ok
+	}
+	return result, err
+}
+
+// Re-enter precisely when the native UTF-8 conversion buffer is freed.
+@(private = "file")
+Conversion_Free_Observer :: struct {
+ inner: runtime.Allocator,
+ session: ^Session,
+ view: rawptr,
+ recorder: ^Multiline_Recorder,
+ active: bool,
+ allocations: int,
+ buffer: rawptr,
+ nested: Error,
+ runs: int,
+}
+
+@(private = "file")
+conversion_free_observer :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+ o := (^Conversion_Free_Observer)(data)
+ if o.active && mode == .Free && old_memory == o.buffer && o.buffer != nil {
+  o.active = false
+  o.runs += 1
+  o.recorder.deny = false
+  (^AK.TextInputClient)(o.view)->setMarkedText(NS.id(n_str("nested")), NF, NF)
+  o.nested = o.session.last
+ }
+ result, err := o.inner.procedure(o.inner.data, mode, size, alignment, old_memory, old_size, loc)
+ if o.active && (mode == .Alloc || mode == .Alloc_Non_Zeroed) {
+  o.allocations += 1
+  if o.allocations == 2 {o.buffer = raw_data(result)}
+ }
+ return result, err
+}
+
 @(private = "file")
 NF :: NS._NSRange{NS.UInteger(NOT_FOUND), 0}
 
@@ -315,6 +381,44 @@ test_native_selector_dispatch :: proc(t: ^testing.T) {
 	probe_range := n_range(7, 7)
 	testing.expect(t, c1->attributedSubstringForProposedRange(n_range(0, 1), &probe_range) == nil)
 	n_expect_range(t, probe_range, NOT_FOUND, 0)
+
+	// A reset publishes its replacement before any retired allocation is freed.
+	observer := Reset_Free_Observer{inner = context.allocator, view = v1, valid = true}
+	observed: Session
+	observer.session = &observed
+	observer_alloc := runtime.Allocator{procedure = reset_free_observer, data = &observer}
+	testing.expect_value(t, session_init(&observed, "old", 0, 0, {}, nil, observer_alloc), Error.None)
+	testing.expect_value(t, attach(v1, &observed), Attach_Error.None)
+	observer.active = true
+	testing.expect_value(t, session_reset(&observed, "a😀b", 1, 5), Error.None)
+	observer.active = false
+	testing.expect_value(t, observer.count, 3)
+	testing.expect(t, observer.valid)
+	testing.expect_value(t, detach(v1), Error.None)
+	testing.expect_value(t, session_destroy(&observed), Error.None)
+
+ // A vetoed native commit must remain authoritative during conversion cleanup.
+ free_observer := Conversion_Free_Observer{inner = context.allocator, view = v1}
+ free_session: Session
+ free_rec: Multiline_Recorder
+ free_observer.session = &free_session
+ free_observer.recorder = &free_rec
+ free_alloc := runtime.Allocator{procedure = conversion_free_observer, data = &free_observer}
+ testing.expect_value(t, session_init_with_options(&free_session, "base", 0, 0, Hooks{changed = multiline_changed}, &free_rec, Options{multiline = true, accept = multiline_accept}, free_alloc), Error.None)
+ testing.expect_value(t, attach(v1, &free_session), Attach_Error.None)
+ c1->setMarkedText(NS.id(n_str("pre")), n_range(3, 0), NF)
+ free_rec.deny = true
+ free_observer.active = true
+ c1->insertText(NS.id(n_str("commit")), NF)
+ testing.expect_value(t, free_observer.runs, 1)
+ testing.expect_value(t, free_observer.nested, Error.Busy)
+ testing.expect_value(t, free_session.last, Error.Rejected)
+ testing.expect_value(t, session_read(&free_session).text, "prebase")
+ n_expect_range(t, c1->selectedRange(), 3, 0)
+ n_expect_range(t, c1->markedRange(), 0, 3)
+ testing.expect_value(t, free_rec.changes, 1)
+ testing.expect_value(t, detach(v1), Error.None)
+ testing.expect_value(t, session_destroy(&free_session), Error.None)
 
 	// --- attach rules -----------------------------------------------------------
 	r1, r2: N_Rec

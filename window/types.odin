@@ -317,6 +317,8 @@ Window :: struct {
 	depth:            int,
 	draw_depth:       int, // nonzero only while call_draw is on the stack
 	in_draw:          bool,
+	startup_frame_guard: bool, // true while a startup callout (front, sample, initial resize) is on the stack
+	startup_invalidations: u32, // wrapping count of recorded geometry invalidations; read only by window_go_live
 	dirty:            bool,
 	deferred_display: bool,
 	frame_deferral:   Frame_Deferral,

@@ -128,7 +128,7 @@ run = [
 ]
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -202,6 +202,10 @@ run = [
   "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
 ]
 
+[tasks."test:ime-multiline"]
+depends = ["build:raven"]
+run = ".raven/raven builds run -- python -B tests/ime_multiline/check.py"
+
 [tasks."test:window"]
 depends = ["build:raven"]
 run = [
@@ -217,7 +221,12 @@ run = [
 [tasks."verify:resident-window"]
 description = "Verify window reopen, menu events, GPU drain and teardown on macOS"
 depends = ["build:raven"]
-run = "python3 -B tests/resident_window/check.py"
+run = "python -B tests/resident_window/check.py"
+
+[tasks."verify:dialogs"]
+description = "Verify native dialog primitives: state, Lean and Quint replay, isolated AppKit fixtures"
+depends = ["build:raven"]
+run = "python -B tests/dialogs/check.py"
 
 [tasks."smoke:window"]
 depends = ["test:window"]
@@ -260,6 +269,7 @@ production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
 production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
+production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal
 production_deps layout --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps ui --forbid metal --forbid window
 production_deps gpu --require metal
