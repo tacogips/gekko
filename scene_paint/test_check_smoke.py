@@ -90,6 +90,24 @@ class SmokeEvidenceTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    import contextlib
+
+    @contextlib.contextmanager
+    def recorded_cleanup(self):
+        """Record group kills, process waits and grace sleeps without real signals or delays."""
+        events = []
+        with patch.object(check.os, 'kill', side_effect=lambda *args: events.append(('kill',) + args)), \
+             patch.object(check.os, 'killpg', side_effect=lambda *args: events.append(('killpg',) + args)), \
+             patch.object(check.time, 'sleep', side_effect=lambda seconds: events.append(('sleep', seconds))):
+            yield events
+
+    def recording_process(self, events, status):
+        return SimpleNamespace(pid=123, wait=lambda *args, **kwargs: events.append(('wait',)) or status)
+
+    def assert_group_kill_wait_sleep(self, events):
+        """Cleanup kills the group, reaps the leader, then waits the 5s native supervisor window."""
+        self.assertEqual(events, [('killpg', 123, signal.SIGKILL), ('wait',), ('sleep', 5)])
+
     def assert_record(self, outcome, exit_status):
         record, = self.h.commands
         self.assertEqual(record['outcome'], outcome)
@@ -106,24 +124,32 @@ class SmokeEvidenceTests(unittest.TestCase):
         self.assert_record('spawn or execution error', None)
 
     def test_malformed_result(self):
-        proc = SimpleNamespace(pid=123, wait=lambda: 7)
-        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=SimpleNamespace(si_pid=123, si_code=check.os.CLD_EXITED), create=True):
-            with self.assertRaises(check.Gate):
-                check.run_smoke(self.h, 'exe', 'debug')
+        exited = SimpleNamespace(si_pid=123, si_code=check.os.CLD_EXITED)
+        with self.recorded_cleanup() as events:
+            proc = self.recording_process(events, 7)
+            with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=exited, create=True):
+                with self.assertRaises(check.Gate):
+                    check.run_smoke(self.h, 'exe', 'debug')
+        self.assert_group_kill_wait_sleep(events)
         self.assert_record('missing or invalid evidence', 7)
 
     def test_timeout(self):
         proc = SimpleNamespace(pid=123, wait=lambda timeout=None: -9)
-        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=None, create=True), patch.object(check.os, 'kill'), patch.object(check.os, 'killpg'), patch.object(check.time, 'sleep'), patch.object(check.time, 'monotonic', side_effect=[0, 1, 20, 31]):
+        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=None, create=True), patch.object(check.os, 'kill') as kill, patch.object(check.os, 'killpg') as killpg, patch.object(check.time, 'sleep') as sleep, patch.object(check.time, 'monotonic', side_effect=[0, 1, 20, 31]):
             with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                 check.run_smoke(self.h, 'exe', 'debug', timeout=0)
+        kill.assert_called_once_with(123, signal.SIGTERM)
+        killpg.assert_called_once_with(123, signal.SIGKILL)
+        self.assertEqual(sleep.call_args_list[-1], unittest.mock.call(5))
         self.assert_record('gate timeout', -9)
 
     def test_interrupt_during_wait(self):
-        proc = SimpleNamespace(pid=123, wait=lambda timeout=None: -9)
-        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', side_effect=KeyboardInterrupt, create=True), patch.object(check.os, 'killpg'):
-            with self.assertRaises(KeyboardInterrupt):
-                check.run_smoke(self.h, 'exe', 'debug')
+        with self.recorded_cleanup() as events:
+            proc = self.recording_process(events, -9)
+            with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', side_effect=KeyboardInterrupt, create=True):
+                with self.assertRaises(KeyboardInterrupt):
+                    check.run_smoke(self.h, 'exe', 'debug')
+        self.assert_group_kill_wait_sleep(events)
         self.assert_record('interrupted', -9)
 
     def test_execution_error_waits_for_native_cleanup(self):
@@ -134,16 +160,18 @@ class SmokeEvidenceTests(unittest.TestCase):
         with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', side_effect=OSError('wait failed'), create=True), patch.object(check.os, 'killpg', side_effect=lambda *args: events.append(('killpg', args))), patch.object(check.time, 'sleep', side_effect=sleep):
             with self.assertRaises(OSError):
                 check.run_smoke(self.h, 'exe', 'debug')
-        self.assertIn(('sleep', 5), events)
+        self.assertEqual(events, [('killpg', (123, signal.SIGKILL)), ('sleep', 5)])
         self.assertLess(next(i for i, event in enumerate(events) if event[0] == 'killpg'), events.index(('sleep', 5)))
         self.assert_record('spawn or execution error', -9)
 
     def test_denied_group_signal_still_records_failure(self):
         proc = SimpleNamespace(pid=123, wait=lambda timeout=None: -9)
         exited = SimpleNamespace(si_pid=123, si_code=check.os.CLD_EXITED)
-        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=exited, create=True), patch.object(check.os, 'killpg', side_effect=PermissionError('denied')), patch.object(check.time, 'sleep'):
+        with patch.object(check.subprocess, 'Popen', return_value=proc), patch.object(check.os, 'waitid', return_value=exited, create=True), patch.object(check.os, 'killpg', side_effect=PermissionError('denied')) as killpg, patch.object(check.time, 'sleep') as sleep:
             with self.assertRaises(PermissionError):
                 check.run_smoke(self.h, 'exe', 'debug')
+        self.assertEqual(killpg.call_args_list, [unittest.mock.call(123, signal.SIGKILL)] * 2)
+        sleep.assert_called_once_with(5)
         self.assert_record('spawn or execution error', -9)
         self.assertIn('cleanup signaling error', Path(self.h.commands[0]['log']).read_text())
 
@@ -157,9 +185,12 @@ class SmokeEvidenceTests(unittest.TestCase):
         def launch(*args, **kwargs):
             handlers[signal.SIGTERM](signal.SIGTERM, None)
             return proc
-        with patch.object(check.signal if hasattr(check, 'signal') else signal, 'signal', side_effect=install), patch.object(check.subprocess, 'Popen', side_effect=launch), patch.object(check.os, 'kill'), patch.object(check.os, 'killpg'), patch.object(check.time, 'sleep'), patch.object(check.time, 'monotonic', side_effect=[0, 0, 11]):
+        with patch.object(check.signal if hasattr(check, 'signal') else signal, 'signal', side_effect=install), patch.object(check.subprocess, 'Popen', side_effect=launch), patch.object(check.os, 'kill') as kill, patch.object(check.os, 'killpg') as killpg, patch.object(check.time, 'sleep') as sleep, patch.object(check.time, 'monotonic', side_effect=[0, 0, 11]):
             with self.assertRaises(SystemExit):
                 check.run_smoke(self.h, 'exe', 'debug')
+        kill.assert_called_once_with(123, signal.SIGTERM)
+        killpg.assert_called_once_with(123, signal.SIGKILL)
+        sleep.assert_called_once_with(5)
         self.assert_record('interrupted', -9)
 
 

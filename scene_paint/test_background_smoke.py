@@ -1004,6 +1004,36 @@ int main(int argc, char **argv) {
 
 @mock.patch('check.os.waitid', return_value=mock.Mock(si_pid=123, si_code=os.CLD_EXITED))
 class GateEvidenceTests(unittest.TestCase):
+    import contextlib
+
+    @contextlib.contextmanager
+    def recorded_cleanup(self, h, process):
+        """Record cleanup instead of sending signals or sleeping for real.
+
+        A 'note' event marks where run_smoke publishes the command record,
+        which precedes evidence classification, so it must follow all cleanup.
+        """
+        events = []
+        status = process.wait.return_value
+        process.wait.side_effect = lambda *args, **kwargs: events.append(('wait',)) or status
+        note_index = h.note_index
+        h.note_index = lambda line: events.append(('note',)) or note_index(line)
+        with mock.patch('check.os.kill', side_effect=lambda *args: events.append(('kill',) + args)), \
+             mock.patch('check.os.killpg', side_effect=lambda *args: events.append(('killpg',) + args)), \
+             mock.patch('check.time.sleep', side_effect=lambda seconds: events.append(('sleep', seconds))):
+            yield events
+
+    def assert_exit_cleanup(self, events, pid=123):
+        """Exited leader: kill its group, reap it, wait 5s, then record.
+
+        run_smoke publishes the LOG note and, when classification fails, a
+        later OUTCOME note; both must come after the whole cleanup sequence.
+        """
+        self.assertEqual(events[:3], [('killpg', pid, signal.SIGKILL), ('wait',), ('sleep', 5)])
+        notes = events[3:]
+        self.assertTrue(notes)
+        self.assertEqual(set(notes), {('note',)})
+
     def test_launcher_diagnostics_cannot_supply_smoke_evidence(self, _waitid):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
@@ -1027,9 +1057,11 @@ class GateEvidenceTests(unittest.TestCase):
             h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=lambda _: None)
             process = mock.Mock(pid=123)
             process.wait.return_value = 0
-            with mock.patch('check.subprocess.Popen', return_value=process):
+            with mock.patch('check.subprocess.Popen', return_value=process), \
+                 self.recorded_cleanup(h, process) as events:
                 with self.assertRaisesRegex(check.Gate, 'smoke assertion failure'):
                     check.run_smoke(h, 'smoke', 'debug')
+            self.assert_exit_cleanup(events)
             self.assertEqual(h.commands[0]['outcome'], 'smoke assertion failure')
 
     def test_interrupted_gate_kills_and_reaps_launcher_group(self, _waitid):
@@ -1053,9 +1085,10 @@ class GateEvidenceTests(unittest.TestCase):
                  mock.patch('check.os.kill') as kill, \
                  mock.patch('check.os.killpg') as killpg, \
                  mock.patch('check.time.monotonic', side_effect=[0, 0, 11]), \
-                 mock.patch('check.time.sleep'):
+                 mock.patch('check.time.sleep') as sleep:
                 with self.assertRaises(KeyboardInterrupt):
                     check.run_smoke(h, 'smoke', 'debug')
+            sleep.assert_called_once_with(5)
             kill.assert_called_once_with(12345, signal.SIGTERM)
             killpg.assert_called_once_with(12345, signal.SIGKILL)
             process.wait.assert_called_once()
@@ -1072,10 +1105,14 @@ class GateEvidenceTests(unittest.TestCase):
             process = mock.Mock(pid=123)
             process.wait.return_value = 7
             with mock.patch('check.subprocess.Popen', return_value=process), \
-                 mock.patch('check.os.killpg', side_effect=PermissionError('group denied')), \
-                 mock.patch('check.time.sleep'):
+                 mock.patch('check.os.killpg', side_effect=PermissionError('group denied')) as killpg, \
+                 mock.patch('check.time.sleep') as sleep:
                 with self.assertRaises(PermissionError):
                     check.run_smoke(h, 'smoke', 'debug')
+            # Signaling is attempted on the normal path and again during failure cleanup.
+            self.assertEqual(killpg.call_args_list, [mock.call(123, signal.SIGKILL)] * 2)
+            process.wait.assert_called_once_with(timeout=2)
+            sleep.assert_called_once_with(5)
             self.assertEqual(h.commands[0]['exit'], 7)
             self.assertFalse(h.commands[0]['evidence_valid'])
             self.assertIn('EXIT 7', Path(h.commands[0]['log']).read_text())
@@ -1090,9 +1127,11 @@ class GateEvidenceTests(unittest.TestCase):
             h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=notes.append)
             process = mock.Mock(pid=123)
             process.wait.return_value = 1
-            with mock.patch('check.subprocess.Popen', return_value=process):
+            with mock.patch('check.subprocess.Popen', return_value=process), \
+                 self.recorded_cleanup(h, process) as events:
                 with self.assertRaisesRegex(check.Gate, 'missing or invalid smoke evidence'):
                     check.run_smoke(h, 'smoke', 'debug')
+            self.assert_exit_cleanup(events)
             self.assertEqual(h.commands[0]['outcome'], 'missing or invalid evidence')
             self.assertTrue(any(line.startswith('OUTCOME smoke-run-debug missing or invalid evidence') for line in notes))
 
@@ -1109,11 +1148,14 @@ class GateEvidenceTests(unittest.TestCase):
             process.wait.return_value = -9
             with mock.patch('check.subprocess.Popen', return_value=process), \
                  mock.patch('check.os.waitid', return_value=None), \
-                 mock.patch('check.os.kill'), mock.patch('check.os.killpg'), \
+                 mock.patch('check.os.kill') as kill, mock.patch('check.os.killpg') as killpg, \
                  mock.patch('check.time.monotonic', side_effect=[0, 1, 2, 13]), \
-                 mock.patch('check.time.sleep'):
+                 mock.patch('check.time.sleep') as sleep:
                 with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                     check.run_smoke(h, 'smoke', 'debug', timeout=1)
+            kill.assert_called_once_with(12345, signal.SIGTERM)
+            killpg.assert_called_once_with(12345, signal.SIGKILL)
+            self.assertEqual(sleep.call_args_list[-1], mock.call(5))
             check.Harness.finish(h, False, 'gate timeout')
             record = json.loads(h.manifest.read_text())['commands'][0]
             self.assertTrue(record['timeout'])
@@ -1144,9 +1186,11 @@ class GateEvidenceTests(unittest.TestCase):
                 h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=lambda _: None)
                 process = mock.Mock(pid=123)
                 process.wait.return_value = exit_code
-                with mock.patch('check.subprocess.Popen', return_value=process):
+                with mock.patch('check.subprocess.Popen', return_value=process), \
+                     self.recorded_cleanup(h, process) as events:
                     with self.assertRaisesRegex(check.Gate, expected):
                         check.run_smoke(h, 'smoke', 'debug')
+                self.assert_exit_cleanup(events)
                 self.assertEqual(h.commands[0]['outcome'], expected)
 
     def test_authenticated_prefixed_banner_and_diagnostics(self, _waitid):
@@ -1174,13 +1218,15 @@ class GateEvidenceTests(unittest.TestCase):
                 h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=lambda _: None)
                 process = mock.Mock(pid=123)
                 process.wait.return_value = 0
-                with mock.patch('check.subprocess.Popen', return_value=process):
+                with mock.patch('check.subprocess.Popen', return_value=process), \
+                     self.recorded_cleanup(h, process) as events:
                     if accepted:
                         self.assertEqual(check.run_smoke(h, 'smoke', 'debug'),
                                          [marker.decode(), stderr.decode()])
                     else:
                         with self.assertRaisesRegex(check.Gate, 'smoke assertion failure'):
                             check.run_smoke(h, 'smoke', 'debug')
+                self.assert_exit_cleanup(events)
 
     def test_metal_banner_must_be_wholly_in_one_child_stream(self, _waitid):
         from types import SimpleNamespace
@@ -1259,12 +1305,15 @@ class GateEvidenceTests(unittest.TestCase):
                 h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=lambda _: None)
                 process = mock.Mock(pid=123)
                 process.wait.return_value = 1 if defect == 'missing_terminal' else 0
-                with mock.patch('check.subprocess.Popen', return_value=process):
+                with mock.patch('check.subprocess.Popen', return_value=process), \
+                     self.recorded_cleanup(h, process) as events:
                     if defect == 'none':
                         self.assertEqual(check.run_smoke(h, 'smoke', 'debug'), [output.decode(), ''])
                     else:
                         with self.assertRaises(check.Gate):
                             check.run_smoke(h, 'smoke', 'debug')
+                    self.assert_exit_cleanup(events)
+                    if defect != 'none':
                         if defect == 'missing_terminal':
                             self.assertFalse(h.commands[0]['evidence_valid'])
                             self.assertIn('connection closed', h.commands[0]['evidence_error'])
