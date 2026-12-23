@@ -12,6 +12,10 @@
       "nodeFile": "nodes/node-design.json"
     },
     {
+      "id": "design-revision",
+      "nodeFile": "nodes/node-design-revision.json"
+    },
+    {
       "id": "design-review",
       "nodeFile": "nodes/node-design-review.json"
     },
@@ -48,6 +52,16 @@
       ]
     },
     {
+      "id": "design-revision",
+      "nodeId": "design-revision",
+      "role": "worker",
+      "transitions": [
+        {
+          "toStepId": "design-review"
+        }
+      ]
+    },
+    {
       "id": "design-review",
       "nodeId": "design-review",
       "role": "worker",
@@ -57,7 +71,7 @@
           "label": "approved"
         },
         {
-          "toStepId": "design",
+          "toStepId": "design-revision",
           "label": "!(approved)"
         }
       ]

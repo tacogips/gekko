@@ -1,5 +1,7 @@
 # Atlas sprites
 
+Rejected designs go to `design-revision` (gemini-4-neon on antigravity-agent, medium effort, no fallback), not back to `design`. It edits only the design document, then returns to independent design review.
+
 Run in Gekko with the sibling Emaki clone available for the reference
 atlas and GPU tests. No application sources are linked into Gekko.
 

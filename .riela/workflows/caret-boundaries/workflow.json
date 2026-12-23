@@ -12,6 +12,10 @@
       "nodeFile": "nodes/node-design.json"
     },
     {
+      "id": "design-revision",
+      "nodeFile": "nodes/node-design-revision.json"
+    },
+    {
       "id": "prove",
       "nodeFile": "nodes/node-prove.json"
     },
@@ -62,8 +66,18 @@
           "label": "passed"
         },
         {
-          "toStepId": "design",
+          "toStepId": "design-revision",
           "label": "!(passed)"
+        }
+      ]
+    },
+    {
+      "id": "design-revision",
+      "nodeId": "design-revision",
+      "role": "worker",
+      "transitions": [
+        {
+          "toStepId": "prove"
         }
       ]
     },
@@ -77,7 +91,7 @@
           "label": "approved"
         },
         {
-          "toStepId": "design",
+          "toStepId": "design-revision",
           "label": "!(approved)"
         }
       ]

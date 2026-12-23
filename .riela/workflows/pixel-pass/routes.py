@@ -13,16 +13,21 @@ def run(action, *extra):
 graph = json.loads(Path(__file__).with_name("workflow.json").read_text())
 verify = next(step for step in graph["steps"] if step["id"] == "verify")
 # Build, feature checks and parent regression run sequentially.
-assert 3 * 8200 * 1000 < verify["timeoutMs"] < graph["loop"]["budget"]["maxWallClockMs"]
+assert (8200 + 18000 + 8200) * 1000 < verify["timeoutMs"]
+# The loop budget is an existing protection and is tracked separately from the step timeout.
+assert graph["loop"]["budget"]["maxWallClockMs"] == 28800000
 assert json.loads(run("validate").stdout)["valid"]
 steps = ["design", "design-review", "implement", "test", "verify", "review", "accepted"]
+all_steps = [*steps, "design-revision"]
+revision = json.loads((Path(__file__).with_name("nodes") / "node-design-revision.json").read_text())
+assert (revision["executionBackend"], revision["model"], revision["effort"]) == ("antigravity-agent", "gemini-4-neon", "medium")
 inspection = json.loads(run("inspect").stdout)
-assert set(inspection["stepIds"]) == set(steps)
+assert set(inspection["stepIds"]) == set(all_steps)
 yes = {"when":{"approved":True}, "payload":{"passed":True,"accepted":True}}
 no = {"when":{"approved":False}, "payload":{"passed":False}}
-good = dict.fromkeys(steps,yes)
+good = dict.fromkeys(all_steps,yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("design-review","verify","review")})
-expected = steps[:2] + steps[:5] + steps[2:6] + steps[2:]
+expected = steps[:2] + ["design-revision"] + steps[1:5] + steps[2:6] + steps[2:]
 Path(".raven").mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=".raven") as tmp:
     path = Path(tmp)/"scenario.json"

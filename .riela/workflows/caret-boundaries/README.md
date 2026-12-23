@@ -1,5 +1,7 @@
 # Native caret boundaries without shaping
 
+Failed proof gates and rejected design reviews go to `design-revision` (gemini-4-neon on antigravity-agent, medium effort, no fallback), not back to `design`. It edits only the design and its proofs, which pass the proof gate and independent design review again.
+
 Use the Odin coding, Odin package design, Raven Lean and Raven Quint skills.
 Read text/{line,index}.odin, Index.lean, text tests, and this workflow verify.py.
 Work only in text/boundaries/, text/boundaries.odin and text/boundaries_test.odin.

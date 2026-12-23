@@ -1,5 +1,7 @@
 # Ordered projected textures and depth-tested connectors
 
+Failed proof gates and rejected design reviews go to `design-revision` (gemini-4-neon on antigravity-agent, medium effort, no fallback), not back to `design`. It edits only the design and its proofs, which pass the proof gate and independent design review again.
+
 Build a reusable low-level pass for macOS Metal with Odin dev-2026-12.
 Read AGENTS.md, ODIN-PACKAGES.md, gpu/pass.odin, gpu/resources.odin, metal,
 gputest, scene_paint and the pinned Raven sources. Use the Odin package

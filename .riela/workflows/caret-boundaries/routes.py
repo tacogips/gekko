@@ -16,13 +16,16 @@ def run(action, *extra):
 
 assert json.loads(run("validate").stdout)["valid"]
 steps = ["design", "prove", "design-review", "implement", "test", "verify", "review", "accepted"]
+all_steps = [*steps, "design-revision"]
+revision = json.loads((Path(__file__).with_name("nodes") / "node-design-revision.json").read_text())
+assert (revision["executionBackend"], revision["model"], revision["effort"]) == ("antigravity-agent", "gemini-4-neon", "medium")
 inspection = json.loads(run("inspect").stdout)
-assert set(inspection["stepIds"]) == set(steps)
+assert set(inspection["stepIds"]) == set(all_steps)
 yes = {"when":{"approved":True}, "payload":{"passed":True,"accepted":True}}
 no = {"when":{"approved":False}, "payload":{"passed":False}}
-good = dict.fromkeys(steps,yes)
+good = dict.fromkeys(all_steps,yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("prove","design-review","verify","review")})
-expected = steps[:2] + steps[:3] + steps[:6] + steps[3:7] + steps[3:]
+expected = steps[:2] + ["design-revision", "prove", "design-review", "design-revision"] + steps[1:6] + steps[3:7] + steps[3:]
 with scratch_run() as tmp:
     path = Path(tmp)/"scenario.json"
     for scenario, order in [(good,steps), (retry,expected), (dict(good,review=[no]*20),None)]:

@@ -1,5 +1,7 @@
 # Diagnostic validation scopes
 
+Rejected designs go to `design-revision` (gemini-4-neon on antigravity-agent, medium effort, no fallback), not back to `design`. It edits only the design document, then returns to independent design review.
+
 Work only under gputest/ in Gekko, on macOS Odin dev-2026-12. Follow AGENTS.md and odin-package-design. Preserve all existing contracts, lifecycle proofs, test gates and consumers. No git writes. Keep scratch under a fresh .raven directory. Use gputest/scopes/ for new evidence documents only. Do not overwrite earlier design or review records. No edits to apps, workflows or build tasks.
 
 Extend the public test API per this external consumer requirement. The current checkout already has MSAA4 and attachment variants. Keep those names, use .MSAA4 for the proposed .Multisample_4x, and preserve all working cases. Check the current source before designing. Do not add application policy.

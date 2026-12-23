@@ -1,5 +1,7 @@
 # Inline emphasis on a shaped Gekko line
 
+Rejected designs go to `design-revision` (gemini-4-neon on antigravity-agent, medium effort, no fallback), not back to `design`. It edits only the design document, then returns to independent design review.
+
 Support per-range oblique and bold ink, including their combination, in the generic macOS text renderer on Odin dev-2026-12. The motivating caller is a terminal with ANSI spans, where upright text currently replaces italics and a second full bitmap and separate sprite draw simulate bold. An editor can also use this API. Keep ANSI interpretation, application state and widgets outside Gekko.
 
 Work in text/ only. Put design.md, design-review.md, implementation.md, optimization.md, tests.md, review.md, check.py, proof and external consumer under text/emphasis/. Keep Odin package tests in text/. Read text/styled-docs/design.md, Styled.lean, styled.odin, raster.odin, line.odin, the native bindings and actual test sources. Preserve the existing color-only path and positional Color_Run callers. Offer typed emphasis ranges with color and flags in one sorted disjoint stream. Document bounds, invalid input, zero work, allocation ownership, overhang and alpha. No additional dependencies.

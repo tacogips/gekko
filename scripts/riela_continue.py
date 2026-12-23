@@ -84,7 +84,7 @@ def restart(name, events, retried=None, *, has_proof_gate=False):
         return session, "prove"
     if entry in ("review", "accepted"):
         entry = "verify"
-    if entry in ("design", "design-review", "implement", "test", "verify"):
+    if entry in ("design", "design-revision", "design-review", "implement", "test", "verify"):
         return session, entry
 
 
