@@ -127,8 +127,14 @@ run = [
   "python -B scripts/check_media.py window-retirement",
 ]
 
+[tasks."verify:region-blur"]
+description = "Verify in-app region blur: Metal readback against a CPU oracle, lifetime, Lean and Quint replay, consumer and mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B region_blur/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -311,6 +317,9 @@ production_deps scene_paint/consumer --require scene_paint --forbid gputest
 production_deps pasteboard --require text --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window
+production_deps region_blur --require gpu --require surface --require region_blur/lifetime --forbid window --forbid ui --forbid bridge --forbid text --forbid scene_paint --forbid gputest
+production_deps region_blur/lifetime --forbid gpu --forbid metal --forbid surface
+production_deps region_blur/consumer --require region_blur --require surface --forbid window --forbid ui --forbid bridge --forbid scene_paint
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"

@@ -105,6 +105,31 @@ frame scheduling and decides when a target is safe to reuse. Gekko owns
 allocation, encoding, submission of the producer and pixel probes.
 Run `mise run test:surface` to verify geometry, lifetime and GPU readback.
 
+## Region blur
+
+Use `region_blur` to frost a rounded region of content already rendered into
+a `surface.Target`, for example behind a pane or modal. It is separate from
+the window backdrop material, which never sees in-app pixels. The source
+must be the offscreen target, not the drawable. Coordinates are device
+pixels and `radius` is the Gaussian standard deviation.
+
+```odin
+source, _ := surface.source(&compositor, &target)
+// after surface.composite, in the same command and pass:
+ticket, err := region_blur.draw(&blurrer, source, cmd, pass, size, regions)
+overlay := gpu.begin_preserving(cmd, pass, gpu.color_target(pass))
+```
+
+`draw` blends `m * blurred + (1 - m) * destination` in premultiplied channels,
+so radius 0 with full opacity and no tint gives the source bytes. Retire each
+ticket after its command completed, failed or was abandoned; `gpu.Latch`
+supplies the completion block without importing Foundation. On `Encoding`,
+abandon the command. See the
+[consumer](region_blur/consumer/main.odin) and the
+[design](docs/migration/gekko-region-blur.md). Run
+`mise run verify:region-blur` for Lean, Quint replay, readback against a CPU
+oracle and mutation controls. Presentation in a visible window is not tested.
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native

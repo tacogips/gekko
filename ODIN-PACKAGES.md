@@ -87,3 +87,11 @@ Use gputest only in tests, replay tools and benchmarks. It owns the offscreen
 fixture, submission lifecycle, timestamps and completed pixel readback.
 Keep each fixture and resource at a stable address until release. Run
 `mise run test:gputest` for the lifecycle model, proofs and native checks.
+
+The region_blur package depends only on gpu, metal and surface. Putting it
+in scene_paint would force text, bridge and window on every consumer. The
+host retires each draw ticket after its command completed, failed or was
+abandoned. The package registers no completion callback: Metal may run
+handlers on abandoned commands, so a handler could write into a freed owner.
+Its ticket ledger (region_blur/lifetime) and integer plan are free of
+platform imports so replay and proofs drive the production code.

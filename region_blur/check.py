@@ -1,0 +1,392 @@
+#!/usr/bin/env python3
+"""Fail-closed verification gate for gekko region_blur (run: mise run verify:region-blur).
+
+Gates in order, stopping at the first failure: tools and source hygiene; Lean proofs
+and executable plan rows; Quint typecheck, directed and random traces replayed on the
+production ledger; per optimization mode (-o:none, -o:speed, -vet, MTL_DEBUG_LAYER=1,
+bad memory fails, one test thread) the gpu, region_blur and device tests plus the
+public-API consumer; mutation controls on private copies; unchanged sources.
+
+Evidence (logs, binaries, rows, traces, mutation copies, manifest.json) stays in a
+unique .raven/region-blur-check.* directory. Nothing here writes to git or edits sources.
+"""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+MODES = ("none", "speed")
+HOOKS = "-define:REGION_BLUR_TEST_HOOKS=true"
+DEFINES = [
+    HOOKS,
+    "-define:ODIN_TEST_TRACK_MEMORY=true",
+    "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+    "-define:ODIN_TEST_THREADS=1",
+]
+TEST_PACKAGES = ("gpu", "region_blur", "tests/region_blur")
+CONSUMER_IMPORTS = {
+    "core:fmt", "core:os", "core:time", "../../gpu", "../../gputest", "../../region_blur", "../../surface",
+}
+SEED, TRACES, STEPS = 12345, 100, 60
+DIRECTED = ["fillAndRetireTest", "exhaustionTest", "reinitTest", "encodingTest"]
+MUTATION_TREE = ("region_blur", "surface", "gpu", "metal", "gputest", "tests/region_blur")
+PINNED_DIRS = MUTATION_TREE
+SUFFIXES = (".odin", ".metal", ".lean", ".qnt", ".py")
+
+
+class Gate(Exception):
+    pass
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def imports_of(text):
+    return set(re.findall(r'^\s*import\s+(?:\w+\s+)?"([^"]+)"', text, re.M))
+
+
+def test_count(package):
+    count = sum(
+        len(re.findall(r"^[ \t]*@\(test\)\s*$", p.read_text(), re.M))
+        for p in (REPO / package).glob("*_test.odin")
+    )
+    if count == 0:
+        raise Gate(f"{package}: zero tests")
+    return count
+
+
+class Harness:
+    def __init__(self):
+        os.chdir(REPO)
+        self.started = time.time()
+        if shutil.which("mise"):
+            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
+            root = where.stdout.strip()
+            if where.returncode == 0 and (Path(root) / "bin" / "lean").is_file():
+                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        build_root = subprocess.run(
+            [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if not build_root:
+            raise Gate("scripts/odin_paths.py printed no build root")
+        Path(".raven").mkdir(exist_ok=True)
+        self.evidence = Path(tempfile.mkdtemp(prefix="region-blur-check.", dir=".raven")).resolve()
+        Path(build_root).mkdir(parents=True, exist_ok=True)
+        self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
+        self.env = dict(
+            os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp),
+            MTL_DEBUG_LAYER="1",
+        )
+        for sub in ("logs", "bin", "lean", "quint", "mut"):
+            (self.evidence / sub).mkdir()
+        self.commands, self.coverage, self.counter = [], {}, 0
+
+    def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=900):
+        self.counter += 1
+        log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+        argv = [str(a) for a in argv]
+        try:
+            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            rc = done.returncode
+            out = done.stdout.decode("utf-8", "replace")
+            err = done.stderr.decode("utf-8", "replace")
+            if stdout_to is not None:
+                Path(stdout_to).write_text(out)
+                out = ""
+            combined = out + err
+        except subprocess.TimeoutExpired:
+            rc, combined = 124, f"timeout after {timeout}s\n"
+        log.write_text("$ " + " ".join(argv) + "\n" + combined + f"\n--- EXIT {rc} ---\n")
+        self.commands.append({"name": name, "argv": argv, "log": str(log), "exit": rc,
+                              "expected_failure": expect_fail})
+        if rc == 124 or (rc != 0) != expect_fail:
+            wanted = "failure" if expect_fail else "success"
+            raise Gate(f"{name}: exit {rc} (expected {wanted}), log {log}")
+        return combined
+
+    def finish(self, error):
+        manifest = {"overall_exit": 0 if error is None else 1, "error": error, "started": self.started,
+                    "evidence": str(self.evidence), "coverage": self.coverage, "commands": self.commands}
+        (self.evidence / "manifest.json").write_text(json.dumps(manifest, indent=1))
+        shutil.rmtree(self.run_tmp, ignore_errors=True)
+
+
+def gate_tools(h):
+    if platform.system() != "Darwin":
+        raise Gate("macOS is required")
+    for tool in ("odin", "quint", "lean"):
+        if shutil.which(tool) is None:
+            raise Gate(f"missing tool: {tool}")
+    version = h.run("odin-version", ["odin", "version"])
+    if "dev-2026-12" not in version:
+        raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
+    raven = REPO / ".raven" / "raven"
+    if not raven.is_file() or not os.access(raven, os.X_OK):
+        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+    h.run("quint-version", ["quint", "--version"])
+    h.run("lean-version", ["lean", "--version"])
+
+
+def gate_hygiene(h):
+    pure = [REPO / "region_blur/plan.odin", *sorted((REPO / "region_blur/lifetime").glob("*.odin"))]
+    for path in pure:
+        bad = [i for i in imports_of(path.read_text()) if re.search(r"darwin|vendor:|\.\./", i)]
+        if bad:
+            raise Gate(f"{path.relative_to(REPO)}: platform imports {bad}")
+    consumers = sorted((REPO / "region_blur/consumer").glob("*.odin"))
+    seen = set()
+    for path in consumers:
+        text = path.read_text()
+        seen |= imports_of(text)
+        if "vendor:" in text or "core:sys/darwin" in text:
+            raise Gate(f"{path.name}: the consumer must not reach Metal or Darwin")
+    if seen != CONSUMER_IMPORTS:
+        raise Gate(f"consumer imports {sorted(seen)} != {sorted(CONSUMER_IMPORTS)}")
+    if "#config(REGION_BLUR_TEST_HOOKS, false)" not in (REPO / "region_blur/hooks.odin").read_text():
+        raise Gate("the hook switch must default to false")
+
+
+def gate_proof(h):
+    lean_dir = h.evidence / "lean"
+    olean = lean_dir / "olean"
+    olean.mkdir()
+    env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
+    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "region_blur/Plan.lean"], env=env)
+    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
+    if not m or int(m.group(2)) == 0:
+        raise Gate("Lean axiom audit evidence missing or zero theorems")
+    h.coverage["lean_theorems"] = int(m.group(2))
+    h.run("lean-olean", [".raven/raven", "lean", "olean", "region_blur/Plan.lean"], env=env)
+    rows = lean_dir / "rows.txt"
+    h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "region_blur/PlanDriver.lean"],
+          env=env, stdout_to=rows)
+    lines = rows.read_text().splitlines()
+    if not lines or not all(line.startswith("ROW ") for line in lines):
+        raise Gate("empty or malformed Lean rows")
+    h.coverage["lean_rows"] = len(lines)
+    return rows
+
+
+def replay_count(out, expected, label):
+    m = re.search(r"^Replayed (\d+) traces .*leaks=0 bad_frees=0$", out, re.M)
+    if not m or int(m.group(1)) != expected:
+        raise Gate(f"{label}: expected {expected} replayed traces")
+
+
+def gate_quint(h):
+    spec = "region_blur/lifetime.qnt"
+    h.run("quint-check", [".raven/raven", "quint", "check", spec])
+    directed = h.evidence / "quint" / "directed"
+    directed.mkdir()
+    h.run("quint-directed", ["quint", "test", spec, "--backend", "rust", "--out-itf",
+                             f"{directed}/{{test}}.itf.json"])
+    found = {p.name[: -len(".itf.json")] for p in directed.glob("*.itf.json")}
+    if found != set(DIRECTED):
+        raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
+    env = dict(h.env, RAVEN_RUNNER="region_blur/replay")
+    out = h.run("quint-random", [".raven/raven", "quint", "test", spec, "safe", TRACES, STEPS, SEED], env=env)
+    replay_count(out, TRACES, "random")
+    exe = h.evidence / "bin" / "replay"
+    h.run("replay-build", ["odin", "build", "region_blur/replay", "-vet", f"-out:{exe}"])
+    files = sorted(directed.glob("*.itf.json"))
+    replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
+    h.coverage.update(directed_traces=len(files), random_traces=TRACES)
+    return exe, directed
+
+
+def check_test_log(log, expected, label):
+    m = re.search(r"Finished (\d+) tests?", log)
+    if not m or int(m.group(1)) != expected:
+        raise Gate(f"{label}: expected {expected} executed tests, saw {m.group(0) if m else None}")
+    success = "The test was successful." if expected == 1 else "All tests were successful."
+    if success not in log:
+        raise Gate(f"{label}: failing tests")
+    scan_diagnostics(log, label)
+
+
+def scan_diagnostics(log, label):
+    # Metal prints this banner when MTL_DEBUG_LAYER=1 is honoured; it is not a diagnostic.
+    scan = re.sub(r"(?m)^.*\bMetal API Validation Enabled\s*$\n?", "", log)
+    if re.search(r"(?i)memory leak|bad free|incorrect free|failed assertion|validation|mtldebug|skipp", scan):
+        raise Gate(f"{label}: memory, validation or skip diagnostics")
+
+
+def test_command(package, mode, exe, extra=()):
+    return ["odin", "test", package, "-vet", f"-o:{mode}", *DEFINES, *extra, f"-out:{exe}"]
+
+
+def gate_tests(h, rows):
+    env = dict(h.env, REGION_BLUR_PLAN_ORACLE=str(rows))
+    for mode in MODES:
+        for package in TEST_PACKAGES:
+            label = f"test-{package.replace('/', '-')}-{mode}"
+            log = h.run(label, test_command(package, mode, h.evidence / "bin" / label), env=env)
+            count = test_count(package)
+            check_test_log(log, count, label)
+            h.coverage[label] = count
+        exe = h.evidence / "bin" / f"consumer-{mode}"
+        h.run(f"consumer-build-{mode}", ["odin", "build", "region_blur/consumer", "-vet", f"-o:{mode}",
+                                         f"-out:{exe}"])
+        out = h.run(f"consumer-run-{mode}", [exe])
+        if not re.search(r"^CONSUMER ok=1 outstanding=0 code=0$", out, re.M):
+            raise Gate(f"consumer-{mode}: no passing CONSUMER line")
+        scan_diagnostics(out, f"consumer-{mode}")
+
+
+def mutation_copy(h, case):
+    root = h.evidence / "mut" / case
+    for name in MUTATION_TREE:
+        shutil.copytree(REPO / name, root / name, ignore=shutil.ignore_patterns("__pycache__", "*.olean"))
+    return root
+
+
+def apply_once(path, old, new):
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise Gate(f"mutation anchor in {path.name} occurs {text.count(old)} times, required exactly once")
+    path.write_text(text.replace(old, new))
+
+
+def named_test(h, root, label, test, rows, expect_fail):
+    env = dict(h.env, REGION_BLUR_PLAN_ORACLE=str(rows))
+    package, name = test
+    prefix = "gekko_region_blur" if package == "region_blur" else "region_blur_tests"
+    return h.run(label, test_command(root / package, "none", h.evidence / "bin" / label,
+                                     [f"-define:ODIN_TEST_NAMES={prefix}.{name}"]),
+                 env=env, expect_fail=expect_fail)
+
+
+def expect_mutant_failure(case, log, needle):
+    if not re.search(r"Finished 1 tests?", log):
+        raise Gate(f"control {case}: the mutant did not reach the test summary (build error or crash)")
+    if needle not in log:
+        raise Gate(f"control {case}: expected diagnostic {needle!r} missing")
+
+
+def control(h, rows, case, test, edits, needle):
+    root = mutation_copy(h, case)
+    log = named_test(h, root, f"control-{case}-baseline", test, rows, False)
+    check_test_log(log, 1, f"control-{case}-baseline")
+    for rel, old, new in edits:
+        apply_once(root / rel, old, new)
+    log = named_test(h, root, f"control-{case}-mutant", test, rows, True)
+    expect_mutant_failure(case, log, needle)
+    h.coverage.setdefault("controls", []).append(case)
+
+
+def device(name):
+    return ("tests/region_blur", name)
+
+
+def gate_controls(h, rows, replay, directed):
+    shader = "region_blur/region_blur.metal"
+    main = "region_blur/region_blur.odin"
+    control(h, rows, "wrapped-reads", device("edge_clamp"), [(
+        shader,
+        "    return tex.read(uint2(clamp(p, int2(0), c.source.xy - 1)));",
+        "    return tex.read(uint2(((p % c.source.xy) + c.source.xy) % c.source.xy));",
+    )], "oracle mismatch edge clamp")
+    control(h, rows, "source-over-blend", device("radius_zero_exact"), [
+        (main, "att->setDestinationRGBBlendFactor(.OneMinusSource1Color)",
+         "att->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)"),
+        (main, "att->setDestinationAlphaBlendFactor(.OneMinusSource1Alpha)",
+         "att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)"),
+    ], "radius zero changed")
+    control(h, rows, "shifted-upsample", device("oracle_factor_edges"), [(
+        shader,
+        "    float2 u = in.position.xy / float(c.source.z) - 0.5;",
+        "    float2 u = in.position.xy / float(c.source.z);",
+    )], "oracle mismatch factor edge")
+    control(h, rows, "straight-tint", device("tint_opacity"), [(
+        main,
+        "c.tint = {r.tint.r * a, r.tint.g * a, r.tint.b * a, a}",
+        "c.tint = {r.tint.r, r.tint.g, r.tint.b, a}",
+    )], "tint radius")
+    control(h, rows, "ignored-tickets", device("in_flight_growth"), [(
+        main,
+        "\tif lifetime.close(&b.ledger) == .Busy {\n\t\treturn .Busy\n\t}\n",
+        "",
+    )], "Busy")
+    control(h, rows, "ignored-serial", device("stale_and_foreign"), [(
+        "surface/source.odin", " || t.serial != s.serial", "",
+    )], "resized: got None")
+
+    # Delete one Lean row from a copy: the same test fails naming the key.
+    key = "axis e=64 f=4 h=13 x0=0 x1=1"
+    root = mutation_copy(h, "missing-lean-row")
+    plan = ("region_blur", "plan_rows")
+    check_test_log(named_test(h, root, "control-row-baseline", plan, rows, False), 1, "control-row-baseline")
+    lines = Path(rows).read_text().splitlines(keepends=True)
+    kept = [line for line in lines if not line.startswith(f"ROW {key} |")]
+    if len(kept) != len(lines) - 1:
+        raise Gate("control missing-lean-row: the row was not found exactly once")
+    cut = root / "rows.txt"
+    cut.write_text("".join(kept))
+    log = named_test(h, root, "control-row-mutant", plan, cut, True)
+    expect_mutant_failure("missing-lean-row", log, f'missing plan key "{key}"')
+    h.coverage["controls"].append("missing-lean-row")
+
+    # Change one outstanding set in a copied trace: replay names the step and field.
+    cdir = h.evidence / "mut" / "corrupt-trace"
+    cdir.mkdir()
+    base = directed / "fillAndRetireTest.itf.json"
+    shutil.copy(base, cdir / "unchanged.itf.json")
+    replay_count(h.run("control-trace-baseline", [replay, cdir / "unchanged.itf.json"]), 1, "control-trace")
+    data = json.loads(base.read_text())
+    step = next(i for i, s in enumerate(data["states"]) if len(s["held"]["#set"]) == 3)
+    data["states"][step]["held"]["#set"].pop()
+    (cdir / "mutated.itf.json").write_text(json.dumps(data))
+    out = h.run("control-trace-mutant", [replay, cdir / "mutated.itf.json"], expect_fail=True)
+    if f"step {step} " not in out or "field outstanding" not in out:
+        raise Gate("control corrupt-trace: the replay did not name the step and field")
+    h.coverage["controls"].append("corrupt-trace")
+    if len(h.coverage["controls"]) != 8:
+        raise Gate(f"expected 8 controls, ran {h.coverage['controls']}")
+
+
+def pinned_sources():
+    files = [REPO / "mise.toml"]
+    for name in PINNED_DIRS:
+        files += [p for p in (REPO / name).rglob("*") if p.is_file() and p.suffix in SUFFIXES]
+    return {str(p.relative_to(REPO)): sha256(p) for p in sorted(files)}
+
+
+def main():
+    h, error = None, None
+    try:
+        h = Harness()
+        print(f"evidence: {h.evidence}", flush=True)
+        pinned = pinned_sources()
+        gate_tools(h)
+        gate_hygiene(h)
+        rows = gate_proof(h)
+        replay, directed = gate_quint(h)
+        gate_tests(h, rows)
+        gate_controls(h, rows, replay, directed)
+        if pinned_sources() != pinned:
+            raise Gate("tracked sources changed while the gate ran")
+        h.coverage["pinned_sources"] = len(pinned)
+    except Gate as e:
+        error = str(e)
+    except Exception as e:  # fail closed on any unexpected error
+        error = f"{type(e).__name__}: {e}"
+    finally:
+        if h is not None:
+            h.finish(error)
+            print(f"manifest: {h.evidence / 'manifest.json'}")
+    print("REGION BLUR CHECK PASS" if error is None else f"REGION BLUR CHECK FAIL: {error}")
+    return 0 if error is None else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -59,6 +59,7 @@ Target :: struct {
 	size:     Size,
 	owner:    ^Compositor,
 	owner_id: u64,
+	serial:   u64, // identifies the texture allocation; see source.odin
 }
 
 Producer :: struct {
@@ -69,6 +70,15 @@ Producer :: struct {
 // Process-wide high-water mark of reserved compositor ids. Never reset, never wrapped.
 @(private)
 id_high_water: u64
+
+// Process-wide count of texture allocations. Never reset; u64 does not wrap in practice.
+@(private)
+serial_high_water: u64
+
+@(private)
+reserve_serial :: proc() -> u64 {
+	return intrinsics.atomic_add(&serial_high_water, 1) + 1
+}
 
 @(private)
 reserve_id :: proc() -> (u64, bool) {
@@ -267,6 +277,7 @@ ensure :: proc(c: ^Compositor, t: ^Target, size: Size) -> Error {
 	}
 	old := t.tex
 	t.tex, t.size, t.owner, t.owner_id = tex, size, c, c.id
+	t.serial = reserve_serial()
 	if old != nil {
 		old->release()
 		hook_count(.Texture_Free)
