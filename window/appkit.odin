@@ -72,6 +72,7 @@ Native_State :: struct {
 	timer:           ^NS.Timer,
 	timer_block:     ^NS.Block,
 	wake_event:      ^AK.Event,
+	quit_attached:   bool, // this window installed the application delegate
 	bound:           bool, // view and delegate backlinks are live
 	focus:           Focus_State,
 	retry_ticks:     int,

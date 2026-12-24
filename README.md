@@ -154,6 +154,35 @@ See the [external consumer](tests/resident_window/consumer/main.odin)
 and run `mise run verify:resident-window` for the native lifecycle tests,
 Lean checks and Quint replay.
 
+### Close requests
+
+Set `Hooks.close_request` to decide whether the user may close a window or
+quit the application. Without it, nothing changes. The hook answers
+`.Refuse`, `.Allow` or `.Defer` for the close button, `performClose:`,
+`perform_close` (use it for your own Command-W) and application quit
+(`request_quit`, Command-Q, Quit in the Dock).
+
+- Call `perform_close`, `request_quit` and `complete_close` on the main
+  thread. On another thread `complete_close` returns false and does nothing.
+- Answer every deferred request with `complete_close(id, allow)`. There is no
+  timeout. Repeated clicks do not ask again while a request is open. An id is
+  dead once its window stopped, so a late answer does nothing.
+- **Allow means the text is safe now.** An allowed quit ends the process: the
+  `close` hook does not run, and `complete_close` or `request_quit` may never
+  return. Save first. To leave through normal teardown instead, call
+  `request_close(w)` inside the hook: the quit is refused and `close` runs.
+- A quit asks windows in the order they went live. One refusal cancels it. It
+  is refused outright while a question, sheet or modal window is open; so is
+  a close of a window with a sheet. End your own sheet before allowing.
+- A logout or restart interrupted by a deferred quit has to be started again.
+- Do not set your own `NSApplication` delegate while the hook is used:
+  startup fails with `Failure.Delegate` and leaves your delegate in place.
+- `request_close` is programmatic teardown and never asks.
+
+See the [unsaved-text example](tests/close_request/consumer/main.odin) and run
+`mise run verify:close-request`. It never shows a window, and simulates sheets
+and modal windows.
+
 ## Native file sheet
 
 `dialogs/file_sheet` attaches one nonblocking single-file chooser to a

@@ -36,6 +36,9 @@ appkit_backend := Backend {
 	frame_attach = ak_frame_attach,
 	frame_commit = ak_frame_commit,
 	frame_abandon = ak_frame_abandon,
+	modal_busy   = ak_modal_busy,
+	close_now    = ak_close_now,
+	terminate    = ak_terminate,
 }
 
 // ---- resident variant ------------------------------------------------------------------
@@ -65,6 +68,9 @@ resident_backend := Backend {
 	frame_attach = ak_frame_attach,
 	frame_commit = ak_frame_commit,
 	frame_abandon = ak_frame_abandon,
+	modal_busy   = ak_modal_busy,
+	close_now    = ak_close_now,
+	terminate    = ak_terminate,
 	update       = ak_update,
 }
 
@@ -141,6 +147,9 @@ retained_backend := Backend {
 	frame_attach = ak_frame_attach,
 	frame_commit = ak_frame_commit,
 	frame_abandon = ak_frame_abandon,
+	modal_busy   = ak_modal_busy,
+	close_now    = ak_close_now,
+	terminate    = ak_terminate,
 }
 
 // Ordinary detach first (delegates off, tracking removed, delegate ivar nil),
@@ -435,6 +444,9 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		if !bd_verify_install(w) {
 			return false
 		}
+		if !ak_quit_attach(w) {
+			return false
+		}
 		if !w.config.unattended { // unattended: no input tracking of any kind
 			ns.window->setAcceptsMouseMovedEvents(true)
 			area := AK.TrackingArea.alloc()->initWithRect(
@@ -549,6 +561,7 @@ ak_quiesce :: proc(b: ^Backend, w: ^Window) {
 
 // Delegates off, tracking removed, backlinks cleared; the view is unbound at release.
 ak_detach :: proc(b: ^Backend, w: ^Window) {
+	ak_quit_detach(w)
 	ns := &w.native_state
 	if ns.window != nil {
 		ns.window->setDelegate(nil)

@@ -177,6 +177,9 @@ Hooks :: struct {
 	// request_display or request_close, then must return promptly. Polling alone never
 	// renews the stall budget.
 	unattended_service: proc(w: ^Window, user: rawptr),
+	// Optional. Asked before the user closes this window or quits the application. Called on
+	// the main thread while Live, never after stop. Nil keeps AppKit's behavior.
+	close_request: proc(w: ^Window, user: rawptr, request: Close_Request) -> Close_Answer,
 }
 
 // ---- failure and result ----------------------------------------------------
@@ -296,6 +299,12 @@ Backend :: struct {
 	// Optional owner-side display refresh used only by the resident driver, outside every
 	// callback. Nil means nothing to do.
 	update:       proc(b: ^Backend, w: ^Window),
+	// Close requests (close_request.odin). All three are required when Hooks.close_request is
+	// set, and unused otherwise: a sheet or application-modal window is up; close the native
+	// window without asking; terminate the application.
+	modal_busy:   proc(b: ^Backend, w: ^Window) -> bool,
+	close_now:    proc(b: ^Backend, w: ^Window),
+	terminate:    proc(b: ^Backend, w: ^Window),
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -360,4 +369,5 @@ Window :: struct {
 	is_retained:      bool, // legacy `window_cleanup` refuses retained sessions
 	stop_tick:        time.Tick, // monotonic origin captured at the first stop
 	stop_tick_set:    bool,
+	close:            Close_State, // unanswered close request (close_request.odin)
 }

@@ -46,6 +46,7 @@ config_valid :: proc(c: Config, h: Hooks) -> bool {
 // Validates and moves New to Starting. On failure nothing was acquired and the window
 // is Closed with its first failure recorded.
 window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: ^Backend) -> bool {
+	close_unregister(w) // compares addresses only: safe on uninitialized storage
 	w^ = {}
 	w.capture.gpu = &w.gpu
 	w.config = config
@@ -54,7 +55,7 @@ window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: 
 	w.b = b
 	w.ctx = context
 	w.phase = .New
-	if b == nil || !config_valid(config, hooks) {
+	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) {
 		w.failure = .Bad_Config
 		w.phase = .Closed
 		return false
@@ -173,6 +174,10 @@ window_go_live :: proc(w: ^Window) -> bool {
 	}
 	w.callbacks = true
 	w.phase = .Live
+	if !close_register(w) {
+		window_fail(w, .Bad_Config, "too many windows with a close_request hook")
+		return false
+	}
 	if !w.config.unattended && !w.b.front(w.b, w) && !w.stopped {
 		window_fail(w, .Front, "fronting the window failed")
 		return false
@@ -246,6 +251,7 @@ window_stop :: proc(w: ^Window, reason: Reason) {
 	}
 	w.stopped = true
 	w.reason = reason
+	close_unregister(w) // never asked again; an open request and a waiting quit die here
 	if !w.stop_tick_set { // monotonic origin for the retained drain budget
 		w.stop_tick = time.tick_now()
 		w.stop_tick_set = true

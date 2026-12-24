@@ -287,6 +287,7 @@ window_delegate_class :: proc() -> NS.Class {
 		return bool(ObjC.class_addMethod(target, ObjC.sel_registerName(sel), auto_cast imp, "v@:@"))
 	}
 	ok = add(c, "windowWillClose:", auto_cast imp_will_close) && ok
+	ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("windowShouldClose:"), auto_cast imp_should_close, "B@:@")) && ok
 	ok = add(c, "windowDidBecomeKey:", auto_cast imp_did_become_key) && ok
 	ok = add(c, "windowDidResignKey:", auto_cast imp_did_resign_key) && ok
 	ok = add(c, "windowDidResize:", auto_cast imp_geometry) && ok

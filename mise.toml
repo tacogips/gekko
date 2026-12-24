@@ -134,7 +134,7 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B region_blur/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:close-request"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -254,6 +254,11 @@ description = "Verify the nonblocking file sheet: state, Lean and Quint replay, 
 depends = ["build:raven"]
 run = "python -B tests/file_sheet/check.py"
 
+[tasks."verify:close-request"]
+description = "Verify close and quit requests: fake-backend tests, Quint replay through the window owner, native delivery on a never-shown window, unsaved-text consumer and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/close_request/check.py"
+
 [tasks."smoke:window"]
 depends = ["test:window"]
 run = ".raven/window-demo --smoke"
@@ -306,6 +311,7 @@ production_deps bridge --require ui --require metal
 production_deps window --require metal --forbid bridge --forbid status_item --forbid scene_paint
 production_deps status_item/unattended_consumer --require status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps tests/resident_unattended/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
+production_deps tests/close_request/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
 production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui
 production_deps atlas --require gpu --forbid window --forbid ui
