@@ -99,3 +99,23 @@ mkdir -p .raven/ime-tlc
 ```
 
 Seeded replay samples implementation behavior. Depth-four TLC checks only a bounded prefix of the finite model. Neither substitutes for the Lean proof or native selector tests.
+
+## Routing
+
+A host that owns more than the session document routes native messages with `Route`
+(`route.odin`), set while the session is unbound. An empty route is the behaviour above.
+
+- `permit` runs before any conversion. `deliver` runs after it with the guard down and the
+  session pinned, and answers `Session`, `Handled` or `Refused`.
+- An edit message that arrives while busy or during `deliver` records `Busy`.
+- `snapshot` answers the queries for a host whose document the session does not hold.
+- `key` decides whether a `keyDown:` is interpreted, consumed or forwarded.
+- `install_routed` adds `performKeyEquivalent:` and the standard edit actions. `permit` is asked
+  before the edit actions but not before `equivalent`, so a host can handle its own shortcuts
+  while edits are refused. An `equivalent` that edits must check its own permit.
+- `settled` runs once after the outermost edit message, key event, equivalent or action.
+  It may detach and destroy the session.
+
+`selectors.odin` (command names and shortcuts) and `ranges.odin` (UTF-16 and byte ranges)
+have no platform import, so editors with their own storage share them. `geometry.odin`
+converts between view and screen points and notifies the input context.

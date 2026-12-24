@@ -134,7 +134,7 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B region_blur/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:text-field"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -312,6 +312,8 @@ production_deps atlas --require gpu --forbid window --forbid ui
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths
 production_deps ime --require text --forbid window
+production_deps text_field --require ime --require text --require pasteboard --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid surface
+production_deps text_field/consumer --require text_field --require window --forbid ui --forbid bridge --forbid scene_paint
 production_deps scene_paint --require bridge --require text --require window --forbid gputest --forbid gpu
 production_deps scene_paint/consumer --require scene_paint --forbid gputest
 production_deps pasteboard --require text --forbid window
@@ -328,6 +330,11 @@ odin test tests/imports -vet -out:"$out/test"
 [tasks."bench:quad-pair"]
 description = "Compare exact Metal pixels and timings with the batched renderer"
 run = "python -B bench/quads/paired.py"
+
+[tasks."verify:text-field"]
+description = "Verify the text field: input protocol, session swap, layout, undo, Quint replay, Lean and mutation controls"
+depends = ["build:raven"]
+run = "python -B text_field/check.py"
 
 [tasks."verify:text-emphasis"]
 description = "Verify single-line emphasis, Lean vectors, Quint replay and Metal ink readback"

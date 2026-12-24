@@ -1,0 +1,264 @@
+#+test
+#+build darwin
+package gekko_ime
+
+// Selector table, range conversion and routing rules. The routed entry points are
+// driven by real Objective-C sends to a windowless view.
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:testing"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+
+@(test)
+test_selector_table :: proc(t: ^testing.T) {
+	Row :: struct {
+		op:       Edit_Op,
+		extend:   bool, // the AndModifySelection: form is accepted
+		names:    []string,
+	}
+	rows := []Row {
+		{.Left, true, {"moveLeft", "moveBackward"}},
+		{.Right, true, {"moveRight", "moveForward"}},
+		{.Word_Left, true, {"moveWordLeft", "moveWordBackward"}},
+		{.Word_Right, true, {"moveWordRight", "moveWordForward"}},
+		{.Up, true, {"moveUp"}},
+		{.Down, true, {"moveDown"}},
+		{.Line_Start, true, {"moveToBeginningOfLine", "moveToLeftEndOfLine"}},
+		{.Line_End, true, {"moveToEndOfLine", "moveToRightEndOfLine"}},
+		{.Paragraph_Start, true, {"moveToBeginningOfParagraph"}},
+		{.Paragraph_End, true, {"moveToEndOfParagraph"}},
+		{.Document_Start, true, {"moveToBeginningOfDocument"}},
+		{.Document_End, true, {"moveToEndOfDocument"}},
+		{.Delete_Backward, false, {"deleteBackward", "deleteBackwardByDecomposingPreviousCharacter"}},
+		{.Delete_Forward, false, {"deleteForward"}},
+		{.Delete_Word_Backward, false, {"deleteWordBackward"}},
+		{.Delete_Word_Forward, false, {"deleteWordForward"}},
+		{.Delete_To_Line_Start, false, {"deleteToBeginningOfLine"}},
+		{.Delete_To_Line_End, false, {"deleteToEndOfLine"}},
+		{.Delete_To_Paragraph_Start, false, {"deleteToBeginningOfParagraph"}},
+		{.Delete_To_Paragraph_End, false, {"deleteToEndOfParagraph"}},
+		{.Newline, false, {"insertNewline", "insertLineBreak", "insertNewlineIgnoringFieldEditor"}},
+		{.Tab, false, {"insertTab", "insertTabIgnoringFieldEditor"}},
+		{.Backtab, false, {"insertBacktab"}},
+		{.Cancel, false, {"cancelOperation"}},
+		{.Select_All, false, {"selectAll"}},
+		{.Copy, false, {"copy"}},
+		{.Cut, false, {"cut"}},
+		{.Paste, false, {"paste"}},
+		{.Undo, false, {"undo"}},
+		{.Redo, false, {"redo"}},
+	}
+	buf: [128]u8
+	for row in rows {
+		for name in row.names {
+			n := copy(buf[:], name)
+			n += copy(buf[n:], ":")
+			c, ok := edit_command(string(buf[:n]))
+			testing.expectf(t, ok && c == Edit_Command{row.op, false}, "%s", name)
+			n = copy(buf[:], name)
+			n += copy(buf[n:], "AndModifySelection:")
+			c, ok = edit_command(string(buf[:n]))
+			testing.expectf(t, ok == row.extend && (!ok || c == Edit_Command{row.op, true}), "%s extended", name)
+		}
+	}
+	for name in ([]string{"moveParagraphBackwardAndModifySelection:", "moveParagraphForwardAndModifySelection:"}) {
+		c, ok := edit_command(name)
+		testing.expect(t, ok && c.extend)
+	}
+	for name in ([]string{"selectLeft:", "moveleft:", "moveLeft", "", ":"}) {
+		_, ok := edit_command(name)
+		testing.expectf(t, !ok, "%q is unknown", name)
+	}
+
+	Shortcut :: struct {chars: string, want: Edit_Op}
+	for row in ([]Shortcut{{"c", .Copy}, {"X", .Cut}, {"v", .Paste}, {"a", .Select_All}, {"z", .Undo}}) {
+		chars, want := row.chars, row.want
+		c, ok := edit_shortcut(chars, false, false, false)
+		testing.expect(t, ok && c.op == want)
+		_, ok = edit_shortcut(chars, false, true, false)
+		testing.expect(t, !ok, "Option")
+		_, ok = edit_shortcut(chars, false, false, true)
+		testing.expect(t, !ok, "Control")
+	}
+	c, ok := edit_shortcut("Z", true, false, false)
+	testing.expect(t, ok && c.op == .Redo)
+	_, ok = edit_shortcut("c", true, false, false)
+	testing.expect(t, !ok, "Shift+C")
+}
+
+@(test)
+test_range_conversion_matches_the_index_table :: proc(t: ^testing.T) {
+	value := "a😀b\n"
+	s: Session
+	testing.expect_value(t, session_init_with_options(&s, value, 0, 0, {}, nil, {multiline = true}), Error.None)
+	defer session_destroy(&s)
+	ranges: [dynamic]Range
+	defer delete(ranges)
+	for location in 0 ..= uint(6) {
+		for length in 0 ..= uint(6) {
+			append(&ranges, Range{location, length})
+		}
+	}
+	append(&ranges, MISSING, Range{1, max(uint)}, Range{max(uint), 2})
+	for r in ranges {
+		a, b, ok := resolve_range(&s.live.table, r)
+		lo, hi, got := range_to_bytes(value, r)
+		testing.expectf(t, got == ok && (!ok || (lo == a && hi == b)), "%v: %d %d %v", r, lo, hi, got)
+		if ok {
+			back, bok := bytes_to_range(value, lo, hi)
+			testing.expect(t, bok && back == r)
+		}
+	}
+	_, ok := bytes_to_range(value, 2, 3)
+	testing.expect(t, !ok, "inside a scalar")
+}
+
+// ---- routed entry points ------------------------------------------------------
+
+@(private = "file")
+Probe :: struct {
+	delivery:           Delivery,
+	key_route:          Key_Route,
+	permit:             bool,
+	kinds:              [dynamic]Message_Kind,
+	settled, keys:      int,
+	forwarded:          int, // keyDown: on the next responder
+	interpreted:        int,
+	destroy_in_settled: bool,
+	released:           bool,
+	s:                  ^Session,
+	view:               rawptr,
+}
+
+@(private = "file")
+g_probe: ^Probe
+@(private = "file")
+g_route_context: runtime.Context
+
+@(private = "file")
+probe_interpret :: proc "c" (self: rawptr, _: NS.SEL, events: rawptr) {
+	context = g_route_context
+	g_probe.interpreted += 1
+}
+
+@(private = "file")
+probe_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
+	context = g_route_context
+	g_probe.forwarded += 1
+}
+
+@(private = "file")
+probe_route :: proc() -> Route {
+	return Route {
+		permit = proc(user: rawptr, kind: Message_Kind) -> bool {return (^Probe)(user).permit},
+		deliver = proc(user: rawptr, m: Message) -> Delivery {
+			p := (^Probe)(user)
+			append(&p.kinds, m.kind)
+			return p.delivery
+		},
+		key = proc(user: rawptr, event: rawptr, k: Key_State) -> Key_Route {
+			p := (^Probe)(user)
+			p.keys += 1
+			return p.key_route
+		},
+		settled = proc(user: rawptr) {
+			p := (^Probe)(user)
+			p.settled += 1
+			if p.destroy_in_settled {
+				p.released = detach(p.view) == .None && session_destroy(p.s) == .None
+			}
+		},
+	}
+}
+
+@(private = "file")
+send_insert :: proc(view: rawptr, value: cstring) {
+	str := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(ObjC.objc_lookUpClass("NSString"))), "stringWithUTF8String:", value)
+	intrinsics.objc_send(nil, (^NS.Object)(view), "insertText:replacementRange:", str, NS._NSRange{NS.UInteger(NOT_FOUND), 0})
+}
+
+@(test)
+test_route_rules :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	g_route_context = context
+	super := intrinsics.objc_find_class("NSView")
+	cls := ObjC.objc_allocateClassPair(super, "GekkoRouteTestView", 0)
+	testing.expect_value(t, install_routed(cls), Install_Error.None)
+	ObjC.class_addMethod(cls, intrinsics.objc_find_selector("interpretKeyEvents:"), auto_cast probe_interpret, "v@:@")
+	ObjC.objc_registerClassPair(cls)
+	next_cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSResponder"), "GekkoRouteTestResponder", 0)
+	ObjC.class_addMethod(next_cls, intrinsics.objc_find_selector("keyDown:"), auto_cast probe_key_down, "v@:@")
+	ObjC.objc_registerClassPair(next_cls)
+
+	view := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+	next := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(next_cls)), "new")
+	defer intrinsics.objc_send(nil, next, "release")
+	defer intrinsics.objc_send(nil, view, "release")
+	intrinsics.objc_send(nil, view, "setNextResponder:", next)
+
+	s: Session
+	p := Probe{permit = true, delivery = .Session, s = &s, view = view}
+	defer delete(p.kinds)
+	g_probe = &p
+	defer g_probe = nil
+	testing.expect_value(t, session_set_route(&s, probe_route()), Error.Not_Ready)
+	testing.expect_value(t, session_init(&s, "", 0, 0, {}, &p), Error.None)
+	testing.expect_value(t, session_set_route(&s, probe_route()), Error.None)
+	testing.expect_value(t, attach(view, &s), Attach_Error.None)
+	testing.expect_value(t, session_set_route(&s, {}), Error.Bound)
+
+	send_insert(view, "a")
+	testing.expect_value(t, session_read(&s).text, "a")
+	testing.expect_value(t, p.settled, 1)
+	p.delivery = .Handled
+	send_insert(view, "b")
+	testing.expect_value(t, session_read(&s).text, "a")
+	testing.expect_value(t, s.last, Error.None)
+	p.delivery = .Refused
+	send_insert(view, "b")
+	testing.expect_value(t, s.last, Error.Rejected)
+	p.permit = false
+	p.delivery = .Session
+	n := len(p.kinds)
+	send_insert(view, "b")
+	testing.expect_value(t, len(p.kinds), n)
+	testing.expect_value(t, s.last, Error.Rejected)
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "selectedRange").location, NS.UInteger(NOT_FOUND))
+	p.permit = true
+	testing.expect_value(t, p.settled, 4)
+	intrinsics.objc_send(NS._NSRange, view, "selectedRange")
+	testing.expect_value(t, p.settled, 4) // queries never settle
+
+	event := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(ObjC.objc_lookUpClass("NSObject"))), "new")
+	defer intrinsics.objc_send(nil, event, "release")
+	for route, i in ([]Key_Route{.Interpret, .Consumed, .Next_Responder}) {
+		p.key_route = route
+		intrinsics.objc_send(nil, view, "keyDown:", event)
+		testing.expect_value(t, p.keys, i + 1)
+	}
+	testing.expect_value(t, p.interpreted, 1)
+	testing.expect_value(t, p.forwarded, 1)
+	testing.expect_value(t, p.settled, 7)
+
+	// A document the session does not hold answers the queries.
+	testing.expect_value(t, detach(view), Error.None)
+	route := probe_route()
+	route.snapshot = proc(user: rawptr) -> (View, bool) {
+		return View{text = "x😀y", sel_lo = 1, sel_hi = 5, has_mark = true, mark_lo = 1, mark_hi = 5}, true
+	}
+	testing.expect_value(t, session_set_route(&s, route), Error.None)
+	testing.expect_value(t, attach(view, &s), Attach_Error.None)
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "selectedRange"), NS._NSRange{1, 2})
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "markedRange"), NS._NSRange{1, 2})
+	testing.expect(t, bool(intrinsics.objc_send(NS.BOOL, view, "hasMarkedText")))
+	actual: NS._NSRange
+	sub := intrinsics.objc_send(^NS.Object, view, "attributedSubstringForProposedRange:actualRange:", NS._NSRange{1, 2}, &actual)
+	testing.expect(t, sub != nil && actual == NS._NSRange{1, 2})
+
+	p.destroy_in_settled = true
+	p.delivery = .Handled
+	send_insert(view, "z")
+	testing.expect(t, p.released, "settled may detach and destroy the session")
+}

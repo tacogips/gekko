@@ -135,6 +135,9 @@ Session :: struct {
 	in_key_down: bool,
 	bound:       bool,
 	view:        rawptr, // nonretained backlink while bound
+	route:       Route, // empty unless the host routes native messages
+	key:         Key_State, // the key event being dispatched
+	delivering:  bool, // Route.deliver is running
 }
 
 // ---------------------------------------------------------------------------------

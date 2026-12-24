@@ -270,18 +270,28 @@ imp_accepts_first_responder :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 }
 
 @(private)
-imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
-	context = runtime.default_context()
-	s := bound_session(self)
-	if s == nil || !s.inited || event == nil || s.busy > 0 || s.in_key_down {
-		return
+NS_KEY_DOWN :: NS.UInteger(10)
+
+// Reads the fields of a real key event. A host or test may pass any other object; it
+// then only reports that a key is being dispatched.
+@(private)
+key_state_of :: proc(s: ^Session, event: rawptr) -> Key_State {
+	k := Key_State{present = true}
+	o := (^NS.Object)(event)
+	if intrinsics.objc_send(bool, o, "isKindOfClass:", intrinsics.objc_find_class("NSEvent")) &&
+	   intrinsics.objc_send(NS.UInteger, o, "type") == NS_KEY_DOWN {
+		k.key_code = u16(intrinsics.objc_send(u16, o, "keyCode"))
+		k.flags = u64(intrinsics.objc_send(NS.UInteger, o, "modifierFlags"))
+		k.is_repeat = intrinsics.objc_send(bool, o, "isARepeat")
 	}
-	s.in_key_down = true
-	s.pins += 1
-	defer {
-		s.pins -= 1
-		s.in_key_down = false
+	if v, ok := query_view(s); ok {
+		k.marked_at_entry = v.has_mark
 	}
+	return k
+}
+
+@(private)
+interpret :: proc(self: rawptr, event: rawptr) {
 	// One interpretation of one event. No parallel insertion, no second dispatch to
 	// super. The mutation guard is not held, so the client callbacks can run.
 	events := NS.Array.arrayWithObject(NS.id(event))
@@ -292,13 +302,72 @@ imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
 }
 
 @(private)
+imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s == nil || !s.inited || event == nil || s.busy > 0 || s.in_key_down {
+		return
+	}
+	if !routed(s) {
+		s.in_key_down = true
+		s.pins += 1
+		defer {
+			s.pins -= 1
+			s.in_key_down = false
+		}
+		interpret(self, event)
+		return
+	}
+	s.in_key_down = true
+	s.pins += 1
+	defer message_end(s)
+	saved := s.key
+	s.key = key_state_of(s, event)
+	defer {
+		s.key = saved
+		s.in_key_down = false
+	}
+	decision := Key_Route.Interpret
+	if s.route.key != nil {
+		decision = s.route.key(s.user, event, s.key)
+	}
+	switch decision {
+	case .Interpret:
+		interpret(self, event)
+	case .Consumed:
+	case .Next_Responder:
+		next := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "nextResponder")
+		if next != nil {
+			intrinsics.objc_send(nil, next, "keyDown:", (^NS.Object)(event))
+		}
+	}
+}
+
+// Command selectors, routed or not. Unrouted sessions keep the original path.
+@(private)
+native_command :: proc(s: ^Session, sel: rawptr, is_cancel: bool) {
+	if !routed(s) {
+		command(s, sel, is_cancel)
+		return
+	}
+	kind := Message_Kind.Cancel if is_cancel else Message_Kind.Command
+	if !message_begin(s, kind) {
+		return
+	}
+	defer message_end(s)
+	if route_deliver(s, Message{kind = kind, selector = sel, selected = MISSING, replacement = MISSING, key = s.key}) == .Session {
+		command(s, sel, is_cancel)
+	}
+}
+
+@(private)
 imp_cancel_operation :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
 	context = runtime.default_context()
 	s := bound_session(self)
 	if s == nil {
 		return
 	}
-	command(s, rawptr(sel), true)
+	native_command(s, rawptr(sel), true)
 }
 
 @(private)
@@ -309,76 +378,56 @@ imp_do_command :: proc "c" (self: rawptr, _: NS.SEL, sel: NS.SEL) {
 		return
 	}
 	is_cancel := sel == intrinsics.objc_find_selector("cancelOperation:")
-	command(s, rawptr(sel), is_cancel)
+	native_command(s, rawptr(sel), is_cancel)
 }
 
-// Rejects before any native allocation or conversion when the session cannot take
-// an edit, recording the same error the session transition would.
+// Insert and Mark. Rejects before any native allocation or conversion when the
+// session cannot take an edit, recording the error the session transition would.
 @(private)
-native_edit_ready :: proc(s: ^Session) -> bool {
-	if !s.inited {
-		s.last = .Not_Ready
-		return false
+native_edit :: proc(self: rawptr, kind: Message_Kind, str: rawptr, selected, repl: Range) {
+	s := bound_session(self)
+	if s == nil {
+		return
 	}
-	if s.busy > 0 {
-		s.last = .Busy
-		return false
+	if !message_begin(s, kind) {
+		return
 	}
-	return true
+	defer message_end(s)
+	allocator := s.allocator
+	s.busy += 1
+	utf8, err := ns_to_utf8(str, allocator)
+	s.busy -= 1
+	if err != .None {
+		s.last = err
+		return
+	}
+	outcome: Error
+	switch route_deliver(s, Message{kind = kind, text = string(utf8), selected = selected, replacement = repl, key = s.key}) {
+	case .Session:
+		if kind == .Mark {
+			outcome = mark_text(s, string(utf8), selected, repl)
+		} else {
+			outcome = insert_text(s, string(utf8), repl)
+		}
+	case .Handled, .Refused:
+		outcome = s.last
+	}
+	s.busy += 1
+	delete(utf8, allocator)
+	s.last = outcome
+	s.busy -= 1
 }
 
 @(private)
 imp_insert_text ::proc "c" (self: rawptr, _: NS.SEL, str: rawptr, repl: NS._NSRange) {
 	context = runtime.default_context()
-	s := bound_session(self)
-	if s == nil {
-		return
-	}
-	if !native_edit_ready(s) {
-		return
-	}
-	allocator := s.allocator
-	s.pins += 1
-	defer s.pins -= 1
-	s.busy += 1
-	utf8, err := ns_to_utf8(str, allocator)
-	s.busy -= 1
-	if err != .None {
-		s.last = err
-		return
-	}
-	outcome := insert_text(s, string(utf8), to_range(repl))
-	s.busy += 1
-	delete(utf8, allocator)
-	s.last = outcome
-	s.busy -= 1
+	native_edit(self, .Insert, str, MISSING, to_range(repl))
 }
 
 @(private)
 imp_set_marked_text :: proc "c" (self: rawptr, _: NS.SEL, str: rawptr, sel_range: NS._NSRange, repl: NS._NSRange) {
 	context = runtime.default_context()
-	s := bound_session(self)
-	if s == nil {
-		return
-	}
-	if !native_edit_ready(s) {
-		return
-	}
-	allocator := s.allocator
-	s.pins += 1
-	defer s.pins -= 1
-	s.busy += 1
-	utf8, err := ns_to_utf8(str, allocator)
-	s.busy -= 1
-	if err != .None {
-		s.last = err
-		return
-	}
-	outcome := mark_text(s, string(utf8), to_range(sel_range), to_range(repl))
-	s.busy += 1
-	delete(utf8, allocator)
-	s.last = outcome
-	s.busy -= 1
+	native_edit(self, .Mark, str, to_range(sel_range), to_range(repl))
 }
 
 @(private)
@@ -388,15 +437,43 @@ imp_unmark_text :: proc "c" (self: rawptr, _: NS.SEL) {
 	if s == nil {
 		return
 	}
-	unmark(s)
+	if !routed(s) {
+		unmark(s)
+		return
+	}
+	if !message_begin(s, .Unmark) {
+		return
+	}
+	defer message_end(s)
+	if route_deliver(s, Message{kind = .Unmark, selected = MISSING, replacement = MISSING, key = s.key}) == .Session {
+		unmark(s)
+	}
+}
+
+// The session bound to `view` if it may answer a native query now.
+@(private)
+query_session :: proc(view: rawptr) -> ^Session {
+	s := bound_session(view)
+	if s == nil || !s.inited || !query_permitted(s) {
+		return nil
+	}
+	return s
 }
 
 @(private)
 imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	context = runtime.default_context()
-	s := bound_session(self)
+	s := query_session(self)
 	if s == nil {
 		return missing_ns()
+	}
+	if s.route.snapshot != nil {
+		v, ok := s.route.snapshot(s.user)
+		if !ok {
+			return missing_ns()
+		}
+		selected, _ := view_ranges(v)
+		return from_range(selected)
 	}
 	return from_range(selected_range(s))
 }
@@ -404,9 +481,17 @@ imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 @(private)
 imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	context = runtime.default_context()
-	s := bound_session(self)
+	s := query_session(self)
 	if s == nil {
 		return missing_ns()
+	}
+	if s.route.snapshot != nil {
+		v, ok := s.route.snapshot(s.user)
+		if !ok {
+			return missing_ns()
+		}
+		_, marked := view_ranges(v)
+		return from_range(marked)
 	}
 	return from_range(marked_range(s))
 }
@@ -414,7 +499,15 @@ imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 @(private)
 imp_has_marked_text :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	context = runtime.default_context()
-	return has_marked_text(bound_session(self))
+	s := query_session(self)
+	if s == nil {
+		return false
+	}
+	if s.route.snapshot != nil {
+		v, ok := s.route.snapshot(s.user)
+		return ok && v.has_mark
+	}
+	return has_marked_text(s)
 }
 
 @(private)
@@ -423,11 +516,26 @@ imp_attributed_substring :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, a
 	if actual != nil {
 		actual^ = missing_ns()
 	}
-	s := bound_session(self)
+	s := query_session(self)
 	if s == nil {
 		return nil
 	}
-	str, act, ok := substring(s, to_range(r))
+	str: string
+	act: Range
+	ok: bool
+	if s.route.snapshot != nil {
+		v, vok := s.route.snapshot(s.user)
+		if !vok {
+			return nil
+		}
+		lo, hi, rok := range_to_bytes(v.text, to_range(r))
+		if !rok || lo == hi {
+			return nil
+		}
+		str, act, ok = v.text[lo:hi], to_range(r), true
+	} else {
+		str, act, ok = substring(s, to_range(r))
+	}
 	if !ok {
 		return nil
 	}
@@ -453,11 +561,22 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 	if actual != nil {
 		actual^ = missing_ns()
 	}
-	s := bound_session(self)
+	s := query_session(self)
 	if s == nil {
 		return {}
 	}
-	rc, act, ok := first_rect(s, to_range(r))
+	rc: Rect
+	act: Range
+	ok: bool
+	if s.route.snapshot != nil {
+		v, vok := s.route.snapshot(s.user)
+		if !vok {
+			return {}
+		}
+		rc, act, ok = view_first_rect(s, v, to_range(r))
+	} else {
+		rc, act, ok = first_rect(s, to_range(r))
+	}
 	if !ok {
 		return {}
 	}
@@ -470,9 +589,134 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 @(private)
 imp_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) -> NS.UInteger {
 	context = runtime.default_context()
-	s := bound_session(self)
+	s := query_session(self)
 	if s == nil {
 		return NS.UInteger(NOT_FOUND)
 	}
-	return NS.UInteger(index_for_point(s, Point{f64(p.x), f64(p.y)}))
+	point := Point{f64(p.x), f64(p.y)}
+	if s.route.snapshot != nil {
+		v, ok := s.route.snapshot(s.user)
+		if !ok || !text.finite(point.x) || !text.finite(point.y) {
+			return NS.UInteger(NOT_FOUND)
+		}
+		return NS.UInteger(view_index_for_point(s, v, point))
+	}
+	return NS.UInteger(index_for_point(s, point))
+}
+
+// ---------------------------------------------------------------------------------
+// Routed clients: key equivalents and the standard edit actions
+
+// `install` plus performKeyEquivalent:, copy:, cut:, paste:, selectAll:, undo: and redo:.
+install_routed :: proc(cls: NS.Class) -> Install_Error {
+	if e := install(cls); e != .None {
+		return e
+	}
+	ok := bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("performKeyEquivalent:"), auto_cast imp_equivalent, "B@:@"))
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("copy:"), auto_cast imp_copy, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("cut:"), auto_cast imp_cut, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("paste:"), auto_cast imp_paste, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("selectAll:"), auto_cast imp_select_all, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("undo:"), auto_cast imp_undo, "v@:@")) && ok
+	ok = bool(ObjC.class_addMethod(cls, intrinsics.objc_find_selector("redo:"), auto_cast imp_redo, "v@:@")) && ok
+	return .None if ok else .Method_Failed
+}
+
+// The superclass implementation below the class that owns ours. Window subclasses the
+// installed class again for transparency, so the object's class is not the owner.
+@(private)
+super_equivalent :: proc(self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
+	ours := rawptr(imp_equivalent)
+	for c := ObjC.object_getClass((ObjC.id)(self)); c != nil; c = ObjC.class_getSuperclass(c) {
+		super := ObjC.class_getSuperclass(c)
+		if super == nil {
+			break
+		}
+		if rawptr(ObjC.class_getMethodImplementation(c, sel)) == ours &&
+		   rawptr(ObjC.class_getMethodImplementation(super, sel)) != ours {
+			next := cast(proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool)rawptr(ObjC.class_getMethodImplementation(super, sel))
+			return next(self, sel, event)
+		}
+	}
+	return false
+}
+
+@(private)
+imp_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
+	context = runtime.default_context()
+	s := bound_session(self)
+	if s != nil && s.inited && event != nil && s.route.equivalent != nil {
+		window := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "window")
+		if window != nil && rawptr(intrinsics.objc_send(^NS.Object, window, "firstResponder")) == self {
+			if s.busy > 0 || s.delivering {
+				s.last = .Busy
+				return true
+			}
+			s.pins += 1
+			saved := s.key
+			s.key = key_state_of(s, event)
+			handled := s.route.equivalent(s.user, event, s.key)
+			s.key = saved
+			message_end(s)
+			if handled {
+				return true
+			}
+		}
+	}
+	return super_equivalent(self, sel, event)
+}
+
+@(private)
+native_action :: proc(self: rawptr, sel: NS.SEL, sender: rawptr, op: Edit_Op) {
+	s := bound_session(self)
+	if s != nil && s.inited && s.route.action != nil {
+		if !message_begin(s, .Command) {
+			return
+		}
+		handled := s.route.action(s.user, op)
+		message_end(s)
+		if handled {
+			return
+		}
+	}
+	next := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "nextResponder")
+	if next != nil {
+		intrinsics.objc_send(bool, next, "tryToPerform:with:", sel, (^NS.Object)(sender))
+	}
+}
+
+@(private)
+imp_copy :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Copy)
+}
+
+@(private)
+imp_cut :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Cut)
+}
+
+@(private)
+imp_paste :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Paste)
+}
+
+@(private)
+imp_select_all :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Select_All)
+}
+
+@(private)
+imp_undo :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Undo)
+}
+
+@(private)
+imp_redo :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	context = runtime.default_context()
+	native_action(self, sel, sender, .Redo)
 }

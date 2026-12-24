@@ -95,3 +95,10 @@ abandoned. The package registers no completion callback: Metal may run
 handlers on abandoned commands, so a handler could write into a freed owner.
 Its ticket ledger (region_blur/lifetime) and integer plan are free of
 platform imports so replay and proofs drive the production code.
+
+The text_field package is the one small editable field over ime: editing
+commands, clipboard, undo, painted-layout geometry and the slot that owns a
+view. It depends on ime, text and pasteboard, never on window or ui. Adding
+it to ime would force the pasteboard and a history on editors that keep their
+own storage; those use only the ime route, selector table and range helpers.
+Colour and glyphs stay in the host. Run `mise run verify:text-field`.
