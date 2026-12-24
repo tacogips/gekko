@@ -180,6 +180,7 @@ Hooks :: struct {
 	// Optional. Asked before the user closes this window or quits the application. Called on
 	// the main thread while Live, never after stop. Nil keeps AppKit's behavior.
 	close_request: proc(w: ^Window, user: rawptr, request: Close_Request) -> Close_Answer,
+	visibility: proc(w: ^Window, user: rawptr, visibility: Visibility),
 }
 
 // ---- failure and result ----------------------------------------------------
@@ -305,6 +306,7 @@ Backend :: struct {
 	modal_busy:   proc(b: ^Backend, w: ^Window) -> bool,
 	close_now:    proc(b: ^Backend, w: ^Window),
 	terminate:    proc(b: ^Backend, w: ^Window),
+	visibility:   proc(b: ^Backend, w: ^Window) -> Visibility,
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -370,4 +372,5 @@ Window :: struct {
 	stop_tick:        time.Tick, // monotonic origin captured at the first stop
 	stop_tick_set:    bool,
 	close:            Close_State, // unanswered close request (close_request.odin)
+	vis:           Visibility_State,
 }

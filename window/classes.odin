@@ -397,6 +397,7 @@ imp_occlusion :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) 
 		return
 	}
 	bd_occlusion(w)
+	window_visibility_poll(w, false)
 }
 
 imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
@@ -415,6 +416,7 @@ imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	}
 	bd_geometry_recheck(w)
 	window_geometry_changed(w)
+	window_visibility_poll(w, false)
 }
 
 // Effective focus is the window being key and the view being first responder.

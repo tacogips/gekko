@@ -87,6 +87,13 @@ Use gputest only in tests, replay tools and benchmarks. It owns the offscreen
 fixture, submission lifecycle, timestamps and completed pixel readback.
 Keep each fixture and resource at a stable address until release. Run
 `mise run test:gputest` for the lifecycle model, proofs and native checks.
+Its image helpers (render, read back, compare, describe) return RGBA bytes and
+text, so consumers need no readback code of their own.
+
+Rectangle and segment arithmetic lives in ui/areas.odin, which imports only
+base:intrinsics and accepts the consumer's own float rectangle types. Panel
+records live in shapes, which never imports ui. Run
+`mise run verify:draw-helpers`.
 
 The region_blur package depends only on gpu, metal and surface. Putting it
 in scene_paint would force text, bridge and window on every consumer. The

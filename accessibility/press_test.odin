@@ -1,3 +1,4 @@
+#+test
 package accessibility
 
 import "core:testing"

@@ -140,3 +140,7 @@ An opt-in, low-level facility for automating real native applications from a bac
 ## Close requests (`Hooks.close_request`)
 
 An opt-in hook lets the host allow, refuse or defer a user close and an application quit. The decisions are platform independent (`window/close_request.odin`) and run unchanged on the fake backend; `window/close_darwin.odin` holds `windowShouldClose:`, the application delegate and the native effects. A deferred quit is cancelled and `terminate:` is sent again once every window allowed it, never `NSTerminateLater`. Only Live windows with the hook are registered; `window_stop` unregisters them, so teardown is never blocked. The full design is `docs/migration/gekko-window-primitives.md`; checks are `mise run verify:close-request` (`tests/close_request`).
+
+## Visibility (`Hooks.visibility`)
+
+`window/visibility.odin` decides what the host hears from one backend sample, taken on occlusion and geometry notifications and on the health tick; Covered needs two ticks in a row. It runs unchanged on the fake backend, `window/visibility_darwin.odin` holds the AppKit mapping, and the design is `docs/migration/gekko-draw-helpers.md` (checks: `mise run verify:draw-helpers`).

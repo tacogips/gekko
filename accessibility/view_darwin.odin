@@ -51,7 +51,7 @@ foreign view_objc {
  bridge: ^Bridge,
  attachment: rawptr,
  original, subclass: NS.Class,
- items: [16]rawptr,
+ items: [MAX_ELEMENTS]rawptr,
  count: int,
  reading_children, reading_navigation: bool,
  implicit_children: bool,
@@ -209,7 +209,7 @@ foreign view_objc {
 @(private) native_publish :: proc(b: ^Bridge, generation: u64, boxes: []Checkbox) -> bool {
  s := cast(^View_State)bridge_state(b).native
  if s == nil {return false}
- items: [16]rawptr
+ items: [MAX_ELEMENTS]rawptr
  for box, i in boxes {
   items[i] = element_create(b, bridge_state(b).view, generation, box)
   if items[i] == nil {
@@ -223,8 +223,19 @@ foreign view_objc {
  s.count = len(boxes)
  if old_count > 0 || s.count > 0 {layout_changed(NSAccessibilityUnignoredAncestor(bridge_state(b).view), s)}
  for box, i in boxes {
+  if !box.selected {continue}
+  was := false
+  for old in bridge_state(b).boxes[:bridge_state(b).count] {if old.id == box.id {was = old.selected}}
+  if was {continue}
+  #partial switch box.role {
+  case .Menu_Item: post_notification(items[i], "AXMenuItemSelected")
+  case .Button:
+   if parent := NSAccessibilityUnignoredAncestor(bridge_state(b).view); parent != nil {post_notification(parent, "AXSelectedChildrenChanged")}
+  }
+ }
+ for box, i in boxes {
   for old in bridge_state(b).boxes[:bridge_state(b).count] {
-   if old.id == box.id && old.checked != box.checked {post_notification(items[i], "AXValueChanged"); break}
+   if old.id == box.id && box.role == .Checkbox && old.checked != box.checked {post_notification(items[i], "AXValueChanged"); break}
   }
  }
  return true

@@ -79,7 +79,16 @@ element_state :: proc(self: rawptr) -> ^Element_State {
 @(private)
 element_role :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
- return intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSString")), "stringWithUTF8String:", cstring("AXCheckBox"))
+ s := element_state(self)
+ name: cstring = "AXCheckBox"
+ if s != nil {
+  switch s.box.role {
+  case .Checkbox:
+  case .Menu_Item: name = "AXMenuItem"
+  case .Button: name = "AXButton"
+  }
+ }
+ return intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSString")), "stringWithUTF8String:", name)
 }
 @(private)
 element_label :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
@@ -92,7 +101,7 @@ element_label :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
 element_value :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
  s := element_state(self)
- if s == nil {return nil}
+ if s == nil || s.box.role != .Checkbox {return nil}
  return intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSNumber")), "numberWithInt:", i32(s.box.checked))
 }
 @(private)
@@ -100,6 +109,12 @@ element_enabled :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
  context = runtime.default_context()
  s := element_state(self)
  return s != nil && s.bridge != nil && s.box.enabled
+}
+@(private)
+element_selected :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
+ context = runtime.default_context()
+ s := element_state(self)
+ return s != nil && s.bridge != nil && s.box.selected
 }
 @(private)
 element_parent :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
@@ -147,6 +162,7 @@ element_class :: proc() -> NS.Class {
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityLabel"), auto_cast element_label, "@@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityValue"), auto_cast element_value, "@@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isAccessibilityEnabled"), auto_cast element_enabled, "B@:")) && ok
+ ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isAccessibilitySelected"), auto_cast element_selected, "B@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityParent"), auto_cast element_parent, "@@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityFrame"), auto_cast element_frame_imp, "{CGRect={CGPoint=dd}{CGSize=dd}}@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityPerformPress"), auto_cast element_press_imp, "B@:")) && ok

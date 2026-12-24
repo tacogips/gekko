@@ -55,7 +55,7 @@ window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: 
 	w.b = b
 	w.ctx = context
 	w.phase = .New
-	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) {
+	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) || !visibility_backend_ok(b, config, hooks) {
 		w.failure = .Bad_Config
 		w.phase = .Closed
 		return false

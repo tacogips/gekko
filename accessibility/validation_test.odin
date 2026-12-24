@@ -1,3 +1,4 @@
+#+test
 #+build darwin
 package accessibility
 
@@ -43,4 +44,29 @@ checkbox_snapshot_equality :: proc(t: ^testing.T) {
  changed = base; changed.height += 1; testing.expect(t, !same_checkbox(base, changed))
  changed = base; changed.checked = false; testing.expect(t, !same_checkbox(base, changed))
  changed = base; changed.enabled = false; testing.expect(t, !same_checkbox(base, changed))
+}
+
+@(test)
+element_role_validation :: proc(t: ^testing.T) {
+ row := Element{name="Row", width=12, height=18, role=.Menu_Item, selected=true, enabled=false}
+ testing.expect(t, valid_checkbox(row))
+ row.role = .Button
+ testing.expect(t, valid_checkbox(row))
+ bad := row; bad.checked = true
+ testing.expect(t, !valid_checkbox(bad))
+ bad = row; bad.role = .Menu_Item; bad.checked = true
+ testing.expect(t, !valid_checkbox(bad))
+ bad = row; bad.role = .Checkbox
+ testing.expect(t, !valid_checkbox(bad))
+ bad.selected = false; bad.checked = true
+ testing.expect(t, valid_checkbox(bad))
+ bad = row; bad.role = Role(3)
+ testing.expect(t, !valid_checkbox(bad))
+}
+
+@(test)
+element_snapshot_sees_role_and_selection :: proc(t: ^testing.T) {
+ base := Element{id=7, name="One", width=3, height=4, enabled=true, role=.Menu_Item}
+ changed := base; changed.role = .Button; testing.expect(t, !same_checkbox(base, changed))
+ changed = base; changed.selected = true; testing.expect(t, !same_checkbox(base, changed))
 }

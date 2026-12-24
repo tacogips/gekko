@@ -143,6 +143,9 @@ per window and route the content only the events a `Reply` does not consume.
 Apply a reply in this order: restore focus, act on `chosen`, act on `target`,
 then pass the event on. See `popup/consumer` for a nested menu and
 `docs/migration/gekko-popup.md` for the rules. Run `mise run verify:popup`.
+Draw the panel with `shapes.panel_records`, publish rows as
+`accessibility.Element` with role `.Menu_Item` or `.Button`, and use
+`ui.area_contains` and its neighbours for half-open rectangle arithmetic.
 
 ```odin
 placed, ok := popup.place(trigger, {264, popup.list_height(SPEC, n)}, window_rect, {gap = 4, inset = 8, scale = scale})
@@ -201,6 +204,22 @@ quit the application. Without it, nothing changes. The hook answers
 See the [unsaved-text example](tests/close_request/consumer/main.odin) and run
 `mise run verify:close-request`. It never shows a window, and simulates sheets
 and modal windows.
+
+### Visibility
+
+Set `Hooks.visibility` to hear when a window stops being seen. It reports
+`.Visible`, `.Covered` (on screen, but nothing can be seen) and `.Hidden`
+(ordered out, minimised, or the application is hidden), only on change, only
+while Live, never after stop and never inside another hook. A window is
+assumed Visible until a sample says otherwise. Covered is told after two health
+ticks in a row. Without the hook nothing is sampled; unattended windows ignore
+it. With a popup, call `popup.interrupt(&owner, .Hide)` on `.Hidden` and do
+nothing on `.Covered`. `window/keys.odin` names the macOS virtual key codes
+(`window.KEY_ESCAPE`); a code is a key position, not the letter typed.
+
+See the [menu example](tests/draw_helpers/consumer/main.odin) and run
+`mise run verify:draw-helpers`. It shows a window without activating the
+application.
 
 ## Native file sheet
 

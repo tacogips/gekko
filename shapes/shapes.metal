@@ -126,6 +126,12 @@ fragment float4 shape_fragment(VertexOut in [[stage_in]]) {
     case 4: // arc: a = cx, cy, radius, half width; b = start, sweep
         cov = arc_coverage(p, in.a.xy, in.a.z, in.a.w, in.b.x, in.b.y);
         break;
+    case 5: { // panel shadow: b = shadow rect, a = radius, falloff, offset from the panel
+        float d = rrect_distance(p, in.b, in.a.x);
+        float panel = rrect_distance(p + in.a.zw, in.b, in.a.x);
+        cov = (1.0 - smoothstep(-in.a.y, in.a.y, d)) * (1.0 - clamp(0.5 - panel, 0.0, 1.0));
+        break;
+    }
     default:
         break;
     }

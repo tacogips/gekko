@@ -138,8 +138,14 @@ description = "Verify anchored popup placement, event ownership and row selectio
 depends = ["build:raven"]
 run = "python -B popup/check.py"
 
+[tasks."verify:draw-helpers"]
+description = "Verify area arithmetic, panel pixels, window visibility, key names, popup row roles and image comparison: Lean, checked and speed tests, native example and mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/draw_helpers/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -161,6 +167,7 @@ run = [
   ".raven/raven quint check ui/scene.qnt",
   "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
   ".raven/raven lean prove ui/Geometry.lean",
+  ".raven/raven lean prove ui/Areas.lean",
 ]
 
 [tasks."verify:scene"]
@@ -339,6 +346,7 @@ production_deps image_codec/consumer --require image_codec --forbid gpu --forbid
 production_deps image_codec/texture --require image_codec --require images --require gpu --forbid window --forbid ui --forbid text
 production_deps popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
 production_deps popup/consumer --require popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
+production_deps tests/draw_helpers/consumer --require window --require shapes --require popup --require accessibility --forbid bridge --forbid scene_paint --forbid gputest
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"

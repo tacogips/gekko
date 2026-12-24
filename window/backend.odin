@@ -39,6 +39,7 @@ appkit_backend := Backend {
 	modal_busy   = ak_modal_busy,
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
+	visibility   = ak_visibility,
 }
 
 // ---- resident variant ------------------------------------------------------------------
@@ -71,6 +72,7 @@ resident_backend := Backend {
 	modal_busy   = ak_modal_busy,
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
+	visibility   = ak_visibility,
 	update       = ak_update,
 }
 
@@ -150,6 +152,7 @@ retained_backend := Backend {
 	modal_busy   = ak_modal_busy,
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
+	visibility   = ak_visibility,
 }
 
 // Ordinary detach first (delegates off, tracking removed, delegate ivar nil),
@@ -754,6 +757,7 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if !w.native_state.bound {return}
 	window_health_tick(w)
 	bd_health_recheck(w)
+	window_visibility_poll(w, true)
 }
 
 // ---- frame ---------------------------------------------------------------------

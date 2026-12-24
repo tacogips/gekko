@@ -9,13 +9,24 @@ import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import win "../window"
 
-// Checkbox describes a top-left-origin rectangle in view points.
-Checkbox :: struct {
+MAX_ELEMENTS :: 64
+
+Role :: enum u8 {
+ Checkbox, // AXCheckBox; the value is checked
+ Menu_Item, // AXMenuItem: a row of a menu
+ Button, // AXButton: a row or control of any other popup
+}
+
+// Element describes a top-left-origin rectangle in view points.
+Element :: struct {
  id: u64,
  name: string,
  x, y, width, height: f64,
  checked, enabled: bool,
+ role: Role,
+ selected: bool, // the highlighted row; not for Checkbox
 }
+Checkbox :: Element
 
 // Bridge must remain at a stable address from attach until detach. All calls
 // are main-thread only. Detach in the window close hook while its view is live.
@@ -32,7 +43,7 @@ Bridge_State :: struct {
  has_snapshot: bool,
  generation: u64,
  count: int,
- boxes: [16]Checkbox,
+ boxes: [MAX_ELEMENTS]Element,
  queue: Press_Queue,
  allocator: runtime.Allocator,
 }
@@ -94,12 +105,13 @@ valid_checkbox :: proc(c: Checkbox) -> bool {
  for v in ([4]f64{c.x, c.y, c.width, c.height}) {
   if math.is_nan(v) || math.is_inf(v) {return false}
  }
+ if c.role > max(Role) || c.role == .Checkbox && c.selected || c.role != .Checkbox && c.checked {return false}
  return c.width > 0 && c.height > 0
 }
 
 @(private)
 same_checkbox :: proc(a, b: Checkbox) -> bool {
- return a.id == b.id && a.name == b.name && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.checked == b.checked && a.enabled == b.enabled
+ return a.id == b.id && a.name == b.name && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.checked == b.checked && a.enabled == b.enabled && a.role == b.role && a.selected == b.selected
 }
 
 // publish copies its inputs. A failed publication leaves the previous snapshot
@@ -117,7 +129,7 @@ publish :: proc(b: ^Bridge, generation: u64, boxes: []Checkbox) -> bool {
  }
  bridge_state(b).busy = true
  defer bridge_state(b).busy = false
- candidate: [16]Checkbox
+ candidate: [MAX_ELEMENTS]Element
  copied := 0
  defer {for i in 0..<copied {delete(candidate[i].name, bridge_state(b).allocator)}}
  for c, i in boxes {

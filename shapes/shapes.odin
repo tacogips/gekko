@@ -40,6 +40,7 @@ Shape :: enum u32 {
 	Round_Line = 2,
 	Butt_Line = 3,
 	Arc    = 4,
+	Shadow = 5,
 }
 
 // Single owner. The renderer outlives this painter. Retire every frame

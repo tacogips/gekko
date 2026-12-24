@@ -78,6 +78,8 @@ Fake :: struct {
 	modal:           bool, // a sheet or modal window is up
 	foreign_delegate: bool, // the application already has its own delegate
 	exits:           int, // terminate requests that were allowed to end the process
+	visibility:      Visibility, // sampled for Hooks.visibility
+	visibility_samples: int,
 	user:            rawptr, // free for the test or replay driver
 }
 
@@ -251,6 +253,11 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		close_now = proc(b: ^Backend, w: ^Window) {
 			fake_note(fake_of(b), .Close_Now)
 			window_native_closed(w)
+		},
+		visibility = proc(b: ^Backend, w: ^Window) -> Visibility {
+			f := fake_of(b)
+			f.visibility_samples += 1
+			return f.visibility
 		},
 		terminate = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)

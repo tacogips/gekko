@@ -31,6 +31,17 @@ right, bottom. Supply straight RGBA in [0,1]. Set `meta.x` to the numeric
 | Border | corner radius, inner stroke width | rectangle edges |
 | Round_Line, Butt_Line | start x, start y, end x, end y | half width |
 | Arc | center x, center y, radius, half width | start angle, sweep in radians |
+| Shadow | corner radius, falloff half width, offset x, offset y | shadow rectangle edges |
+
+## Panels
+
+`panel_records` turns a `Panel` (rectangle, radius, border, fill, border
+color and optional `Drop_Shadow`) in logical points into at most three records:
+shadow, fill, border. Outer edges and the border width land on device pixels at
+any scale. The panel is cut out of its own shadow, so a translucent panel is
+not darkened by it. Append the records to the same list as other shapes, then
+`upload` and `emit` as usual. The shadow falloff is a smoothstep, not a
+Gaussian. Colors and sizes always come from the caller.
 
 Run `mise run test:shapes` on macOS. Lean checks the integer span and growth
 bounds. The native test checks the storage and shader ABI through a nonzero
