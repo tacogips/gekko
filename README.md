@@ -25,6 +25,10 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.
+- [`image_codec`](docs/migration/gekko-image-codec.md) probes, decodes and
+  encodes images within stated limits, without Metal. See the
+  [consumer example](image_codec/consumer/main.odin) and run
+  `mise run verify:image-codec`.
 - A toolkit can build reusable controls, editing surfaces and interaction
   policies on top. Applications choose their own components and data model.
   Neither a toolkit nor a specific application is required to use Gekko.
@@ -129,6 +133,21 @@ abandon the command. See the
 [design](docs/migration/gekko-region-blur.md). Run
 `mise run verify:region-blur` for Lean, Quint replay, readback against a CPU
 oracle and mutation controls. Presentation in a visible window is not tested.
+
+## Popups
+
+Use `popup` for anchored popups, menus and popovers. It decides where a popup
+goes (`place`), which popup owns a press or key (`Owner`), and which menu row
+is selected (`List`). It draws nothing and holds no strings. Keep one `Owner`
+per window and route the content only the events a `Reply` does not consume.
+Apply a reply in this order: restore focus, act on `chosen`, act on `target`,
+then pass the event on. See `popup/consumer` for a nested menu and
+`docs/migration/gekko-popup.md` for the rules. Run `mise run verify:popup`.
+
+```odin
+placed, ok := popup.place(trigger, {264, popup.list_height(SPEC, n)}, window_rect, {gap = 4, inset = 8, scale = scale})
+menu, err := popup.open(&popups, {id = MENU, rect = placed.rect, focus = focus, claim_press = true})
+```
 
 ## AppKit text input
 
