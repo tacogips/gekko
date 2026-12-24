@@ -7,7 +7,7 @@ import NS "core:sys/darwin/Foundation"
 ak_visibility :: proc(b: ^Backend, w: ^Window) -> Visibility {
 	win := w.native_state.window
 	if win == nil {
-		return .Visible
+		return .Hidden
 	}
 	if !intrinsics.objc_send(bool, win, "isVisible") || intrinsics.objc_send(bool, win, "isMiniaturized") {
 		return .Hidden

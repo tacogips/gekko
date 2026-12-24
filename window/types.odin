@@ -181,6 +181,11 @@ Hooks :: struct {
 	// the main thread while Live, never after stop. Nil keeps AppKit's behavior.
 	close_request: proc(w: ^Window, user: rawptr, request: Close_Request) -> Close_Answer,
 	visibility: proc(w: ^Window, user: rawptr, visibility: Visibility),
+	// Optional. One call per display frame after frame_clock_start, only while the window is
+	// Visible, never after stop, pause or close. True asks for the next frame, false stops.
+	frame_tick: proc(w: ^Window, user: rawptr, tick: Frame_Tick) -> bool,
+	// Optional. The system's reduce-motion setting changed. Read it with reduced_motion.
+	reduce_motion: proc(w: ^Window, user: rawptr, reduced: bool),
 }
 
 // ---- failure and result ----------------------------------------------------
@@ -307,6 +312,10 @@ Backend :: struct {
 	close_now:    proc(b: ^Backend, w: ^Window),
 	terminate:    proc(b: ^Backend, w: ^Window),
 	visibility:   proc(b: ^Backend, w: ^Window) -> Visibility,
+	// Makes (true) or removes (false) the native frame source. Required with visibility when
+	// Hooks.frame_tick is set. False: no source could be made.
+	frame_clock:  proc(b: ^Backend, w: ^Window, on: bool) -> bool,
+	reduce_motion: proc(b: ^Backend, w: ^Window) -> bool, // required when Hooks.reduce_motion is set
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -373,4 +382,6 @@ Window :: struct {
 	stop_tick_set:    bool,
 	close:            Close_State, // unanswered close request (close_request.odin)
 	vis:           Visibility_State,
+	clock:         Clock_State,
+	motion:        Motion_State,
 }

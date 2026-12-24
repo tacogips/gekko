@@ -55,7 +55,8 @@ window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: 
 	w.b = b
 	w.ctx = context
 	w.phase = .New
-	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) || !visibility_backend_ok(b, config, hooks) {
+	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) || !visibility_backend_ok(b, config, hooks) ||
+	   !clock_backend_ok(b, config, hooks) || !motion_backend_ok(b, config, hooks) {
 		w.failure = .Bad_Config
 		w.phase = .Closed
 		return false
@@ -129,6 +130,7 @@ window_init_hook :: proc(w: ^Window) -> bool {
 		return false
 	}
 	w.init_entered = true
+	window_motion_seed(w)
 	if w.hooks.init != nil {
 		native := w.b.native(w.b, w)
 		renderer := w.b.renderer(w.b, w)
@@ -260,6 +262,7 @@ window_stop :: proc(w: ^Window, reason: Reason) {
 		w.phase = .Stopping
 	}
 	w.callbacks = false
+	window_frame_clock_end(w) // before native teardown: no tick after stop
 	w.b.quiesce(w.b, w)
 	if w.loop_active {
 		w.stop_count += 1

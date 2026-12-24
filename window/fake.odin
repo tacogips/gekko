@@ -29,6 +29,8 @@ Fake_Op :: enum u8 {
 	Update,
 	Close_Now,
 	Terminate,
+	Clock_On,
+	Clock_Off,
 }
 
 Ledger_Entry :: struct {
@@ -80,6 +82,10 @@ Fake :: struct {
 	exits:           int, // terminate requests that were allowed to end the process
 	visibility:      Visibility, // sampled for Hooks.visibility
 	visibility_samples: int,
+	reduced_motion:  bool, // scripted system setting
+	fail_clock:      bool,
+	clock_id:        int, // the live frame source, zero for none
+	clock_ids:       int, // sources made so far
 	user:            rawptr, // free for the test or replay driver
 }
 
@@ -259,6 +265,19 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			f.visibility_samples += 1
 			return f.visibility
 		},
+		frame_clock = proc(b: ^Backend, w: ^Window, on: bool) -> bool {
+			f := fake_of(b)
+			if on && f.fail_clock {
+				return false
+			}
+			fake_note(f, .Clock_On if on else .Clock_Off)
+			f.clock_ids += int(on)
+			f.clock_id = f.clock_ids if on else 0
+			return true
+		},
+		reduce_motion = proc(b: ^Backend, w: ^Window) -> bool {
+			return fake_of(b).reduced_motion
+		},
 		terminate = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)
 			fake_note(f, .Terminate)
@@ -296,4 +315,10 @@ fake_pop_tokens :: proc(f: ^Fake, w: ^Window) {
 // Completes one outstanding submission as the Metal completion thread would.
 fake_complete :: proc(w: ^Window, ok: bool) {
 	gpu_record(&w.gpu, ok, "" if ok else "fake GPU error")
+}
+
+// One frame of fake source `id` at a scripted time. As on AppKit, a source that was removed
+// reaches nobody, even if a newer one exists. True if the host heard a tick.
+fake_frame :: proc(w: ^Window, f: ^Fake, id: int, now_us, interval_us: i64) -> bool {
+	return id != 0 && id == f.clock_id && window_frame_tick(w, now_us, interval_us)
 }

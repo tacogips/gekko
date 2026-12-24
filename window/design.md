@@ -144,3 +144,7 @@ An opt-in hook lets the host allow, refuse or defer a user close and an applicat
 ## Visibility (`Hooks.visibility`)
 
 `window/visibility.odin` decides what the host hears from one backend sample, taken on occlusion and geometry notifications and on the health tick; Covered needs two ticks in a row. It runs unchanged on the fake backend, `window/visibility_darwin.odin` holds the AppKit mapping, and the design is `docs/migration/gekko-draw-helpers.md` (checks: `mise run verify:draw-helpers`).
+
+## Motion (`Hooks.frame_tick`, `Hooks.reduce_motion`, `current_visibility`)
+
+`window/frame_clock.odin` and `window/reduce_motion.odin` decide, without Apple imports, when a native frame source exists and what the host hears; they run unchanged on the fake backend. `window/frame_clock_darwin.odin` holds the window's `CADisplayLink` (macOS 14) and `window/reduce_motion_darwin.odin` the setting and its workspace notification. The stop gate ends the clock before `quiesce`. The design is `docs/migration/gekko-motion.md` (checks: `mise run verify:motion`).

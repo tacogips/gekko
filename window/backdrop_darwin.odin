@@ -39,6 +39,7 @@ bd_material_supported :: proc() -> bool {
 	return true
 }
 
+// Kept for Bukko's canvas_window until it moves to current_visibility.
 bd_sample_visible :: proc(w: ^Window) -> bool {
 	win := w.native_state.window
 	if win == nil {return false}

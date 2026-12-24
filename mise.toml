@@ -144,8 +144,15 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/draw_helpers/check.py"
 
+[tasks."verify:motion"]
+description = "Verify the frame clock, the reduce-motion setting and the visibility sample: vet output, checked and speed tests, native scenarios on a nonactivating window and mutation controls"
+depends = ["build:raven"]
+wait_for = ["verify:draw-helpers", "verify:window-capture"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/motion/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -347,6 +354,7 @@ production_deps image_codec/texture --require image_codec --require images --req
 production_deps popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
 production_deps popup/consumer --require popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
 production_deps tests/draw_helpers/consumer --require window --require shapes --require popup --require accessibility --forbid bridge --forbid scene_paint --forbid gputest
+production_deps tests/motion/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui --forbid popup
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"
@@ -406,6 +414,8 @@ odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:
 [tasks."verify:window-capture"]
 description = "Verify window capture layout, lifecycle models and native readback"
 depends = ["build:raven"]
+# Its window covers the draw-helpers example, which fails when it hears Covered.
+wait_for = ["verify:draw-helpers"]
 run = "python -B tests/window_capture/check.py"
 
 [tasks."verify:accessibility"]

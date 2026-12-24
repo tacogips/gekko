@@ -221,6 +221,29 @@ See the [menu example](tests/draw_helpers/consumer/main.odin) and run
 `mise run verify:draw-helpers`. It shows a window without activating the
 application.
 
+### Current visibility, reduce motion and the frame clock
+
+`window.current_visibility(w)` samples what can be seen right now.
+`!= .Visible` means do not draw or animate. It is `.Hidden` for a nil, closed
+or unattended window, and unlike the hook it does not debounce `.Covered`.
+
+`window.reduced_motion(w)` is the system's *Reduce motion* setting, and
+`Hooks.reduce_motion` tells a change. It reads true when unknown and in
+unattended windows.
+
+`Hooks.frame_tick` with `window.frame_clock_start` gives one call per display
+frame, on the main thread, following the window from display to display.
+The hook answers true to get another frame. No tick arrives while the window
+is hidden, covered or minimised, or after `frame_clock_pause`,
+`frame_clock_stop` or close. Paused and hidden time does not count, and one
+tick adds at most 100 ms. **The clock needs macOS 14, and
+`frame_clock_start` returns false when it cannot run: show the end state at
+once then.**
+
+See the [glide example](tests/motion/consumer/main.odin) and run
+`mise run verify:motion`. The full contract is in
+[docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
+
 ## Native file sheet
 
 `dialogs/file_sheet` attaches one nonblocking single-file chooser to a

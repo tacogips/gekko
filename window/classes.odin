@@ -297,6 +297,8 @@ window_delegate_class :: proc() -> NS.Class {
 	ok = add(c, "windowDidDeminiaturize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidEndLiveResize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidChangeOcclusionState:", auto_cast imp_occlusion) && ok
+	ok = add(c, FRAME_TICK_SEL, auto_cast imp_frame_tick) && ok
+	ok = add(c, OPTIONS_SEL, auto_cast imp_display_options) && ok
 	if !ok {
 		ObjC.objc_disposeClassPair(c)
 		return nil
@@ -398,6 +400,7 @@ imp_occlusion :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) 
 	}
 	bd_occlusion(w)
 	window_visibility_poll(w, false)
+	window_frame_clock_sync(w)
 }
 
 imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
@@ -417,6 +420,7 @@ imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	bd_geometry_recheck(w)
 	window_geometry_changed(w)
 	window_visibility_poll(w, false)
+	window_frame_clock_sync(w)
 }
 
 // Effective focus is the window being key and the view being first responder.

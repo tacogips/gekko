@@ -47,3 +47,13 @@ window_visibility_poll :: proc(w: ^Window, tick: bool) {
 	context = w.ctx
 	w.hooks.visibility(w, w.user, now)
 }
+
+// What can be seen of the window right now, sampled on the main thread; valid from the init
+// hook through close. Hidden for a nil, closed or unattended window. `== .Visible` answers
+// "should this window draw or animate?". Unlike the hook, Covered is not debounced.
+current_visibility :: proc(w: ^Window) -> Visibility {
+	if w == nil || w.b == nil || w.b.visibility == nil || w.config.unattended || w.phase == .New || w.phase == .Closed {
+		return .Hidden
+	}
+	return w.b.visibility(w.b, w)
+}

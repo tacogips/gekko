@@ -40,6 +40,8 @@ appkit_backend := Backend {
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
 	visibility   = ak_visibility,
+	frame_clock  = ak_frame_clock,
+	reduce_motion = ak_reduce_motion,
 }
 
 // ---- resident variant ------------------------------------------------------------------
@@ -73,6 +75,8 @@ resident_backend := Backend {
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
 	visibility   = ak_visibility,
+	frame_clock  = ak_frame_clock,
+	reduce_motion = ak_reduce_motion,
 	update       = ak_update,
 }
 
@@ -153,6 +157,8 @@ retained_backend := Backend {
 	close_now    = ak_close_now,
 	terminate    = ak_terminate,
 	visibility   = ak_visibility,
+	frame_clock  = ak_frame_clock,
+	reduce_motion = ak_reduce_motion,
 }
 
 // Ordinary detach first (delegates off, tracking removed, delegate ivar nil),
@@ -465,6 +471,9 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 			ns.view->addTrackingArea(area)
 		}
 		ns.window->setDelegate((^AK.WindowDelegate)(del))
+		if !w.config.unattended {
+			ak_motion_observe(w, true)
+		}
 		if !bd_verify_install(w) {
 			return false
 		}
@@ -565,6 +574,9 @@ ak_quiesce :: proc(b: ^Backend, w: ^Window) {
 // Delegates off, tracking removed, backlinks cleared; the view is unbound at release.
 ak_detach :: proc(b: ^Backend, w: ^Window) {
 	ak_quit_detach(w)
+	if !w.config.unattended {
+		ak_motion_observe(w, false)
+	}
 	ns := &w.native_state
 	if ns.window != nil {
 		ns.window->setDelegate(nil)
@@ -758,6 +770,8 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	window_health_tick(w)
 	bd_health_recheck(w)
 	window_visibility_poll(w, true)
+	window_motion_poll(w)
+	window_frame_clock_sync(w)
 }
 
 // ---- frame ---------------------------------------------------------------------

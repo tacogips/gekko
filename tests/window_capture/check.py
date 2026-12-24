@@ -24,10 +24,10 @@ def main():
             print(message, flush=True)
             print(message, file=output, flush=True)
 
-        def run(name, args, timeout=300, env=None, expect_failure=False, cwd=None):
+        def run(name, args, timeout=300, env=None, expect_failure=False):
             say(f'[{name}] $ ' + ' '.join(map(str, args)))
             proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
-                                    env=env, cwd=cwd)
+                                    env=env)
             try:
                 code = proc.wait(timeout=timeout)
             except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
@@ -102,14 +102,14 @@ def main():
             model = str(ROOT / 'window/capture/lifecycle.qnt')
             run('quint-verify', [str(ROOT / '.raven/raven'), 'quint', 'verify', model,
                                  '--backend', 'tlc', '--max-steps', '10', '--invariant', 'safe',
-                                 '--server-endpoint', f'localhost:{port}'], env=env, timeout=900, cwd=evidence.resolve())
+                                 '--server-endpoint', f'localhost:{port}'], env=env, timeout=900)
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
             declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)
             if set(declared) != set(witnesses) or len(declared) != len(witnesses):
                 raise RuntimeError('Quint witnesses and replay inventory differ')
             for name in witnesses:
-                run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env, cwd=evidence.resolve())
+                run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env)
             run('consumer', ['.raven/window-capture-probe'], timeout=30, env=env)
             run('consumer-disabled', ['.raven/window-capture-probe', '--disabled'], timeout=30, env=env)
             run('consumer-unread', ['.raven/window-capture-probe', '--unread'], timeout=30, env=env)
