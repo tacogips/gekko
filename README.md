@@ -25,6 +25,10 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.
+- [`image_codec`](docs/migration/gekko-image-codec.md) probes, decodes and
+  encodes images within stated limits, without Metal. See the
+  [consumer example](image_codec/consumer/main.odin) and run
+  `mise run verify:image-codec`.
 - A toolkit can build reusable controls, editing surfaces and interaction
   policies on top. Applications choose their own components and data model.
   Neither a toolkit nor a specific application is required to use Gekko.

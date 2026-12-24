@@ -95,3 +95,11 @@ abandoned. The package registers no completion callback: Metal may run
 handlers on abandoned commands, so a handler could write into a freed owner.
 Its ticket ledger (region_blur/lifetime) and integer plan are free of
 platform imports so replay and proofs drive the production code.
+
+The image_codec package is bounded image probe, decode and encode over ImageIO
+and CoreGraphics. It never imports gpu, metal, window or images, so a headless
+worker can use it. Everything decided from the bytes alone (framing, limits,
+size plan, PNG stream check) lives in image_codec/container, which imports no
+Apple framework. image_codec/texture is the only bridge to a Metal texture. It
+looks framework keys up with dlsym, so it can be linked beside packages that
+still declare them. Run `mise run verify:image-codec`.

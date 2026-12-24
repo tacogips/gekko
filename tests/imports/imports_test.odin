@@ -9,6 +9,9 @@ import _ "../../atlas"
 import _ "../../bridge"
 import _ "../../dialogs"
 import _ "../../gpu"
+import image_codec "../../image_codec"
+import _ "../../image_codec/container"
+import _ "../../image_codec/texture"
 import _ "../../images"
 import _ "../../ime"
 import _ "../../layout"
@@ -27,4 +30,5 @@ import _ "../../window"
 @(test)
 default_imports :: proc(t: ^testing.T) {
 	testing.expect(t, !surface.SURFACE_TEST_HOOKS)
+	testing.expect(t, !image_codec.IMAGE_CODEC_TEST_HOOKS)
 }
