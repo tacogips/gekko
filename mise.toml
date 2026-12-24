@@ -133,8 +133,13 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B region_blur/check.py"
 
+[tasks."verify:popup"]
+description = "Verify anchored popup placement, event ownership and row selection: Lean rows, Quint replay, checked and speed tests, consumer and mutation controls"
+depends = ["build:raven"]
+run = "python -B popup/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:popup"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -290,7 +295,7 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable popup
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
@@ -320,6 +325,8 @@ production_deps images --require metal --forbid window
 production_deps region_blur --require gpu --require surface --require region_blur/lifetime --forbid window --forbid ui --forbid bridge --forbid text --forbid scene_paint --forbid gputest
 production_deps region_blur/lifetime --forbid gpu --forbid metal --forbid surface
 production_deps region_blur/consumer --require region_blur --require surface --forbid window --forbid ui --forbid bridge --forbid scene_paint
+production_deps popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
+production_deps popup/consumer --require popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"

@@ -95,3 +95,9 @@ abandoned. The package registers no completion callback: Metal may run
 handlers on abandoned commands, so a handler could write into a freed owner.
 Its ticket ledger (region_blur/lifetime) and integer plan are free of
 platform imports so replay and proofs drive the production code.
+
+The popup package imports only core:math and depends on no other Gekko package.
+It does not use ui or window: hosts without a ui.Window also need it, and its
+rectangles are f64. Hosts keep key codes and map window pointer events with an
+explicit switch. Run `mise run verify:popup` for its proofs, model replay,
+tests and mutation controls.

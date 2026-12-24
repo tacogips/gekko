@@ -130,6 +130,21 @@ abandon the command. See the
 `mise run verify:region-blur` for Lean, Quint replay, readback against a CPU
 oracle and mutation controls. Presentation in a visible window is not tested.
 
+## Popups
+
+Use `popup` for anchored popups, menus and popovers. It decides where a popup
+goes (`place`), which popup owns a press or key (`Owner`), and which menu row
+is selected (`List`). It draws nothing and holds no strings. Keep one `Owner`
+per window and route the content only the events a `Reply` does not consume.
+Apply a reply in this order: restore focus, act on `chosen`, act on `target`,
+then pass the event on. See `popup/consumer` for a nested menu and
+`docs/migration/gekko-popup.md` for the rules. Run `mise run verify:popup`.
+
+```odin
+placed, ok := popup.place(trigger, {264, popup.list_height(SPEC, n)}, window_rect, {gap = 4, inset = 8, scale = scale})
+menu, err := popup.open(&popups, {id = MENU, rect = placed.rect, focus = focus, claim_press = true})
+```
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
