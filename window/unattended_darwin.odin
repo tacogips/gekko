@@ -47,6 +47,9 @@ unattended_backend := Backend {
 	frame_attach = ak_unattended_attach,
 	frame_commit = ak_frame_commit,
 	frame_abandon = ak_frame_abandon,
+	modal_busy   = ak_modal_busy,
+	close_now    = ak_close_now,
+	terminate    = ak_terminate,
 }
 
 // Outer pool and a per-run copy of the backend, as the nonactivating mode does.

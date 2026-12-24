@@ -96,6 +96,20 @@ handlers on abandoned commands, so a handler could write into a freed owner.
 Its ticket ledger (region_blur/lifetime) and integer plan are free of
 platform imports so replay and proofs drive the production code.
 
+The image_codec package is bounded image probe, decode and encode over ImageIO
+and CoreGraphics. It never imports gpu, metal, window or images, so a headless
+worker can use it. Everything decided from the bytes alone (framing, limits,
+size plan, PNG stream check) lives in image_codec/container, which imports no
+Apple framework. image_codec/texture is the only bridge to a Metal texture. It
+looks framework keys up with dlsym, so it can be linked beside packages that
+still declare them. Run `mise run verify:image-codec`.
+
+The popup package imports only core:math and depends on no other Gekko package.
+It does not use ui or window: hosts without a ui.Window also need it, and its
+rectangles are f64. Hosts keep key codes and map window pointer events with an
+explicit switch. Run `mise run verify:popup` for its proofs, model replay,
+tests and mutation controls.
+
 The text_field package is the one small editable field over ime: editing
 commands, clipboard, undo, painted-layout geometry and the slot that owns a
 view. It depends on ime, text and pasteboard, never on window or ui. Adding

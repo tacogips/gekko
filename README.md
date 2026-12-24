@@ -25,6 +25,10 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.
+- [`image_codec`](docs/migration/gekko-image-codec.md) probes, decodes and
+  encodes images within stated limits, without Metal. See the
+  [consumer example](image_codec/consumer/main.odin) and run
+  `mise run verify:image-codec`.
 - A toolkit can build reusable controls, editing surfaces and interaction
   policies on top. Applications choose their own components and data model.
   Neither a toolkit nor a specific application is required to use Gekko.
@@ -130,6 +134,21 @@ abandon the command. See the
 `mise run verify:region-blur` for Lean, Quint replay, readback against a CPU
 oracle and mutation controls. Presentation in a visible window is not tested.
 
+## Popups
+
+Use `popup` for anchored popups, menus and popovers. It decides where a popup
+goes (`place`), which popup owns a press or key (`Owner`), and which menu row
+is selected (`List`). It draws nothing and holds no strings. Keep one `Owner`
+per window and route the content only the events a `Reply` does not consume.
+Apply a reply in this order: restore focus, act on `chosen`, act on `target`,
+then pass the event on. See `popup/consumer` for a nested menu and
+`docs/migration/gekko-popup.md` for the rules. Run `mise run verify:popup`.
+
+```odin
+placed, ok := popup.place(trigger, {264, popup.list_height(SPEC, n)}, window_rect, {gap = 4, inset = 8, scale = scale})
+menu, err := popup.open(&popups, {id = MENU, rect = placed.rect, focus = focus, claim_press = true})
+```
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
@@ -153,6 +172,35 @@ During `Draining`, the window is unavailable while pending work finishes.
 See the [external consumer](tests/resident_window/consumer/main.odin)
 and run `mise run verify:resident-window` for the native lifecycle tests,
 Lean checks and Quint replay.
+
+### Close requests
+
+Set `Hooks.close_request` to decide whether the user may close a window or
+quit the application. Without it, nothing changes. The hook answers
+`.Refuse`, `.Allow` or `.Defer` for the close button, `performClose:`,
+`perform_close` (use it for your own Command-W) and application quit
+(`request_quit`, Command-Q, Quit in the Dock).
+
+- Call `perform_close`, `request_quit` and `complete_close` on the main
+  thread. On another thread `complete_close` returns false and does nothing.
+- Answer every deferred request with `complete_close(id, allow)`. There is no
+  timeout. Repeated clicks do not ask again while a request is open. An id is
+  dead once its window stopped, so a late answer does nothing.
+- **Allow means the text is safe now.** An allowed quit ends the process: the
+  `close` hook does not run, and `complete_close` or `request_quit` may never
+  return. Save first. To leave through normal teardown instead, call
+  `request_close(w)` inside the hook: the quit is refused and `close` runs.
+- A quit asks windows in the order they went live. One refusal cancels it. It
+  is refused outright while a question, sheet or modal window is open; so is
+  a close of a window with a sheet. End your own sheet before allowing.
+- A logout or restart interrupted by a deferred quit has to be started again.
+- Do not set your own `NSApplication` delegate while the hook is used:
+  startup fails with `Failure.Delegate` and leaves your delegate in place.
+- `request_close` is programmatic teardown and never asks.
+
+See the [unsaved-text example](tests/close_request/consumer/main.odin) and run
+`mise run verify:close-request`. It never shows a window, and simulates sheets
+and modal windows.
 
 ## Native file sheet
 

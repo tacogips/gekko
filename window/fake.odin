@@ -27,6 +27,8 @@ Fake_Op :: enum u8 {
 	Frame_Commit,
 	Frame_Abandon,
 	Update,
+	Close_Now,
+	Terminate,
 }
 
 Ledger_Entry :: struct {
@@ -73,6 +75,9 @@ Fake :: struct {
 	borrows:        int, // renderer borrows (not a ledger op, so ledger-shaped tests are unaffected)
 	update_script:   proc(w: ^Window, f: ^Fake), // runs inside the resident owner update
 	renderer:        gm.Renderer, // never initialized: state Empty
+	modal:           bool, // a sheet or modal window is up
+	foreign_delegate: bool, // the application already has its own delegate
+	exits:           int, // terminate requests that were allowed to end the process
 	user:            rawptr, // free for the test or replay driver
 }
 
@@ -113,6 +118,10 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			f := fake_of(b)
 			if f.fail_acquire && f.fail_slot == slot {
 				return false // a failed acquisition owns nothing and is not recorded
+			}
+			// As ak_quit_attach: only a window with the hook needs the delegate.
+			if slot == .Delegates && f.foreign_delegate && w.hooks.close_request != nil {
+				return false
 			}
 			if slot == .Delegates && f.fail_tracking {
 				return false // content attached, snapshots stay invalid
@@ -235,6 +244,20 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		},
 		frame_abandon = proc(b: ^Backend, w: ^Window) {
 			fake_note(fake_of(b), .Frame_Abandon)
+		},
+		modal_busy = proc(b: ^Backend, w: ^Window) -> bool {
+			return fake_of(b).modal
+		},
+		close_now = proc(b: ^Backend, w: ^Window) {
+			fake_note(fake_of(b), .Close_Now)
+			window_native_closed(w)
+		},
+		terminate = proc(b: ^Backend, w: ^Window) {
+			f := fake_of(b)
+			fake_note(f, .Terminate)
+			if window_quit_requested() {
+				f.exits += 1
+			}
 		},
 		update = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)
