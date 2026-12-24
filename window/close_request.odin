@@ -78,7 +78,8 @@ close_register :: proc(w: ^Window) -> bool {
 	}
 	r.order += 1
 	w.close = {order = r.order}
-	r.windows[r.count] = w
+	// Kept on purpose: close_unregister drops it when the window is destroyed.
+	r.windows[r.count] = (^Window)(rawptr(w))
 	r.count += 1
 	return true
 }
