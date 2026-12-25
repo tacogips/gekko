@@ -14,6 +14,8 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
     from raven_paths import evidence_path
@@ -740,4 +742,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if not check_modes.release():
+        sys.exit("pixel_buffer/pass/check.py is a release check: set ODIN_CHECK_RELEASE=1")
     sys.exit(main())

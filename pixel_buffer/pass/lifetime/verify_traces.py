@@ -8,6 +8,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 def isolated_work(prefix):
     """Private TMPDIR run dir via scripts/odin_paths.py; work under GEKKO_PASS_EVIDENCE when set."""
@@ -157,11 +159,11 @@ def stale_control(work, log, trace):
 
 
 def replay(work, log, files):
-    for mode in ("debug", "speed"):
+    for mode, flag in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
         exe = work / mode
         run(log, ["odin", "build", "pixel_buffer/pass/lifetime/replay", "-vet",
                   "-strict-style", "-warnings-as-errors", "-collection:gekko=.",
-                  "-debug" if mode == "debug" else "-o:speed", f"-out:{exe}"])
+                  flag, f"-out:{exe}"])
         result = run(log, [exe, *files])
         audit_replay_output(result, len(files), 10000+sum(DIRECTED.values()), mode)
         for name, diagnostic in (("extra", "Unexpected_Field: act/extra"),
@@ -203,4 +205,5 @@ if __name__ == "__main__":
             stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest.")))
     finally:
         scratch.cleanup()
-    print("scope replay passed in debug and speed")
+    modes = dict(check_modes.select(("debug", "-debug"), ("speed", "-o:speed")))
+    print(f"scope replay passed in {' and '.join(modes)}")

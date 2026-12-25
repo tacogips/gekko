@@ -11,7 +11,7 @@ mise run check                     # the suite: reuse what is proven, run the re
 mise run check -- verify:popup     # selected tasks and what they need
 mise run check -- --affected       # what would run and which input changed; runs nothing
 mise run check -- --force          # ignore recorded passes
-mise run check -- --all --force    # release check: suite plus `extra`, nothing reused
+ODIN_CHECK_RELEASE=1 mise run check -- --all --force    # release check: suite plus `extra`, nothing reused
 mise run check -- --jobs 3
 python3 -B scripts/check_runner.py inputs verify:popup    # the derived inputs of one task
 ```
@@ -34,6 +34,9 @@ definition; 128+n stopped by signal n. Logs and `summary.json` are in `.raven/ch
   holds the files, directory listings, submodule state, command, environment, tool versions, the
   Odin executable, the macOS build and SDK, producer keys, the runner and the task's config entry.
   Failures are never reused and delete the record of the same key.
+* `ODIN_CHECK_RELEASE=1` also compiles optimized builds. The runner passes it to every task, so it
+  is part of each key and a default pass is never a release pass. Unset and empty are the same; any
+  other value exits 2 before a task starts.
 
 ## Config
 
@@ -81,7 +84,8 @@ with check_runner.exclusive("screen"): ...
    comment saying who reads it. In Gekko this was needed for tree scans
    (`darwin_imports.py .`), control copies that link every top directory, and one Lean model above
    its verifier.
-4. Move slow scripts to the helper: thread-safe command log, one unmodified copy and binary per
+4. `ODIN_CHECK_RELEASE` needs no setting; do not list it in `pass_env`.
+5. Move slow scripts to the helper: thread-safe command log, one unmodified copy and binary per
    gate for all controls, `-tests:` instead of `ODIN_TEST_NAMES`, `parallel` for independent parts.
 
 Collections named in `flags` (`-collection:NAME=DIR`) are resolved, and their Odin and foreign
@@ -112,7 +116,7 @@ is not scanned.
 * A child in its own session that lost its parent and is a protected system binary is not found.
 * Work started without the runner or the helper takes no slot.
 
-`mise run check -- --all --force` removes the reuse limits from a release decision.
+`ODIN_CHECK_RELEASE=1 mise run check -- --all --force` removes the reuse limits from a release decision.
 
 ## Gekko adoption
 
@@ -167,4 +171,4 @@ check needs focus. The other `extra` tasks were not run.
 ## Verification
 
 `mise run verify:check-runner`: the lock model `tests/check_runner/locks.qnt` (`safe`, `progress`,
-and a control that must be violated), 41 tests on small repositories and with the real compiler, and 12 mutation controls.
+and a control that must be violated), 44 tests on small repositories and with the real compiler, and 14 mutation controls.

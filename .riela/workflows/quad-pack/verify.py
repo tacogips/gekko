@@ -2,15 +2,18 @@ from pathlib import Path
 import json
 import os
 import subprocess
+import sys
 
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
+sys.path.append(str(root / "scripts"))
+import check_modes  # noqa: E402
 os.chdir(root)
 Path(".raven").mkdir(exist_ok=True)
 log = Path(".raven/quad-pack-check.log")
 commands = [
     ["run", "test:metal"],
-    ["exec", "--", "odin", "test", "metal", "-vet", "-o:speed",
+    ["exec", "--", "odin", "test", "metal", "-vet", f"-o:{check_modes.binary_mode()}",
      "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/quad-pack-tests"],
     ["run", "bench:quad-pair"],
 ]

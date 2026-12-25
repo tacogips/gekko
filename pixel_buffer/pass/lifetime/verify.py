@@ -10,6 +10,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 MODEL = HERE.parent / "PassLifetime.lean"
 MAX = 2**64 - 1
 FAMILIES = {
@@ -204,7 +206,7 @@ def verify(out, mutations_only=False):
         return table(body)
 
     if not mutations_only:
-        for label, flag in (("debug", "-debug"), ("speed", "-o:speed")):
+        for label, flag in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
             rows = evaluate(HERE, flag, label)
             if rows != expected:
                 key = next(k for k in expected if rows[k] != expected[k])

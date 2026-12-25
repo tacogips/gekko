@@ -5,7 +5,7 @@ Gates in order, stopping at the first failure: tools and source hygiene; Quint t
 directed and random traces replayed through the production window procedures on the fake
 backend; the fake-backend tests (-o:none, -o:speed, -vet, bad memory fails, one test
 thread); the native scenarios of the example on a window that is never ordered, one process
-at a time in both modes; mutation controls on private copies; unchanged sources. A failed
+at a time in each selected mode; mutation controls on private copies; unchanged sources. A failed
 step is never retried.
 
 Evidence (logs, binaries, traces, mutation copies, manifest.json) stays in a unique
@@ -28,8 +28,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTDIR = "tests/close_request"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 SPEC = f"{TESTDIR}/close.qnt"
 REPLAY = f"{TESTDIR}/replay"
 CONSUMER = f"{TESTDIR}/consumer"

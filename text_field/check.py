@@ -3,7 +3,7 @@
 
 Tools and source hygiene; then, at the same time and at most four processes: the Raven
 lane (Lean, Quint check, directed traces, native replay, random replay), the ime and
-text_field tests for -o:none and -o:speed, and the external consumer for both; then the
+text_field tests for each selected mode (-o:none; -o:speed only in the release check), and the external consumer for each; then the
 mutation controls on private copies; unchanged sources. A failing lane does not hide
 the others.
 
@@ -27,7 +27,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-MODES = ("none", "speed")
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
+MODES = check_modes.modes()
 SEED, TRACES, STEPS = 12345, 100, 60
 SPEC = "text_field/slot.qnt"
 DIRECTED = ["deferredSwapTest", "commitOnSwapTest", "cancelOnBlurTest", "latestSwapWinsTest"]

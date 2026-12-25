@@ -35,7 +35,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-MODES = ("none", "speed")
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
+MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 PKG_NAME = "gekko_surface"
 HOOKS = "-define:SURFACE_TEST_HOOKS=true"

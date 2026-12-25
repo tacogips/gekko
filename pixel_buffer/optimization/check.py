@@ -19,6 +19,8 @@ from check_traces import check_traces
 from check_native import check_deps, check_native, check_packages
 from check_mutations import check_mutations
 from check_benchmark import check_benchmark
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 
 def validate_evidence(value):
@@ -128,4 +130,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if not check_modes.release():
+        sys.exit("pixel_buffer/optimization/check.py is a release check: set ODIN_CHECK_RELEASE=1")
     sys.exit(main())

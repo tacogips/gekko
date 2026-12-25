@@ -37,6 +37,8 @@ CONFIG_FILE = "check-runner.toml"
 STATUSES = ("passed", "failed", "timed out", "stopped")
 TOKEN = "CHECK_RUN_TOKEN"
 POLL = 0.05
+# The same switch in every repository that uses this file: "1" also compiles optimized builds.
+RELEASE = "ODIN_CHECK_RELEASE"
 
 
 class ConfigError(Exception):
@@ -491,6 +493,11 @@ class Context:
                          if k in ("HOME", "USER", "LOGNAME", "LANG", "ODIN_BUILD_ROOT", "MISE_TRUSTED_CONFIG_PATHS")
                          or k.startswith("LC_") or (k.startswith("MISE_") and k.endswith("_DIR"))}
         self.base_env["TERM"] = "dumb"
+        release = caller.get(RELEASE, "")
+        if release not in ("", "1"):
+            raise ConfigError(f"{RELEASE} must be 1, empty or unset, not {release!r}")
+        if release:
+            self.base_env[RELEASE] = release
         tools, paths = mise_tools(root, dict(self.base_env, PATH=caller.get("PATH", "")))
         self.tools = tools
         system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]

@@ -15,6 +15,8 @@ from check_vectors import check_vectors
 from check_native import check_native
 from check_benchmark import check_benchmark
 from check_mutations import check_mutations
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("pixel_buffer_gate", REGION.parent / "check.py")
 parent = importlib.util.module_from_spec(spec)
@@ -138,4 +140,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if not check_modes.release():
+        sys.exit("pixel_buffer/region/check.py is a release check: set ODIN_CHECK_RELEASE=1")
     sys.exit(main())

@@ -13,6 +13,8 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
     from raven_paths import evidence_path, project_tool
@@ -233,11 +235,11 @@ def audit_replay_output(output, trace_count, step_count, mode):
 
 def replay(work, files, log):
     submit = next(p for p in files if p.name.startswith("submitTest"))
-    for mode in ("debug", "speed"):
+    for mode, flag in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
         exe = work / ("replay-" + mode)
         run(log, ["mise", "exec", "--", "odin", "build", "pixel_buffer/region/replay",
                   "-vet", "-strict-style", "-warnings-as-errors", "-collection:gekko=.",
-                  "-debug" if mode == "debug" else "-o:speed", f"-out:{exe}"])
+                  flag, f"-out:{exe}"])
         output = run(log, [exe, *files])
         audit_replay_output(output, len(files), sum(files.values()), mode)
         controls(work, exe, submit, log)

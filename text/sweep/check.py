@@ -23,7 +23,7 @@ Gates (every gate fails closed; repository tree is never modified):
                     endpoint mutant -> restored pass -> gap-acceptance mutant -> restored pass
   6. independent    Separate hard-coded-expectation harness (text/sweep/independent,
                     never calling scalar_for_unit/glue_allowed/rank_in) in default
-                    and -o:speed builds, plus four isolated semantic mutants
+                    builds (-o:speed only in the release check), plus four isolated semantic mutants
                     (ignore_glue_mask, accept_wrong_final_total, accept_duplicates,
                     advance_on_equal) each failing at one named case with exit 1
                     and a restored pass; inventory in text/sweep/tests.md
@@ -52,6 +52,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 SWEEP_DIR = REPO / "text" / "sweep"
 CONTRACT_FILES = ("design.md", "Sweep.lean", "sweep.qnt")
 REF_COMMIT = "9a6769ce57bb3d4916bf6a625ff30b7a8f2f1fe9"
@@ -816,16 +818,16 @@ def gate_independent_regression_and_mutations(r: Runner) -> None:
         if token not in md_src:
             raise CheckError(f"text/sweep/tests.md is missing required token {token!r}")
 
-    # 1. Clean in-repo runs, default (-o:none) and -o:speed.
+    # 1. Clean in-repo runs in each selected mode.
     clean_cases: dict[str, int] = {}
-    for mode in ("none", "speed"):
+    for mode in check_modes.modes():
         b = r.work / "bin" / f"independent-{mode}"
         r.run(f"independent-{mode}-build", ["odin", "build", "text/sweep/independent", "-vet", f"-o:{mode}", f"-out:{b}"])
         _, out, _, _ = r.run(f"independent-{mode}-run", [str(b)])
         clean_cases[mode] = parse_independent_marker(out, f"independent-{mode}")
-    if clean_cases["none"] != clean_cases["speed"]:
+    if len(set(clean_cases.values())) != 1:
         raise CheckError(f"independent case count differs by mode: {clean_cases}")
-    say(f"INDEPENDENT_CLEAN ok cases={clean_cases['none']} modes=none,speed")
+    say(f"INDEPENDENT_CLEAN ok cases={clean_cases['none']} modes={','.join(clean_cases)}")
 
     # 2. Isolated semantic mutants against the same harness, with the
     #    relative import rewritten for the isolated workspace copy.
@@ -1087,7 +1089,7 @@ main :: proc() {{
             "build",
             str(probe_dir),
             "-vet",
-            "-o:speed",
+            f"-o:{check_modes.binary_mode()}",
             "-extra-linker-flags:-dead_strip",
             f"-out:{probe_bin}",
         ],
@@ -1382,7 +1384,10 @@ def main() -> int:
         gate_semantic_mutation(r)
         gate_independent_regression_and_mutations(r)
         gate_no_shaping_guard(r)
-        gate_benchmark(r)
+        if check_modes.release():
+            gate_benchmark(r)
+        else:
+            say("sweep benchmark: timing runs only with ODIN_CHECK_RELEASE=1")
 
         after_hashes = contract_hashes()
         if after_hashes != before_hashes:

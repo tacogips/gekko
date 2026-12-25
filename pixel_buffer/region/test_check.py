@@ -9,6 +9,8 @@ from unittest import mock
 spec = importlib.util.spec_from_file_location("region_check", Path(__file__).with_name("check.py"))
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+# check.py is a release check: the entry processes these tests start run in that setting.
+os.environ[check.check_modes.VARIABLE] = "1"
 
 
 class EvidenceGateTest(unittest.TestCase):

@@ -13,13 +13,13 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
   Lean                         `.raven/raven lean prove` (axiom audit, warnings fatal), the
                                published olean, then the executable Lean oracle on a common corpus
   oracle                       the Odin driver of the PRODUCTION state decisions, compared
-                               exactly with Lean in debug and speed
+                               exactly with Lean in each selected mode
   builds and closures          dependency closures with deps.py through a `-vet` forwarding
                                wrapper, headless and framework checks, visibility negatives
   Odin tests                   state (worker threads), facade worker_rejection, and one
-                               main-thread process per native scenario, in debug and speed,
+                               main-thread process per native scenario, in each selected mode,
                                memory tracking with bad memory fatal
-  example                      the external consumer `--smoke`, in debug and speed
+  example                      the external consumer `--smoke`, in each selected mode
   Quint and replay             typecheck, six directed scenarios and two seeded random sets
                                (rust backend, ITF), replayed against production transitions
   baseline then controls       a false Lean conclusion, a flipped production decision seen by
@@ -49,11 +49,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_modes  # noqa: E402
 import check_runner  # noqa: E402
 
 PKG = REPO / "status_item"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 TEST_DEFINES = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",

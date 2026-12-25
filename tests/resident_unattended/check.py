@@ -11,13 +11,13 @@ Gates, in order (missing evidence is a failure, never a skip):
   tools      odin dev-2026-12, quint, lean and the local .raven/raven
   hygiene    forbidden desktop calls and polling timers absent from the new window sources, consumer
              imports and compiler closure, required Lean theorems, no machine-specific path
-  unit       the windowless resident-unattended tests of the window package (checked and speed, with
+  unit       the windowless resident-unattended tests of the window package (each selected mode, with
              allocator leak and invalid-free checks): scope exhaustion in Idle and Live at both bounds,
              refusals, quarantine, late clean close, recovery
   lean       `.raven/raven lean prove` with its axiom audit
   quint      typecheck, directed witnesses with independent expectations, seeded random traces
   replay     Quint ITF rows replayed through the SHIPPED driver on the fake backend, every column compared
-  native     the public consumer in fresh processes, checked and speed, MTL_DEBUG_LAYER=1: never-visible
+  native     the public consumer in fresh processes, each selected mode, MTL_DEBUG_LAYER=1: never-visible
              two-window Metal sequences, init failure then recovery, refusals, singleton, stall; the
              ordered boundary witnesses are validated independently
   controls   adversarial changes to the passing witness output (delete, swap, duplicate, corrupt) must
@@ -44,8 +44,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTS = REPO / "tests" / "resident_unattended"
-MODES = {"checked": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 NATIVE_TIMEOUT = 60
 OTHER_TIMEOUT = 300

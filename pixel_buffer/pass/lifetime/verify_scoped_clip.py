@@ -7,6 +7,8 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 MODEL = HERE.parent / "ScopedClip.lean"
 # Families A-D (108+120+90+120) + LCG E (200) + slot-limit F (20, full
 # 4x5 grid). An exact count, never a bare \d+.
@@ -55,7 +57,7 @@ def verify(out):
                env=dict(env, LEAN_PATH=str(out)))
     (out / 'lean.txt').write_bytes(data)
     expected = table(data)
-    for label, flag in (('debug', '-debug'), ('speed', '-o:speed')):
+    for label, flag in check_modes.select(('debug', '-debug'), ('speed', '-o:speed')):
         exe = out / label
         run('odin', 'build', 'pixel_buffer/pass/lifetime/scoped_clip_vector', flag,
             '-vet', '-strict-style', '-warnings-as-errors', '-out:' + str(exe))

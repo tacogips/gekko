@@ -13,6 +13,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
+import check_modes  # noqa: E402
 
 PKG = 'window/backdrop'
 DESIGN = ('design.md', 'proofs/Backdrop.lean', 'appearance.qnt')
@@ -136,7 +137,7 @@ def verify(base, log, prove):
     run(log, ['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
               PKG+'/consumer', '--require', PKG, '--require', 'window', '--require', 'scene_paint',
               '--forbid-tests-under', 'window'])
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         flags = ['-vet', '-o:'+mode]
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('unit-'+mode))],

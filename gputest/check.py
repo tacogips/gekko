@@ -10,7 +10,7 @@ compile is a failure, never a kill, and baseline binaries are hash-verified acro
 
 Gates: 1 imports, privacy and linkage; 2 Lean correspondence and the unobserved timing process;
 3 real GPU oracle (consumer); 4 in-package tests; 5 Quint model, ITF replay and simulate traces;
-6 negative controls in -o:none and -o:speed.
+6 negative controls in each selected mode (-o:none; -o:speed only in the release check).
 """
 import hashlib
 import json
@@ -24,8 +24,10 @@ import tempfile
 import time
 
 ROOT = Path.cwd().resolve()
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 SEED = int(os.environ.get("GPUTEST_SEED", "47"))
-OPTS = ("none", "speed")
+OPTS = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 ODIN = ["mise", "exec", "--", "odin"]
 REQUIRED_CASES = (

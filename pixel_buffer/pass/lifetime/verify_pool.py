@@ -1,4 +1,4 @@
-"""Generate pool traces and replay public production decisions in both builds."""
+"""Generate pool traces and replay public production decisions in each selected mode."""
 from collections import Counter
 import json
 import os
@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 sys.path.insert(0, str(ROOT / "pixel_buffer/region"))
 from check_traces import audit_quint_output, inspect_trace, require
 
@@ -68,11 +70,11 @@ def check(work, log):
                 'destroy/3', 'acquire/13', 'open/13', 'draw/8', 'draw/6', 'draw/4'}
     required.update(f'orientation/{i}' for i in range(8))
     require(required <= counts.keys(), f'missing coverage {required - counts.keys()}')
-    for mode in ('debug', 'speed'):
+    for mode, flag in check_modes.select(('debug', '-debug'), ('speed', '-o:speed')):
         exe = work / ('replay-' + mode)
         run(log, ['odin', 'build', 'pixel_buffer/pass/lifetime/pool_replay', '-vet',
                   '-strict-style', '-warnings-as-errors', '-collection:gekko=.',
-                  '-debug' if mode == 'debug' else '-o:speed', f'-out:{exe}'])
+                  flag, f'-out:{exe}'])
         expected = [f'Replayed {len(files)} traces (pass-pool-scope) leaks=0 bad_frees=0',
                     f'COVERAGE traces={len(files)} steps={sum(files.values())}']
         require(run(log, [exe, *files]).splitlines() == expected, f'incomplete {mode} replay')
@@ -101,4 +103,5 @@ if __name__ == '__main__':
         print(work, flush=True)
         with (work / 'check.log').open('x') as log:
             check(work, log)
-    print('pool replay passed in debug and speed')
+    modes = dict(check_modes.select(('debug', '-debug'), ('speed', '-o:speed')))
+    print(f'pool replay passed in {" and ".join(modes)}')

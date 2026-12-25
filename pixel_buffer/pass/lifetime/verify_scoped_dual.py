@@ -1,4 +1,4 @@
-"""Generate and replay independent scoped two-pool traces in both Odin modes."""
+"""Generate and replay independent scoped two-pool traces in each selected mode."""
 import hashlib
 import json
 import os
@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 from verify_pool import ROOT, audit_quint_output, require, run
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 SPEC = Path(__file__).with_name('scoped_two_pool.qnt').resolve()
 NAMES = ('sharedScopeTest', 'foreignScopeTest', 'encodingPeerTest', 'pressureEpochTest', 'discardScopeTest', 'scopedRollbackTest', 'commandReuseTest', 'submittedDrawTest', 'immediateTerminalTest')
@@ -108,11 +110,11 @@ def check(work, log):
     discard = next(p for p in files if p.name.startswith('discardScopeTest'))
     invalid = work / 'unabandoned.invalid.json'
     invalid.write_text(json.dumps(invalid_unabandoned_cancel(json.loads(discard.read_bytes()))))
-    for mode in ('debug', 'speed'):
+    for mode, flag in check_modes.select(('debug', '-debug'), ('speed', '-o:speed')):
         exe = work / ('replay-' + mode)
         run(log, ['odin', 'build', 'pixel_buffer/replay', '-vet', '-strict-style',
                   '-warnings-as-errors', '-define:GEKKO_SCOPED_TWO_POOL=true',
-                  '-debug' if mode == 'debug' else '-o:speed', f'-out:{exe}'])
+                  flag, f'-out:{exe}'])
         clean = run(log, [exe, *files])
         audit_replay(clean, len(files), sum(files.values()))
         failure = run(log, [exe, bad], expected=1)
@@ -143,4 +145,5 @@ if __name__ == '__main__':
         print(work, flush=True)
         with (work / 'check.log').open('x') as log:
             check(work, log)
-    print('scoped two-pool replay passed in debug and speed')
+    modes = dict(check_modes.select(('debug', '-debug'), ('speed', '-o:speed')))
+    print(f'scoped two-pool replay passed in {" and ".join(modes)}')

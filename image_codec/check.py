@@ -2,7 +2,7 @@
 """Fail-closed verification gate for gekko image_codec (run: mise run verify:image-codec).
 
 Gates in order, stopping at the first failure: tools and source hygiene; Lean proofs
-and executable plan rows; the pure and native tests at -o:none and -o:speed plus the
+and executable plan rows; the pure and native tests at each selected mode (-o:none; -o:speed only in the release check) plus the
 public-API consumer (no Metal or window framework linked); the device upload test
 alone; mutation controls on private copies; unchanged sources. Independent builds,
 tests and controls run at most four at a time, each with its own log and output.
@@ -29,7 +29,9 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-MODES = ("none", "speed")
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
+MODES = check_modes.modes()
 JOBS = 4
 HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 MEMORY = [

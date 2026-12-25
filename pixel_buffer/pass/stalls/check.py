@@ -17,6 +17,8 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import audit  # noqa: E402
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 RAVEN = ROOT / ".raven/raven"
 ALLOWED_FRAMEWORKS = ("Metal", "Foundation", "CoreGraphics", "CoreFoundation", "CoreVideo", "IOSurface")
@@ -831,10 +833,12 @@ def main():
             env=base_env, expected=0, scratch=scratch,
         )
 
-        # 3. Build probe-off, probe-on, and baseline-speed binaries.
+        # 3. Build probe-off, probe-on, and baseline binaries in the selected mode.
+        mode = check_modes.binary_mode()
+        baseline = f"baseline_{mode}"
         bin_off = evidence / "bin/stalls-probe-off"
         bin_on = evidence / "bin/stalls-probe-on"
-        bin_base = evidence / "bin/baseline-speed"
+        bin_base = evidence / f"bin/baseline-{mode}"
         build_specs = [
             ("probe_off", bin_off, [
                 "-define:PIXEL_BUFFER_COUNTERS=false",
@@ -848,7 +852,7 @@ def main():
                 "-define:PIXEL_BUFFER_STALL_DRIVER=true",
                 "-define:PIXEL_BUFFER_STALL_PROBE=true",
             ]),
-            ("baseline_speed", bin_base, [
+            (baseline, bin_base, [
                 "-define:PIXEL_BUFFER_COUNTERS=false",
             ]),
         ]
@@ -857,15 +861,15 @@ def main():
             argv = [
                 "mise", "exec", "--", "odin", "build", "pixel_buffer/pass/benchmark",
                 "-collection:gekko=.", "-vet", "-strict-style", "-warnings-as-errors",
-                "-o:speed", *defines, f"-out:{out_bin}",
+                f"-o:{mode}", *defines, f"-out:{out_bin}",
             ]
             run_logged(cmd_records, evidence, f"logs/build-{label}.log", argv, env=base_env, timeout=600)
-            build_flags[label] = ["-vet", "-strict-style", "-warnings-as-errors", "-o:speed", *defines]
+            build_flags[label] = ["-vet", "-strict-style", "-warnings-as-errors", f"-o:{mode}", *defines]
 
         # 4. Verify otool allowlist and nm compile-out controls.
         otool_info = {}
         nm_info = {}
-        for label, out_bin in (("probe_off", bin_off), ("probe_on", bin_on), ("baseline_speed", bin_base)):
+        for label, out_bin in (("probe_off", bin_off), ("probe_on", bin_on), (baseline, bin_base)):
             _, otool_out = run_logged(cmd_records, evidence, f"logs/otool-{label}.log",
                                       ["otool", "-L", str(out_bin)], env=base_env, timeout=60)
             otool_info[label] = audit_otool(otool_out, label)
@@ -879,9 +883,9 @@ def main():
                 require(len(probe_syms) >= 1, "positive symbol control failed: probe_on missing stall_probe symbol")
             elif label == "probe_off":
                 require(len(probe_syms) == 0, f"probe_off leaked stall_probe symbols: {probe_syms[:5]}")
-            elif label == "baseline_speed":
+            elif label == baseline:
                 require(len(probe_syms) == 0 and len(driver_syms) == 0,
-                        f"baseline_speed leaked stall symbols: probe={probe_syms[:5]} driver={driver_syms[:5]}")
+                        f"{baseline} leaked stall symbols: probe={probe_syms[:5]} driver={driver_syms[:5]}")
 
         # 5. Execute real timed binaries in clean (validation-disabled) environment.
         run_id = secrets.token_hex(12)
@@ -932,7 +936,7 @@ def main():
         pre_control_digests = {
             "bin/stalls-probe-off": sha256_file(bin_off),
             "bin/stalls-probe-on": sha256_file(bin_on),
-            "bin/baseline-speed": sha256_file(bin_base),
+            f"bin/baseline-{mode}": sha256_file(bin_base),
             "streams/probe-off.tsv": sha256_file(stream_off),
             "streams/probe-on.tsv": sha256_file(stream_on),
             "report.json": sha256_file(report_path),
@@ -988,6 +992,7 @@ def main():
             "schema": "copy-stalls-manifest/v1",
             "run_id": run_id,
             "build_ids": build_ids,
+            "optimization": mode,
             "execution_order": ["probe_off", "probe_on"],
             "stripped_validation_vars": list(STRIP_VALIDATION_VARS),
             "versions": versions,
@@ -1009,6 +1014,8 @@ def main():
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
+    if mode == "none":
+        print("built with -o:none: these streams are not a measurement", flush=True)
     print("COPY_STALLS_OK", flush=True)
 
 

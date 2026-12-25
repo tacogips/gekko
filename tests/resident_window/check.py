@@ -18,7 +18,7 @@ Gates, in order (each failure stops the run with the name of the gate and the lo
                in debug and in speed
   consumer     the native consumer (real status item, window and scene_paint) in separate fresh
                processes: milestones in order, frames before and after close, menu updates while
-               closed, clean exit, Metal API validation on, memory tracking, debug and speed
+               closed, clean exit, Metal API validation on, memory tracking, each selected mode
   controls     each negative control first passes its baseline, then the mutated copy must fail
                with the specific diagnostic
 
@@ -43,9 +43,11 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTDIR = REPO / "tests" / "resident_window"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 NATIVE_TIMEOUT = 30
 OTHER_TIMEOUT = 900  # the Lean proof elaborates ~25 case-split preservation lemmas
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")

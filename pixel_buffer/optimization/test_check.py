@@ -16,6 +16,8 @@ if str(OPT_DIR) not in sys.path:
 spec = importlib.util.spec_from_file_location("opt_check", OPT_DIR / "check.py")
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
+# check.py is a release check: the entry processes these tests start run in that setting.
+os.environ[check.check_modes.VARIABLE] = "1"
 
 from check_native import validate_nested_manifest
 

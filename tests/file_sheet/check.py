@@ -10,19 +10,19 @@ Gates, in order (missing evidence is a failure, never a skip):
   tools         odin dev-2026-12, quint, lean, otool and the local .raven/raven
   hygiene       production closure, acyclic imports, state without Apple bindings, public surface,
                 forbidden tokens, no machine-specific paths, README guidance
-  state tests   `odin test tests/file_sheet/state`, checked and speed, bad memory fatal
-  production    package and isolated consumer build without the test define (checked and speed): no
+  state tests   `odin test tests/file_sheet/state`, each selected mode, bad memory fatal
+  production    package and isolated consumer build without the test define (each selected mode): no
                 hook symbol in the binary, only system libraries linked, `--smoke` of the consumer;
                 a consumer naming a private hook fails to compile without the define
   Lean          `.raven/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
                 a seeded random corpus, with independent payload/identity/phase checks of every row
   replay        the Odin driver of the production state procedures prints the same lines as Lean,
-                checked and speed, with coverage of every operation and result
+                each selected mode, with coverage of every operation and result
   Quint         typecheck, six directed witnesses (two owners, reuse, duplicate, rollback, stale
                 completion, close) and 100 seeded random traces of at most 20 steps, replayed against
-                the production state procedures in both builds
+                the production state procedures in each selected mode
   fixtures      the production host on the main thread against a controlled presenter, real block ABI,
-                one process each, checked and speed, with a private HOME and TMPDIR
+                one process each, each selected mode, with a private HOME and TMPDIR
   controls      a false Lean theorem, a mutated production decision seen by the Lean comparison, a
                 changed expected decision and a corrupted ITF trace must each fail for their reason
 
@@ -51,11 +51,13 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTS = REPO / "tests" / "file_sheet"
 PKG = "dialogs/file_sheet"
 STATE = "dialogs/file_sheet/state"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 HOOKS = "-define:FILE_SHEET_TEST_HOOKS=true"
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 SCENARIOS = ["validation", "worker", "lifecycle", "responses", "owners", "setup_failures", "inline",

@@ -40,9 +40,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_modes  # noqa: E402
 import check_runner  # noqa: E402
 
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 PKG_NAME = "gekko_atlas"
 HOOKS = "-define:ATLAS_TEST_HOOKS=true"

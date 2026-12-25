@@ -13,7 +13,7 @@ Gates (every gate fails closed; nothing in the repository tree is modified):
                 traces (exact rejection at the corrupted step and field, zero leaks)
   4. mutation   Copy package into <out>, run original (pass), semantic mutant dropping
                 the final unit (exact length mismatch), and restored (pass)
-  5. regression Public consumer (text/boundaries/consumer) in debug and -o:speed:
+  5. regression Public consumer (text/boundaries/consumer) in each selected mode:
                 caret_boundaries vs the line_init/line_stops oracle (named matrix plus
                 >=100 generated combinations), validation matrix, malformed native
                 ranges, allocator-failure sweep through success, ownership/reuse;
@@ -46,6 +46,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 PKG_DIR = REPO / "text" / "boundaries"
 CONTRACT_FILES = ("design.md", "Caret.lean", "boundary.qnt")
 
@@ -581,7 +583,8 @@ def parse_consumer_output(out: str, label: str) -> dict:
 
 def gate_regression(r: Runner) -> None:
     results: dict[str, dict] = {}
-    for mode, extra in (("debug", []), ("speed", ["-o:speed"])):
+    modes = dict(check_modes.select(("debug", []), ("speed", ["-o:speed"])))
+    for mode, extra in modes.items():
         consumer_bin = r.evidence / "bin" / f"consumer-{mode}"
         r.run(
             f"consumer-{mode}-build",
@@ -595,18 +598,13 @@ def gate_regression(r: Runner) -> None:
             f"CONSUMER {mode} ok cases={parsed['cases']} both_fail={parsed['both_fail']} "
             f"sweep_attempts={parsed['sweep_attempts']}"
         )
-    if results["debug"]["cases"] != results["speed"]["cases"]:
-        raise CheckError(
-            f"consumer case count differs by mode: debug={results['debug']['cases']} speed={results['speed']['cases']}"
-        )
-    if results["debug"]["both_fail"] != results["speed"]["both_fail"]:
-        raise CheckError(
-            f"consumer both-fail count differs by mode: debug={results['debug']['both_fail']} speed={results['speed']['both_fail']}"
-        )
-    if results["debug"]["sweep_attempts"] != results["speed"]["sweep_attempts"]:
-        raise CheckError(
-            f"consumer sweep attempts differ by mode: debug={results['debug']['sweep_attempts']} speed={results['speed']['sweep_attempts']}"
-        )
+    for mode in list(modes)[1:]:
+        for field, what in (("cases", "case count"), ("both_fail", "both-fail count"),
+                            ("sweep_attempts", "sweep attempts")):
+            if results[mode][field] != results["debug"][field]:
+                raise CheckError(
+                    f"consumer {what} differs by mode: debug={results['debug'][field]} {mode}={results[mode][field]}"
+                )
     r.report["regression"] = results
     say(
         f"REGRESSION ok cases={results['debug']['cases']} both_fail={results['debug']['both_fail']} "
@@ -933,7 +931,7 @@ main :: proc() {{
             "build",
             str(probe_dir),
             "-vet",
-            "-o:speed",
+            f"-o:{check_modes.binary_mode()}",
             "-extra-linker-flags:-dead_strip",
             f"-out:{probe_bin}",
         ],
@@ -1003,7 +1001,7 @@ def gate_benchmark(r: Runner) -> Path:
     bench_bin = r.evidence / "bin" / "bench"
     r.run(
         "bench-build",
-        ["odin", "build", "text/boundaries/bench", "-vet", "-o:speed", f"-out:{bench_bin}"],
+        ["odin", "build", "text/boundaries/bench", "-vet", f"-o:{check_modes.binary_mode()}", f"-out:{bench_bin}"],
     )
     _, bench_out, _, _ = r.run("bench-run", [str(bench_bin), "--pairs", "15", "--warmup", "3"])
     (r.evidence / "bench" / "results.txt").write_text(bench_out)

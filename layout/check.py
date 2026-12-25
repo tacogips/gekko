@@ -10,7 +10,7 @@ Gates, in order (every one must pass; a missing piece of evidence is a failure):
   fatal), the published audited olean and the executable Lean oracle (strict JSON Lines, published
   as LAYOUT_ORACLE only after validation) compared with the independent Python reference; package
   builds and dependency closures (layout alone, and the external consumer layout/scene which must
-  close over exactly {layout, layout/scene, ui}); `odin test layout -vet` in -o:none and -o:speed
+  close over exactly {layout, layout/scene, ui}); `odin test layout -vet` in each selected mode (-o:none; -o:speed only in the release check)
   with ODIN_TEST_FAIL_ON_BAD_MEMORY=true and the counters on, with a strict comparison of the
   Odin actual rows against the Lean oracle; the scene consumer comparing Generic, Emaki and Bukko
   geometry with the independent Python reference (malformed trees and numerical limits included)
@@ -41,9 +41,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_modes  # noqa: E402
 import check_runner  # noqa: E402
 
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 TEST_DEFINES = [
     "-define:LAYOUT_COUNTERS=true",
@@ -1082,7 +1083,10 @@ def main():
             [(f"tests-{m}", lambda m=m: test_mode(h, m, manifest, oracle, oracle_lines)) for m in MODES]
             + [("scene", lambda: gate_scene(h, orc)), ("replay", lambda: gate_replay(h, traces))])
         gate_controls(h, manifest, oracle, orc)  # every baseline passed above and again per control
-        gate_bench(h)  # alone: it measures time
+        if check_modes.release():
+            gate_bench(h)  # alone: it measures time
+        else:
+            print("layout bench: timing runs only with ODIN_CHECK_RELEASE=1", flush=True)
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")

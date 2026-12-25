@@ -13,7 +13,7 @@ the private scratch root from scripts/odin_paths.py.
 Stages: 1 static scan and host facts, 2 odin vet/test (debug + speed, leak checks, Metal
 validation evidence), 3 dependency closures, otool allowlists and visibility probes, 4 Lean proof
 and Lean/Odin vector comparison against an independent Python oracle, 5 Quint check/test/run and
-strict ITF replay, 6 consumer + probe (debug and speed), 7 benchmark, 8 mutation controls,
+strict ITF replay, 6 consumer + probe (each selected mode), 7 benchmark, 8 mutation controls,
 9 manifest reconciliation.
 """
 import hashlib
@@ -28,12 +28,14 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 PKG = "pixel_buffer"
 SEED = 20261216
 U64 = 2**64 - 1
 BGRA = 0x42475241
 STAGES = ["static", "odin-test", "deps", "lean", "quint", "consumer", "bench", "mutation"]
-MODES = {"debug": ["-debug"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug"]), ("speed", ["-o:speed"])))
 NATIVE_ENV = {"MTL_DEBUG_LAYER": "1"}
 
 REQUIRED_TESTS = {
@@ -517,9 +519,10 @@ def lean_stage(run):
     for mode in MODES:
         _, odin_out, _ = run_cmd(run, f"vectors-odin-{mode}", [run.art / f"bin-vectors-{mode}", "--keys", keys])
         outputs[mode] = odin_out.splitlines()
-    if outputs["debug"] != outputs["speed"]:
-        fail("vectors differ between the debug and speed builds")
-    o = outputs["speed"]
+    first, *rest = MODES
+    if any(outputs[mode] != outputs[first] for mode in rest):
+        fail(f"vectors differ between the {' and '.join(MODES)} builds")
+    o = outputs[first]
     if len(o) != len(lines) or len(l) != len(lines):
         fail(f"vector row counts differ: keys={len(lines)} odin={len(o)} lean={len(l)}")
     layout_rows = 0
@@ -607,9 +610,10 @@ def quint_stage(run):
         for mode in MODES:
             _, text, _ = run_cmd(run, f"replay-{label}-{mode}", [run.art / f"bin-replay-{mode}", *group], timeout=1800)
             texts[mode] = text
-        if texts["debug"] != texts["speed"]:
-            fail(f"replay-{label}: debug and speed builds report different results")
-        cov[label] = parse_replay(label, texts["speed"], len(group))
+        first, *rest = MODES
+        if any(texts[mode] != texts[first] for mode in rest):
+            fail(f"replay-{label}: {' and '.join(MODES)} builds report different results")
+        cov[label] = parse_replay(label, texts[first], len(group))
         hist = cov[label]["hist"]
         if label == "directed":
             need = ["acquire 0", "draw 0", "poll 0", "cancel 0", "acquire 10", "acquire 13", "poll 22",
@@ -673,17 +677,24 @@ def host_define(text):
 
 
 def bench_stage(run):
-    # Same source twice: timing build (-o:speed, no counters) and counting build (counters on).
+    # Same source: a counting build (counters on) in the selected mode and, in the release check,
+    # a timing build without counters first.
     # The Odin package name is gekko_pixel_buffer; ODIN_TEST_NAMES needs the qualified name.
     v = run.manifest_extra["versions"]
     ctx = [f"-define:PIXEL_BUFFER_HOST_MODEL=model_{host_define(v['host-model'])}",
            f"-define:PIXEL_BUFFER_OS_VERSION=macOS_{host_define(v['os-version'])}",
            f"-define:PIXEL_BUFFER_SDK=MacOSX_SDK_{host_define(v['sdk'])}",
            "-define:PIXEL_BUFFER_VALIDATION=metal_validation_off"]
-    for label, extra, counters in (("bench-speed", ["-o:speed", "-define:PIXEL_BUFFER_COUNTERS=false",
-                                                    "-define:ODIN_TEST_TRACK_MEMORY=false"], False),
-                                   ("bench-counts", ["-o:speed", "-define:PIXEL_BUFFER_COUNTERS=true"], True)):
-        flags = host_define("odin-test_o:speed_counters_" + ("on" if counters else "off") + "_track_memory_" +
+    mode = check_modes.binary_mode()
+    builds = []
+    if check_modes.release():
+        builds.append(("bench-speed", ["-o:speed", "-define:PIXEL_BUFFER_COUNTERS=false",
+                                       "-define:ODIN_TEST_TRACK_MEMORY=false"], False))
+    else:
+        print("bench-speed: timing runs only with ODIN_CHECK_RELEASE=1", flush=True)
+    builds.append(("bench-counts", [f"-o:{mode}", "-define:PIXEL_BUFFER_COUNTERS=true"], True))
+    for label, extra, counters in builds:
+        flags = host_define(f"odin-test_o:{mode}_counters_" + ("on" if counters else "off") + "_track_memory_" +
                             ("on" if counters else "off"))
         _, text, _ = run_cmd(run, label, ["odin", "test", PKG, "-collection:gekko=.", "-define:PIXEL_BUFFER_BENCH=true",
                                           "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FANCY=false",
@@ -783,7 +794,7 @@ MUTATIONS = [
 ]
 MUTATION_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", "-define:ODIN_TEST_THREADS=1",
                   "-define:ODIN_TEST_FANCY=false"]
-BUILD_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", "-o:speed"]
+BUILD_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", f"-o:{check_modes.binary_mode()}"]
 
 
 def make_tree(run, name):
@@ -898,7 +909,7 @@ def quint_mutations(run):
     if len(candidates) != 1:
         fail("quint mutation: expected exactly one pressureTest trace")
     trace = candidates[0]
-    replay = run.art / "bin-replay-speed"
+    replay = run.art / f"bin-replay-{list(MODES)[-1]}"
     # Clean control first on the identical command and file.
     _, clean_text, _ = run_cmd(run, "mutation-quint-clean", [replay, trace])
     if "COVERAGE traces=1" not in clean_text:

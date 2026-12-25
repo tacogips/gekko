@@ -1,4 +1,5 @@
 """Exercise proof admission without accepting or modifying production evidence."""
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 import verify
 from raven_workflow import scratch_run
+import check_modes
 
 
 class Admission(unittest.TestCase):
@@ -36,7 +38,7 @@ class Admission(unittest.TestCase):
             controls = Path(commands[-1][-1])
             self.assertEqual(controls.name, 'controls')
             self.assertFalse(controls.exists())
-            self.assertTrue(any('-out:'+str(controls.parent/'unit-speed') in cmd for cmd in commands))
+            self.assertTrue(any('-out:'+str(controls.parent/'unit-none') in cmd for cmd in commands))
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')
@@ -58,6 +60,16 @@ class Admission(unittest.TestCase):
         self.assertRegex(line, pattern)
         self.assertNotRegex(line.replace(expected, 'odin/space/proofs/Space.lean'), pattern)
         self.assertNotRegex(line.replace('4 theorems', '0 theorems'), pattern)
+
+    def test_modes_follow_the_setting(self):
+        for value, expected in (('', {'unit-none'}), ('1', {'unit-none', 'unit-speed'})):
+            with patch.dict(os.environ, {check_modes.VARIABLE: value}), patch.object(verify, 'run') as run:
+                verify.verify(self.root, self.log, True)
+                run.reset_mock()
+                verify.verify(self.root, self.log, False)
+                built = {Path(arg[len('-out:'):]).name for call in run.call_args_list for arg in call.args[1]
+                         if str(arg).startswith('-out:') and Path(str(arg)).name.startswith('unit-')}
+                self.assertEqual(built, expected, value)
 
     def test_mid_run_change(self):
         with patch.object(verify, 'run', side_effect=lambda *_args: (self.pkg / 'file').touch()):

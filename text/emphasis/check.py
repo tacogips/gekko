@@ -8,7 +8,7 @@ Gates, in order (every gate fails closed; a skipped or missing item is a failure
   closure          odin-package-design deps.py before the build, then after
   proof            .raven/raven lean prove, lean olean, lean --run Vectors.lean, row comparison
   quint            quint check, `quint test` directed traces and seeded `quint run` traces
-  tests            odin test text -vet in debug and speed with memory tracking, Metal validation
+  tests            odin test text -vet in each selected mode with memory tracking, Metal validation
                    and the external vector and trace inputs; vectors and traces are compared here
   imports          odin test tests/imports, the external consumer, otool -L, a negative compile
   controls         unmodified baseline first, then isolated mutants (slant, weight, stale style)
@@ -35,6 +35,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 PKG = "text"
 DIR = "text/emphasis"
 QUINT_SEED = 12345
@@ -50,7 +52,7 @@ TEST_DEFINES = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
 ]
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MUTANT_TESTS = {
     "slant": "emphasis_ink_slant",
     "weight": "emphasis_ink_weight",
@@ -446,7 +448,7 @@ def gate_tests(h, rows, in_path, traces):
     manifest, expected_steps, tdir = write_manifest(h, traces)
     h.coverage["tests_expected"] = expected_tests
     h.coverage["trace_steps_expected"] = len(expected_steps)
-    for mode in ("debug", "speed"):
+    for mode in MODES:
         for stale in tdir.glob("*.obs"):
             stale.unlink()
         out = fresh(h.evidence / "bin" / f"text-test-{mode}")
@@ -467,10 +469,10 @@ def gate_tests(h, rows, in_path, traces):
                 raise Gate(f"expected four WORK rows, saw {len(work)}")
             (h.evidence / "bench" / "work-counts.txt").write_text("\n".join(work) + "\n")
             h.coverage["work_rows"] = work
-        # Bare run through the built-in adapters only (no external inputs), speed only to bound time.
-        if mode == "speed":
+        # Bare run through the built-in adapters only (no external inputs), last mode only to bound time.
+        if mode == list(MODES)[-1]:
             bare = fresh(h.evidence / "bin" / "text-test-bare")
-            blog = h.run("odin-test-bare", odin_cmd("test", PKG, "speed", bare, TEST_DEFINES))
+            blog = h.run("odin-test-bare", odin_cmd("test", PKG, mode, bare, TEST_DEFINES))
             check_test_log(blog, expected_tests, "bare")
     return expected_steps
 
@@ -479,7 +481,7 @@ def gate_imports(h):
     out = fresh(h.evidence / "bin" / "emphasis-imports")
     h.run("odin-test-imports", ["odin", "test", "tests/imports", "-vet", f"-out:{out}"])
     exe = fresh(h.evidence / "bin" / "emphasis-consumer")
-    h.run("consumer-build", ["odin", "build", f"{DIR}/consumer", "-vet", "-o:speed", f"-out:{exe}"])
+    h.run("consumer-build", ["odin", "build", f"{DIR}/consumer", "-vet", f"-o:{check_modes.binary_mode()}", f"-out:{exe}"])
     log = h.run("consumer-run", [str(exe)])
     if "emphasis consumer: ok" not in log:
         raise Gate("consumer did not report success")
@@ -646,7 +648,10 @@ def main():
         gate_imports(h)
         gate_mutants(h)
         gate_controls(h)
-        gate_bench(h)
+        if check_modes.release():
+            gate_bench(h)
+        else:
+            say("emphasis bench: timing runs only with ODIN_CHECK_RELEASE=1")
     except Gate as g:
         if h:
             h.finish(False, str(g))

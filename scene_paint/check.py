@@ -45,13 +45,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_modes  # noqa: E402
 import check_runner  # noqa: E402
 
 PKG = "scene_paint"
 PKG_NAME = "gekko_scene_paint"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 HOOKS = "-define:SCENE_PAINT_TEST_HOOKS=true"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 TEST_DEFINES = [
     HOOKS,
     "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -1278,13 +1279,32 @@ def smoke_and_bench(h):
         if not m or int(m.group(2)) < 3 or int(m.group(3)) < 2:
             raise Gate(f"smoke-{mode}: {m.group(0) if m else 'no SMOKE line'}")
         h.coverage[f"smoke_submitted_{mode}"] = int(m.group(2))
-    # Benchmarks: uninstrumented speed numbers, then a separate counted (hook) run.
+    # Benchmarks: uninstrumented speed numbers (release check only), then a separate counted (hook) run.
     machine = machine_identity(h)
     bench_env = dict(h.env, BENCH_MACHINE=machine)
-    exe = build_exe(h, "speed", "bench", f"{PKG}/bench", "bench")
-    out = h.run("bench-run", [exe], mode="speed", timeout=900, env=bench_env)
-    rows = [json.loads(ln[len("BENCH "):]) for ln in out.splitlines() if ln.startswith("BENCH ")]
-    if len(rows) < 8 or "BENCH_DONE counted=0" not in out:
+
+    def bench_rows(out):
+        return [json.loads(ln[len("BENCH "):]) for ln in out.splitlines() if ln.startswith("BENCH ")]
+
+    def counted_run():
+        mode = list(MODES)[-1]
+        counted = build_exe(h, mode, "bench-counted", f"{PKG}/bench", "bench", [HOOKS])
+        out = h.run("bench-counted-run", [counted], mode=mode, timeout=900, env=bench_env)
+        if "BENCH_DONE counted=1" not in out or "BENCH counted violation" in out:
+            raise Gate("bench: counted run did not report ok")
+        return out
+
+    release = check_modes.release()
+    if release:
+        exe = build_exe(h, "speed", "bench", f"{PKG}/bench", "bench")
+        out = h.run("bench-run", [exe], mode="speed", timeout=900, env=bench_env)
+        done = "BENCH_DONE counted=0"
+    else:
+        print("scene_paint bench: timing runs only with ODIN_CHECK_RELEASE=1", flush=True)
+        out = counted_run()
+        done = "BENCH_DONE counted=1"
+    rows = bench_rows(out)
+    if len(rows) < 8 or done not in out:
         raise Gate(f"bench: only {len(rows)} BENCH rows or no completion marker")
     for row in rows:
         for field in ("machine", "device", "unified_memory", "scale", "width", "height", "quads", "labels",
@@ -1301,8 +1321,11 @@ def smoke_and_bench(h):
     if len(devices) != 1:
         raise Gate(f"bench: rows disagree on the device: {sorted(devices)}")
     device, unified = next(iter(devices))
-    (h.evidence / "bench" / "bench.json").write_text(json.dumps(rows, indent=1))
-    h.coverage["bench_rows"] = len(rows)
+    if release:
+        (h.evidence / "bench" / "bench.json").write_text(json.dumps(rows, indent=1))
+        h.coverage["bench_rows"] = len(rows)
+    else:
+        h.coverage["counted_rows"] = len(rows)
     # Hardware that this run cannot exercise is recorded, never implied: sprite upload takes the
     # shared path on unified memory and the managed path on discrete GPUs.
     h.notes["device_memory_architecture"] = {
@@ -1314,10 +1337,8 @@ def smoke_and_bench(h):
         else "unified_gpu_shared_sprite_upload (text.upload)",
         "multi_gpu_or_external_gpu_renderer_mismatch",
     ]
-    counted = build_exe(h, "speed", "bench-counted", f"{PKG}/bench", "bench", [HOOKS])
-    out = h.run("bench-counted-run", [counted], mode="speed", timeout=900, env=bench_env)
-    if "BENCH_DONE counted=1" not in out or "BENCH counted violation" in out:
-        raise Gate("bench: counted run did not report ok")
+    if release:
+        counted_run()
 
 
 # ---- baseline and targeted negative controls ------------------------------------------------------

@@ -65,6 +65,13 @@ CONTROLS = {
     "M12 Git state left out of bounded keys": (
         "self.git_used |= sub in GIT_STATE", "pass",
         "test_inputs.Reuse.test_git_state_is_an_input_of_git_tasks"),
+    "M13 release setting left out of the key": (
+        '("HOME", "USER", "LOGNAME", "MISE_TRUSTED_CONFIG_PATHS")',
+        '("HOME", "USER", "LOGNAME", "MISE_TRUSTED_CONFIG_PATHS", RELEASE)',
+        "test_inputs.Reuse.test_release_setting_is_part_of_the_key"),
+    "M14 release setting not forwarded": (
+        "self.base_env[RELEASE] = release", "pass",
+        "test_inputs.Reuse.test_release_setting_is_part_of_the_key"),
 }
 
 

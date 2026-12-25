@@ -17,13 +17,13 @@ native objects. Gates, in order (missing evidence is a failure, never a skip):
   lean      `.raven/raven lean prove` with its axiom audit
   quint     typecheck, directed traces with independent final-state expectations, seeded random
             traces with the `safe` invariant
-  builds    the package tests, the replay and the non-test consumer in debug (-o:none) and speed,
+  builds    the package tests, the replay and the non-test consumer in each selected mode (debug; speed only in the release check),
             with memory tracking and fail-on-bad-memory, clipboard disabled; every other
             status_item test and live control is compiled with -build-mode:test and NOT run
   native    detached lifecycle, fault enumeration and worker rejection, per mode, inside a
             bundled accessory app; exact test counts and the explicit DETACHED_MARKER evidence
-  replay    every ITF row through the real facade in a fresh process, both modes
-  consumer  the public non-test consumer, both modes
+  replay    every ITF row through the real facade in a fresh process, each selected mode
+  consumer  the public non-test consumer, each selected mode
   controls  a truncated trace and a corrupted post-state must each fail the replay
 
 Every child is a direct supervised child with a timeout (30 s native, 300 s build or check); the
@@ -46,9 +46,11 @@ import tomllib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTS = REPO / "tests" / "unattended_status_item"
 PKG = REPO / "status_item"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
        "-define:ODIN_TEST_CLIPBOARD=false"]
 NATIVE_TIMEOUT = 30
@@ -466,7 +468,7 @@ def gate_replay(h, traces, controls=True):
     h.coverage["replay_rows"] = total
     if not controls:
         return
-    # negative controls: a truncated trace and a corrupted post-state must fail, in both modes
+    # negative controls: a truncated trace and a corrupted post-state must fail, in each selected mode
     lc = trace_rows(load_trace(traces["lifecycle"]))
     try:
         require_length(lc[: len(lc) // 2], DIRECTED["lifecycle"] + 1)

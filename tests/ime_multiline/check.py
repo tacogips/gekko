@@ -7,6 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+import check_modes  # noqa: E402
+
 RAVEN = '.raven/raven'
 MODEL = 'ime/multiline.qnt'
 OUT = Path(os.environ['RAVEN_RUN_DIR'])
@@ -66,7 +69,7 @@ def main():
     env = os.environ.copy()
     env['RAVEN_RUNNER'] = 'ime/multiline_replay'
     run([RAVEN, 'quint', 'test', MODEL, 'safe', '100', '60', '12345'], env=env)
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         run(['odin', 'test', 'tests/ime_multiline', '-vet', '-o:' + mode,
              '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
              '-out:' + str(OUT / ('ime-multiline-' + mode))])

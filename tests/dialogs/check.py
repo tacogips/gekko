@@ -9,7 +9,7 @@ Gates, in order (missing evidence is a failure, never a skip):
 
   tools         odin dev-2026-12, quint, lean and the local .raven/raven
   hygiene       production dependency closure, forbidden imports and tokens, public surface
-  state tests   `odin test tests/dialogs/state`, checked and speed, bad memory fatal
+  state tests   `odin test tests/dialogs/state`, each selected mode, bad memory fatal
   production    the demo builds without the test define: no fixture symbol in the binary, a consumer
                 naming a hook fails to compile without the define and compiles with it
   demo          `--smoke` of the external consumer (no dialog is presented)
@@ -18,8 +18,8 @@ Gates, in order (missing evidence is a failure, never a skip):
   replay        the Odin driver of the production transitions prints the same lines as Lean, checked
                 and speed, with coverage of every operation and result
   Quint         typecheck, four directed witnesses and 100 seeded random traces of at most 20 steps,
-                replayed against the production transitions in both builds
-  fixtures      the isolated main-thread AppKit scenarios, one process each, checked and speed, with a
+                replayed against the production transitions in each selected mode
+  fixtures      the isolated main-thread AppKit scenarios, one process each, each selected mode, with a
                 private HOME and TMPDIR (no preferences, no user input)
   controls      a false Lean theorem, a mutated production decision seen by the Lean comparison and a
                 corrupted ITF trace seen by the replay must each fail
@@ -44,9 +44,11 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 TESTS = REPO / "tests" / "dialogs"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
-MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
+MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 HOOKS = "-define:DIALOGS_TEST_HOOKS=true"
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 SCENARIOS = ["no_app", "validation", "choose_buttons", "open_panel", "allocation", "reentry", "host_modal",

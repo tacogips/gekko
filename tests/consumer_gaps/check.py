@@ -3,7 +3,7 @@
 
 Gates in order, stopping at the first failure: tools, the public package list and the
 runner import rule; the consumer beside a second quint-odin and the new accessibility,
-text and image_codec tests (-o:none and -o:speed, -vet, bad memory fails, one test
+text and image_codec tests (each selected mode (-o:none; -o:speed only in the release check), -vet, bad memory fails, one test
 thread, exact counts) plus the whole text package; mutation controls on private
 copies; unchanged pinned sources. A failed step is never retried. The popup work is
 covered by verify:popup and the press replay by verify:accessibility.
@@ -28,9 +28,11 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 CONSUMER = "tests/consumer_gaps/consumer"
 RUNNER = "vendor/raven/quint-odin"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 POOL = 4
 DUPLICATE = "Duplicate declaration of 'package quint_odin'"
 MEMORY = ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1"]

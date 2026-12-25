@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
     from raven_paths import evidence_path
@@ -140,9 +142,12 @@ def main():
         if mode == 'controls':
             controls(out)
         elif mode == 'native':
-            if execute(ROOT, out, 'debug', '-debug') != execute(ROOT, out, 'speed', '-o:speed'):
+            devices = {label: execute(ROOT, out, label, flag)
+                       for label, flag in check_modes.select(('debug', '-debug'), ('speed', '-o:speed'))}
+            first, *rest = devices
+            if any(devices[label] != devices[first] for label in rest):
                 raise ValueError('device changed between builds')
-            print('native debug and speed verified')
+            print(f'native {" and ".join(devices)} verified')
         else:
             raise ValueError(mode)
 

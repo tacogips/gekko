@@ -19,8 +19,10 @@ import tempfile
 import time
 
 ROOT = Path.cwd().resolve()
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 SEED = int(os.environ.get("IMAGES_SEED", "1"))
-OPT_LEVELS = ("none", "speed")
+OPT_LEVELS = check_modes.modes()
 ALLOWED_PACKAGE_RELATIVE = {"../metal"}
 ALLOWED_CONSUMER_RELATIVE = {"..", "../../metal"}
 ALLOWED_NONLOCAL = re.compile(r"^(core:|base:|vendor:darwin/Metal$)")
@@ -461,7 +463,7 @@ def check_build_and_tests(run, vectors):
                 print(f"  {opt}: {line}", flush=True)
         if opt == OPT_LEVELS[0]:
             consumer_bin = binary
-    # Production decisions must match Lean at both optimization levels.
+    # Production decisions must match Lean at each selected optimization level.
     want = expected.read_text().splitlines()
     for opt, rows in outputs.items():
         if rows != want:
@@ -471,8 +473,12 @@ def check_build_and_tests(run, vectors):
             fail(f"vectors {opt}: {len(rows)} rows vs {len(want)}; first difference at {first}: got {got_line!r} want {exp_line!r}")
         else:
             print(f"vectors {opt}: {len(rows)} rows identical to Lean", flush=True)
-    if len(outputs) == 2 and outputs[OPT_LEVELS[0]] != outputs[OPT_LEVELS[1]]:
-        fail("production decisions differ between -o:none and -o:speed")
+    if set(outputs) != set(OPT_LEVELS):
+        fail(f"vector outputs exist for {sorted(outputs)} of the planned modes {sorted(OPT_LEVELS)}")
+    else:
+        for opt in OPT_LEVELS[1:]:
+            if outputs[opt] != outputs[OPT_LEVELS[0]]:
+                fail(f"production decisions differ between -o:{OPT_LEVELS[0]} and -o:{opt}")
     return consumer_bin, consumer_cases
 
 

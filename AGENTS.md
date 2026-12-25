@@ -5,6 +5,8 @@ Read the pinned Raven sources under vendor/raven in this checkout.
 Use the local .raven/raven CLI built by mise run build:raven.
 Keep generated binaries and traces under .raven.
 Run the suite with `mise run check` (docs/migration/check-runner.md); `mise run test` reuses nothing.
+Checks compile with `-o:none`. Only the release check, `mise run test:release` (`ODIN_CHECK_RELEASE=1`), adds `-o:speed`.
+Take the modes from `scripts/check_modes.py`, never from a list in a script; `mise run verify:check-modes` enforces this.
 The coordinator independently runs any commands unavailable to workers.
 If shell access is limited, use Read, Write, Edit, Glob and Grep to complete
 the source, models and tests. Report unchecked commands in the handoff.

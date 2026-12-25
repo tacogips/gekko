@@ -4,7 +4,7 @@
 Gates in order, stopping at the first failure: tools; source hygiene; key names against the
 SDK header; the Lean proof; the new tests (-o:none, -o:speed, -vet, bad memory fails, one
 test thread); the native scenarios of the example on a window that never activates the
-application, one process at a time in both modes; mutation controls on private copies;
+application, one process at a time in each selected mode; mutation controls on private copies;
 unchanged sources. A failed step is never retried.
 
 Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
@@ -27,8 +27,10 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_modes  # noqa: E402
 CONSUMER = "tests/draw_helpers/consumer"
-MODES = ("none", "speed")
+MODES = check_modes.modes()
 SCENARIOS = ("visibility", "rows")
 SCENARIO_TIMEOUT = 20
 POOL = 4

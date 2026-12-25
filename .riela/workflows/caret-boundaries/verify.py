@@ -13,6 +13,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
+import check_modes  # noqa: E402
 
 PKG = 'text/boundaries'
 DESIGN = ('design.md', 'Caret.lean', 'boundary.qnt')
@@ -65,7 +66,7 @@ def verify(base, log, prove):
         if not (ROOT / PKG / name).read_text().strip():
             raise ValueError('missing ' + name)
     run(log, ['mise', 'run', 'test:text'])
-    for mode in ('none', 'speed'):
+    for mode in check_modes.modes():
         run(log, ['odin', 'test', 'text', '-o:'+mode, '-define:ODIN_TEST_THREADS=1',
                   '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out/('unit-'+mode))],
             r'^Finished [1-9]\d* tests? in .*All tests were successful\.')

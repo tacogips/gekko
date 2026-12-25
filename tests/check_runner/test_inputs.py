@@ -74,6 +74,38 @@ class Reuse(Case):
         (self.tools / "version").write_text("2.0\n")
         self.expect(repo, ["odin", "py"])
 
+    def test_release_setting_is_part_of_the_key(self):
+        seen = self.out / "seen"
+        repo = self.repo(f'''[tasks.mode]\nrun = "{self.mark("mode")} && echo ${{ODIN_CHECK_RELEASE:-default}} > '{seen}'"\n''',
+                         suite=["mode"])
+        self.expect(repo, ["mode"])
+        self.assertEqual(seen.read_text(), "default\n")
+        self.release = "1"
+        self.expect(repo, ["mode"])
+        self.assertEqual(seen.read_text(), "1\n")
+        for value in ("1", None, ""):
+            self.release = value
+            self.expect(repo, [])
+
+    def test_default_pass_is_not_a_release_pass(self):
+        repo = self.repo(f'''[tasks.strict]\nrun = "{self.mark("strict")} && test -z \\"$ODIN_CHECK_RELEASE\\""\n''',
+                         suite=["strict"])
+        self.settled(repo)
+        self.release = "1"
+        self.run_check(repo, code=1)
+        self.assertEqual(self.runs(), ["strict"])
+        self.clear()
+        self.release = None
+        self.expect(repo, [])
+
+    def test_invalid_release_setting_runs_nothing(self):
+        repo = self.project()
+        for value in ("0", "true", " 1"):
+            self.release = value
+            self.run_check(repo, code=2)
+            self.assertEqual(self.runs(), [], value)
+            self.assertEqual(self.records(), [], value)
+
     def with_submodule(self):
         library = self.base / "library"
         library.mkdir()

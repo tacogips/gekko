@@ -9,6 +9,8 @@ import sys
 import tempfile
 
 from verify_pool import ROOT, audit_quint_output, require, run
+sys.path.append(str(ROOT / "scripts"))
+import check_modes  # noqa: E402
 
 SPEC = Path(__file__).with_name('two_pool.qnt').resolve()
 
@@ -108,11 +110,11 @@ def check(work, log):
     trace['states'][1]['pools'][1]['owner']['#bigint'] = '9'
     bad.write_text(json.dumps(trace))
     baseline = None
-    for mode in ('debug', 'speed'):
+    for mode, flag in check_modes.select(('debug', '-debug'), ('speed', '-o:speed')):
         exe = work / mode
         run(log, ['odin', 'build', 'pixel_buffer/replay', '-vet', '-strict-style',
                   '-warnings-as-errors', '-define:GEKKO_TWO_POOL=true',
-                  '-debug' if mode == 'debug' else '-o:speed', f'-out:{exe}'])
+                  flag, f'-out:{exe}'])
         audit_links(run(log, ['otool', '-L', exe]))
         clean = run(log, [exe, named])
         audit(clean, 1, 18, directed_hist)
@@ -139,4 +141,5 @@ if __name__ == '__main__':
             check(work, log)
     finally:
         scratch.cleanup()
-    print('two-pool production replay passed 204 traces and 10063 transitions in debug and speed')
+    modes = dict(check_modes.select(('debug', '-debug'), ('speed', '-o:speed')))
+    print(f'two-pool production replay passed 204 traces and 10063 transitions in {" and ".join(modes)}')

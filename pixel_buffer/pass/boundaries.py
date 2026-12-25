@@ -3,8 +3,11 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parents[1] / "scripts"))
+import check_modes  # noqa: E402
 spec = importlib.util.spec_from_file_location("pixel_gate", HERE.parent / "check.py")
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
@@ -74,7 +77,7 @@ def verify():
             entry = BASE + rel
             label = rel.replace("/", "-")
             gate.closure(ctx, label, entry, {entry} | dependencies, [])
-            for mode, flag in (("debug", "-debug"), ("speed", "-o:speed")):
+            for mode, flag in check_modes.select(("debug", "-debug"), ("speed", "-o:speed")):
                 flags = []
                 if rel in ("benchmark", "readback"):
                     counters = rel == "readback" or mode == "debug"
