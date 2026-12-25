@@ -157,7 +157,7 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:check-modes"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -312,6 +312,21 @@ run = [
   "odin build text/bench_interleave -vet -o:speed -out:.raven/interleave-coordinator",
   "env MTL_DEBUG_LAYER=0 .raven/interleave-coordinator",
 ]
+
+[tasks."verify:safety"]
+description = "Find unsafe thread, defer and memory patterns in changed lines and test the safe examples"
+depends = ["builds:prepare"]
+run = '''
+set -eu
+safety=.agents/odin-safety
+# The commit before the rules were adopted. Older findings are repaired separately.
+base=f05554317bfec81b8901d9a61462d338f275833a
+# A shallow CI checkout does not have it.
+git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$base"
+python -B "$safety/check.py" --base "$base"
+python -B "$safety/test_check.py"
+odin test "$safety/examples" -vet -vet-nil-deref -vet-uninitialized -vet-atomic-access -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/odin-safety-examples
+'''
 
 [tasks."verify:packages"]
 depends = ["builds:prepare", "build:raven"]
