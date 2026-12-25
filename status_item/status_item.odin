@@ -88,14 +88,19 @@ attach :: proc(spec: Spec) -> (Handle, Result) {
 		return {}, .Native_Failure
 	}
 	// Commit: no allocation, client hook or recoverable branch from here.
+	plan := cand.plan
 	h, ok := st.commit(&g_registry, &cand)
 	if !ok {
 		graph_destroy(&staged)
 		return {}, .Native_Failure
 	}
 	install_graph(staged.item, button, &staged)
-	graph_release_temps(&staged)
 	g_graphs[h.slot] = staged
+	if staged.popover && !popover_rebuild(h.slot, &g_graphs[h.slot], &plan) {
+		popover_destroy(h.slot)
+		g_graphs[h.slot].popover = false
+	}
+	graph_release_temps(&g_graphs[h.slot])
 	return h, .Ok
 }
 
@@ -128,6 +133,7 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 		st.abort(&cand)
 		return .Native_Failure
 	}
+	plan := cand.plan
 	if _, ok := st.commit(&g_registry, &cand); !ok {
 		graph_destroy(&staged)
 		return .Native_Failure
@@ -136,9 +142,17 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 	staged.item, staged.bar = old.item, old.bar
 	old.item, old.bar = nil, nil
 	install_graph(staged.item, button, &staged)
-	graph_release_temps(&staged)
 	retired := old^
 	old^ = staged
+	if staged.popover {
+		if !popover_rebuild(h.slot, old, &plan) {
+			popover_destroy(h.slot)
+			old.popover = false
+		}
+	} else {
+		popover_destroy(h.slot)
+	}
+	graph_release_temps(old)
 	graph_release_parts(&retired) // disconnect, then release the previous revision
 	return .Ok
 }
@@ -154,6 +168,7 @@ detach :: proc(h: Handle) -> Result {
 	if res := st.detach(&g_registry, h); res != .Ok {
 		return res
 	}
+	popover_destroy(h.slot)
 	g := &g_graphs[h.slot]
 	retired := g^
 	g^ = {}

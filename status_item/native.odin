@@ -318,10 +318,13 @@ Graph :: struct {
 	image:   Id, // the button's NSImage (legacy or strip pair), +1 until retirement
 	target:  Id,
 	menu:    Id,
-	nrows:   int,
-	rows:    [st.MAX_ROWS]Id,
-	has_img: bool,
-	has_ttl: bool,
+	nrows:     int,
+	rows:      [st.MAX_ROWS]Id,
+	keep_open: [st.MAX_ROWS]bool,
+	has_img:     bool,
+	has_ttl:     bool,
+	popover:     bool,
+	primary_idx: int,
 }
 
 @(private = "package")
@@ -495,6 +498,8 @@ build_class :: proc(name: cstring, ivar_size: uint, action: bool) -> NS.Class {
 	ok := class_addIvar(c, TOKEN_IVAR, ivar_size, 3, "^v")
 	if action {
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("menuAction:"), auto_cast imp_action, "v@:@")) && ok
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("togglePopover:"), auto_cast imp_toggle_popover, "v@:@")) && ok
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("popoverAction:"), auto_cast imp_popover_action, "v@:@")) && ok
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_dealloc, "v@:")) && ok
 	} else {
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_witness_dealloc, "v@:")) && ok
@@ -618,7 +623,8 @@ retain_plain :: proc(o: Id) -> Id {
 
 // Builds the menu, target and row table of one revision into `g` (not yet installed).
 // On false the caller destroys the partial graph.
-build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
+build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token, primary_id: u64) -> bool {
+	g.primary_idx = -1
 	if plan.n == 0 {
 		return true
 	}
@@ -646,8 +652,12 @@ build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
 			return false
 		}
 		g.rows[i] = item
+		g.keep_open[i] = f.keep_open
 		g.nrows = i + 1
 		if f.kind == .Action {
+			if primary_id != 0 && f.id == primary_id {
+				g.primary_idx = i
+			}
 			intrinsics.objc_send(nil, item, "setTarget:", g.target)
 			intrinsics.objc_send(nil, item, "setEnabled:", bool(f.enabled))
 			intrinsics.objc_send(nil, item, "setState:", NS.Integer(1 if f.checked else 0))
@@ -708,7 +718,8 @@ build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> 
 		return false
 	}
 	g.has_img = g.image != nil
-	return build_menu(g, plan, tok)
+	g.popover = spec.popover
+	return build_menu(g, plan, tok, spec.primary_action_id)
 }
 
 // Installs prepared fields with void setters. No allocation or recoverable branch.
@@ -722,7 +733,17 @@ install_graph :: proc(item: Id, button: Id, g: ^Graph) {
 		pos = IMAGE_LEFT if g.has_ttl else IMAGE_ONLY
 	}
 	intrinsics.objc_send(nil, button, "setImagePosition:", NS.Integer(pos))
-	intrinsics.objc_send(nil, item, "setMenu:", g.menu)
+	if g.popover || g.primary_idx >= 0 {
+		intrinsics.objc_send(nil, item, "setMenu:", Id(nil))
+		intrinsics.objc_send(nil, button, "setTarget:", g.target)
+		intrinsics.objc_send(nil, button, "setAction:", ObjC.sel_registerName("togglePopover:"))
+		// NSEventMaskLeftMouseUp (1<<2) | NSEventMaskRightMouseUp (1<<4)
+		intrinsics.objc_send(nil, button, "sendActionOn:", NS.UInteger((1 << 2) | (1 << 4)))
+	} else {
+		intrinsics.objc_send(nil, button, "setTarget:", Id(nil))
+		intrinsics.objc_send(nil, button, "setAction:", NS.SEL(nil))
+		intrinsics.objc_send(nil, item, "setMenu:", g.menu)
+	}
 }
 
 // NSApp when it exists. Never creates the shared application.

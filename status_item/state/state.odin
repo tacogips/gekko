@@ -46,6 +46,7 @@ Row :: struct {
 	title:            string,
 	enabled, checked: bool,
 	images:           Image_Pair,
+	keep_open:        bool,
 }
 
 Section :: struct {
@@ -57,6 +58,8 @@ Spec :: struct {
 	icon:           Icon,
 	sections:       []Section,
 	images:         Image_Pair,
+	popover:        bool,
+	primary_action_id: u64,
 }
 
 Handle :: struct {
@@ -320,6 +323,7 @@ Flat :: struct {
 	title:            string,
 	enabled, checked: bool,
 	images:           Image_Pair,
+	keep_open:        bool,
 }
 
 Plan :: struct {
@@ -389,12 +393,13 @@ normalize_budget :: proc(sections: []Section, p: ^Plan, remaining: ^u64) -> (ok:
 				return false
 			}
 			p.rows[p.n] = Flat {
-				kind    = row.kind,
-				id      = row.id,
-				title   = row.title,
-				enabled = row.enabled,
-				checked = row.checked,
-				images  = row.images,
+				kind      = row.kind,
+				id        = row.id,
+				title     = row.title,
+				enabled   = row.enabled,
+				checked   = row.checked,
+				images    = row.images,
+				keep_open = row.keep_open,
 			}
 			p.n += 1
 		}
