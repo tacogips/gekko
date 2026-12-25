@@ -8,7 +8,7 @@ Focus :: distinct u64 // opaque to Gekko
 Part :: distinct u32 // a row or control inside a popup; 0 is none
 Token :: struct {id: ID, serial: u64} // one opening; zero is none
 
-Outside :: enum u8 {Consume, Pass, Keep} // Keep: stay open and consume
+Outside :: enum u8 {Consume, Pass, Keep, Pass_Keep} // Keep: stay open and consume. Pass_Keep: stay open and pass
 Escape :: enum u8 {Close, Report}
 Chord :: enum u8 {Consume, Close_Pass, Pass} // Command, Control or Option chords the popup does not own
 Other :: enum u8 {Consume, Pass} // plain keys mapped to .Other
@@ -247,6 +247,15 @@ mark_painted :: proc "contextless" (o: ^Owner, t: Token) -> bool {
 	return true
 }
 
+// Only passive layers are above layer i.
+@(private)
+uncovered :: proc "contextless" (o: ^Owner, i: int) -> bool {
+	for j in i + 1 ..< o.depth {
+		if o.layers[j].policy.outside != .Pass_Keep {return false}
+	}
+	return true
+}
+
 @(private)
 ready :: proc "contextless" (l: Layer) -> bool {return l.painted || !l.policy.needs_paint}
 
@@ -279,7 +288,10 @@ pointer :: proc "contextless" (o: ^Owner, e: Pointer_Event) -> (r: Reply) {
 			r.consumed, r.inside, r.target, r.part = true, true, o.layers[i].token, e.part
 			return
 		}
-		for i in 0 ..< o.depth {r.consumed |= o.layers[i].policy.outside != .Pass}
+		for i in 0 ..< o.depth {
+			outside := o.layers[i].policy.outside
+			r.consumed |= outside != .Pass && outside != .Pass_Keep
+		}
 	case .Down:
 		o.press, o.press_token, o.press_part = .None, {}, 0
 		if o.depth == 0 {
@@ -287,18 +299,26 @@ pointer :: proc "contextless" (o: ^Owner, e: Pointer_Event) -> (r: Reply) {
 			return
 		}
 		k := hit_index(o, e.x, e.y)
-		pass := true
-		for o.depth > k + 1 {
-			switch o.layers[o.depth - 1].policy.outside {
+		// Decide from the top down to the layer that contains the point. Keep blocks,
+		// the lowest Consume or Pass closes it and everything above, Pass_Keep is skipped.
+		pass, low, kept := true, o.depth, -1
+		walk: for i := o.depth - 1; i > k; i -= 1 {
+			switch o.layers[i].policy.outside {
 			case .Keep:
-				o.press = .Swallow
-				r.consumed, r.blocked, r.target = true, true, top(o)
-				return
+				kept = i
+				break walk
 			case .Consume:
-				pass = false
+				pass, low = false, i
 			case .Pass:
+				low = i
+			case .Pass_Keep:
 			}
-			cut(o, o.depth - 1, .Outside, &r.closed)
+		}
+		cut(o, low, .Outside, &r.closed)
+		if kept >= 0 {
+			o.press = .Swallow
+			r.consumed, r.blocked, r.target = true, true, o.layers[kept].token
+			return
 		}
 		if k < 0 {
 			o.press = .Content if pass else .Swallow
@@ -329,7 +349,7 @@ pointer :: proc "contextless" (o: ^Owner, e: Pointer_Event) -> (r: Reply) {
 			i := find(o, t)
 			r.inside = i >= 0 && contains(o.layers[i].rect, e.x, e.y)
 			if r.inside {r.part = e.part}
-			if e.kind == .Up && r.inside && part != 0 && part == e.part && i == o.depth - 1 && ready(o.layers[i]) {
+			if e.kind == .Up && r.inside && part != 0 && part == e.part && uncovered(o, i) && ready(o.layers[i]) {
 				pick(o, i, part, &r)
 			}
 		}

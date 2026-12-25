@@ -79,6 +79,22 @@ The [text package](text/design.md) shapes single lines with CoreText and
 composites premultiplied glyph textures through Metal. Run `mise run test:text`
 for layout, Unicode indexing and GPU readback checks.
 
+For many lines in one font, keep a `text.Font` and use `line_init_font` and
+`font_measure`. `text.fit` returns where a line must break, never inside a
+grapheme cluster; the caller applies its own word rule to `space` and `after`.
+
+```odin
+font: text.Font
+text.font_init(&font, "", 13) or_return
+defer text.font_destroy(&font)
+for at := 0; at < len(paragraph); {
+	line := text.fit(paragraph[at:], &font, width) or_return
+	cut := line.end if line.whole || line.space <= 0 else line.after
+	// draw paragraph[at:][:cut]
+	at += cut
+}
+```
+
 ## GPU design
 
 Gekko targets the interactions and visual behavior needed by its clients.
@@ -150,6 +166,20 @@ Draw the panel with `shapes.panel_records`, publish rows as
 ```odin
 placed, ok := popup.place(trigger, {264, popup.list_height(SPEC, n)}, window_rect, {gap = 4, inset = 8, scale = scale})
 menu, err := popup.open(&popups, {id = MENU, rect = placed.rect, focus = focus, claim_press = true})
+```
+
+A layer whose `outside` is `.Pass_Keep` stays open and lets an outside press
+reach whatever is below it.
+
+A popup read by VoiceOver is published as a `.Group` with its rows and `.Text`
+elements naming it as `parent`. A parent must appear earlier in the same slice.
+
+```odin
+accessibility.publish(&bridge, generation, []accessibility.Element{
+	{id = 1, name = "Chat", role = .Group, width = 300, height = 200, enabled = true},
+	{id = 2, name = turn_text, role = .Text, parent = 1, x = 10, y = 10, width = 280, height = 40, enabled = true},
+	{id = 3, name = "Copy", role = .Button, parent = 1, x = 10, y = 60, width = 60, height = 24, enabled = true},
+})
 ```
 
 ## AppKit text input

@@ -1,6 +1,6 @@
 // Ownership of a stack of popups (popup/owner.odin). Layer k covers x = k only; x = 9 is outside.
 module owner {
-  // outside: 0 consume, 1 pass, 2 keep. chord: 0 consume, 1 close and pass, 2 pass.
+  // outside: 0 consume, 1 pass, 2 keep, 3 pass and keep. chord: 0 consume, 1 close and pass, 2 pass.
   type Pol = { outside: int, chord: int, report: bool, dismiss: bool, paint: bool, stay: bool }
   type Layer = { serial: int, pol: Pol, focus: int, painted: bool }
   type Act = { op: str, arg: int, pol: Pol, flag: bool }
@@ -56,11 +56,17 @@ module owner {
     val x1 = { ...x0, press: 0, ptok: 0, ppart: 0 }
     if (n(x1) == 0) { s: { ...x1, press: 1 }, o: none } else {
       val k = if (x < n(x1)) x else -1
-      val d = reach(x1, k + 1, p => p.outside != 2)
-      val r = cut({ s: x1, o: none }, d)
-      if (d > k + 1) { s: { ...r.s, press: 2 }, o: { ...r.o, consumed: true, target: topTok(r.s) } }
+      // The blocking layer is the highest Keep above the hit layer.
+      val kept = range(k + 1, n(x1)).foldl(-1, (acc, i) => if (x1.layers[i].pol.outside == 2) i else acc)
+      // Closing starts at the lowest Consume or Pass above both.
+      val floor = if (kept >= 0) kept else k
+      val low = range(floor + 1, n(x1)).foldl(n(x1), (acc, i) =>
+        if (acc == n(x1) and Set(0, 1).contains(x1.layers[i].pol.outside)) i else acc)
+      val r = cut({ s: x1, o: none }, low)
+      if (kept >= 0) { s: { ...r.s, press: 2 }, o: { ...r.o, consumed: true, target: x1.layers[kept].serial } }
       else if (k < 0) {
-        val pass = range(0, n(x1)).foldl(true, (a, i) => a and x1.layers[i].pol.outside == 1)
+        // The press passes when every layer above the hit passes.
+        val pass = range(0, n(x1)).foldl(true, (a, i) => a and Set(1, 3).contains(x1.layers[i].pol.outside))
         { s: { ...r.s, press: if (pass) 1 else 2 }, o: { ...r.o, consumed: not(pass) } }
       } else {
         val l = x1.layers[k]
@@ -69,6 +75,9 @@ module owner {
       }
     }
   }
+  // Every layer above layer i is passive.
+  pure def uncovered(x: State, i: int): bool =
+    range(i + 1, n(x)).foldl(true, (a, j) => a and x.layers[j].pol.outside == 3)
   pure def up(x0: State, x: int, part: int): R = {
     val x1 = { ...x0, press: 0, ptok: 0, ppart: 0 }
     if (x0.press == 0) { s: x1, o: { ...none, consumed: n(x0) > 0 } }
@@ -76,7 +85,7 @@ module owner {
     else if (x0.press == 2) { s: x1, o: { ...none, consumed: true } }
     else {
       val r = { s: x1, o: { ...none, consumed: true, target: x0.ptok } }
-      if (x == n(x1) - 1 and x1.layers[x].serial == x0.ptok and part != 0 and part == x0.ppart and ready(x1.layers[x]))
+      if (x < n(x1) and uncovered(x1, x) and x1.layers[x].serial == x0.ptok and part != 0 and part == x0.ppart and ready(x1.layers[x]))
         pick(r, x) else r
     }
   }
@@ -129,7 +138,7 @@ module owner {
     val r = down(s, x, part)
     all { commit(r, "down", x * 10 + part, plain, false), contentDown' = not(r.o.consumed), contentKeys' = contentKeys,
           popupDown' = r.o.consumed, popupKeys' = popupKeys,
-          bad' = (bad or (n(r.s) > 0 and not(r.o.consumed))) }
+          bad' = (bad or (not(r.o.consumed) and r.s.layers.select(l => l.pol.outside != 3).length() > 0)) }
   }
   action pointerUp(x: int, part: int): bool = {
     val r = up(s, x, part)
@@ -170,7 +179,7 @@ module owner {
   }
 
   action step = {
-    nondet ou = 0.to(2).oneOf()
+    nondet ou = 0.to(3).oneOf()
     nondet ch = 0.to(2).oneOf()
     nondet a = Set(true, false).oneOf()
     nondet b = Set(true, false).oneOf()
@@ -197,6 +206,7 @@ module owner {
   val noChoice = out.chosen == 0
   val noNested = n(s) < 4
   val noKeep = not(act.op == "down" and out.consumed and out.closed > 0 and n(s) > 0)
+  val noPassive = not(act.op == "down" and not(out.consumed) and n(s) > 0)
 
   pure def pol(o: int, c: int): Pol = { ...plain, outside: o, chord: c }
   run menuPressRun = init.then(pointerDown(9, 0)).then(open({ ...plain, paint: true }, true)).then(pointerUp(9, 0)).expect(out.consumed)
@@ -218,4 +228,17 @@ module owner {
     .then(pointerUp(9, 0)).expect(not(out.consumed))
   run blurRun = init.then(open({ ...plain, stay: true }, false)).then(open(plain, false)).then(blur).expect(n(s) == 1)
     .then(end).expect(n(s) == 0).then(open(plain, false)).expect(out.err == 7)
+  run passiveRun = init.then(open(pol(3, 0), false)).then(pointerDown(9, 0)).expect(not(out.consumed) and contentDown and n(s) == 1)
+    .then(pointerUp(9, 0)).expect(not(out.consumed))
+    .then(open(pol(0, 0), false)).then(pointerDown(9, 0)).expect(out.consumed and out.closed == 1 and n(s) == 1)
+    .then(pointerUp(9, 0))
+    .then(open(pol(1, 0), false)).then(pointerDown(9, 0)).expect(not(out.consumed) and out.closed == 1 and n(s) == 1)
+    .then(pointerUp(9, 0))
+    .then(closeAt(0)).then(open(pol(0, 0), false)).then(open(pol(3, 0), false))
+    .then(pointerDown(9, 0)).expect(out.consumed and out.closed == 2 and n(s) == 0)
+  run passiveKeepRun = init.then(open(pol(2, 0), false)).then(open(pol(3, 0), false))
+    .then(pointerDown(9, 0)).expect(out.consumed and out.closed == 0 and out.target == 1 and n(s) == 2)
+    .then(pointerUp(9, 0)).then(closeAt(0))
+    .then(open(plain, false)).then(open(pol(3, 0), false))
+    .then(pointerDown(0, 1)).then(pointerUp(0, 1)).expect(out.chosen == 3 and n(s) == 0)
 }

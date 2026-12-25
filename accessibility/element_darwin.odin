@@ -25,6 +25,11 @@ element_revoke :: proc(s: ^Element_State) {
  s.view = nil
 }
 
+@(private)
+pressable :: proc(role: Role) -> bool {
+ return role == .Checkbox || role == .Menu_Item || role == .Button
+}
+
 // The native owner must compare the actual object identity against its current
 // children before passing current=true. Logical checkbox IDs are not identities.
 @(private)
@@ -32,7 +37,7 @@ element_press :: proc(s: ^Element_State, receiver: rawptr, current: bool) -> boo
  if s == nil || s.bridge == nil || !NS.Thread.isMainThreadStatic() {return false}
  b := s.bridge
  return submit_press(&bridge_state(b).queue, bridge_state(b).owner == rawptr(b) && !bridge_state(b).busy,
-                     current && receiver == s.identity, s.box.enabled, s.box.id, s.generation, bridge_state(b).generation)
+                     current && receiver == s.identity, s.box.enabled && pressable(s.box.role), s.box.id, s.generation, bridge_state(b).generation)
 }
 
 // Convert the top-left-origin model rectangle using the current bounds on every
@@ -86,6 +91,8 @@ element_role :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
   case .Checkbox:
   case .Menu_Item: name = "AXMenuItem"
   case .Button: name = "AXButton"
+  case .Group: name = "AXGroup"
+  case .Text: name = "AXStaticText"
   }
  }
  return intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSString")), "stringWithUTF8String:", name)
@@ -94,13 +101,14 @@ element_role :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
 element_label :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
  s := element_state(self)
- if s == nil {return nil}
+ if s == nil || s.box.role == .Text {return nil} // static text is read from its value
  return s.label
 }
 @(private)
 element_value :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
  s := element_state(self)
+ if s != nil && s.box.role == .Text {return s.label}
  if s == nil || s.box.role != .Checkbox {return nil}
  return intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSNumber")), "numberWithInt:", i32(s.box.checked))
 }
@@ -121,7 +129,82 @@ element_parent :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
  s := element_state(self)
  if s == nil || s.bridge == nil || s.view == nil {return nil}
+ if s.box.parent != 0 {return element_group(s)}
  return NSAccessibilityUnignoredAncestor(s.view)
+}
+
+// The group of a child is looked up in the current publication on each query, so
+// no element keeps a reference to another and there is no retain cycle.
+@(private)
+element_group :: proc(s: ^Element_State) -> rawptr {
+ v := view_state(s.view)
+ if v == nil {return nil}
+ for i in 0..<v.count {
+  other := element_state(v.items[i])
+  if other != nil && other.bridge != nil && other.box.role == .Group && other.box.id == s.box.parent {return v.items[i]}
+ }
+ return nil
+}
+
+// A group's elements in publication order. Never nil; empty after withdrawal.
+@(private)
+element_group_children :: proc(s: ^Element_State) -> rawptr {
+ result := intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSMutableArray")), "array")
+ if s.bridge == nil || s.view == nil || s.box.id == 0 {return result}
+ v := view_state(s.view)
+ if v == nil {return result}
+ for i in 0..<v.count {
+  other := element_state(v.items[i])
+  if other != nil && other.box.parent == s.box.id {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", v.items[i])}
+ }
+ return result
+}
+
+@(private)
+element_super :: proc "c" (self: rawptr) -> ObjC.objc_super {
+ context = runtime.default_context()
+ return {receiver = cast(ObjC.id)self, super_class = intrinsics.objc_find_class("NSAccessibilityElement")}
+}
+@(private)
+element_children :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
+ context = runtime.default_context()
+ s := element_state(self)
+ if s != nil && s.box.role == .Group {return element_group_children(s)}
+ sup := element_super(self)
+ send := cast(proc "c" (^ObjC.objc_super, ObjC.SEL) -> rawptr)ObjC.objc_msgSendSuper
+ return send(&sup, ObjC.sel_registerName("accessibilityChildren"))
+}
+// NSAccessibilityElement does not search its children, which would hide the
+// elements of a group from the pointer. The point is in screen coordinates.
+@(private)
+element_hit_test :: proc "c" (self: rawptr, _: NS.SEL, point: NS.Point) -> rawptr {
+ context = runtime.default_context()
+ s := element_state(self)
+ if s == nil || s.box.role != .Group {
+  sup := element_super(self)
+  send := cast(proc "c" (^ObjC.objc_super, ObjC.SEL, NS.Point) -> rawptr)ObjC.objc_msgSendSuper
+  return send(&sup, ObjC.sel_registerName("accessibilityHitTest:"), point)
+ }
+ children := element_group_children(s)
+ count := intrinsics.objc_send(uint, cast(^NS.Object)(children), "count")
+ for i := int(count) - 1; i >= 0; i -= 1 {
+  child := intrinsics.objc_send(rawptr, cast(^NS.Object)(children), "objectAtIndex:", uint(i))
+  frame := element_frame(element_state(child))
+  if point.x >= frame.origin.x && point.x < frame.origin.x + frame.size.width &&
+     point.y >= frame.origin.y && point.y < frame.origin.y + frame.size.height {
+   return element_hit_test(child, nil, point)
+  }
+ }
+ return self
+}
+@(private)
+element_selector_allowed :: proc "c" (self: rawptr, _: NS.SEL, selector: NS.SEL) -> bool {
+ context = runtime.default_context()
+ s := element_state(self)
+ if s != nil && !pressable(s.box.role) && selector == ObjC.sel_registerName("accessibilityPerformPress") {return false}
+ sup := element_super(self)
+ send := cast(proc "c" (^ObjC.objc_super, ObjC.SEL, NS.SEL) -> bool)ObjC.objc_msgSendSuper
+ return send(&sup, ObjC.sel_registerName("isAccessibilitySelectorAllowed:"), selector)
 }
 @(private)
 element_frame_imp :: proc "c" (self: rawptr, _: NS.SEL) -> NS.Rect {
@@ -166,6 +249,9 @@ element_class :: proc() -> NS.Class {
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityParent"), auto_cast element_parent, "@@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityFrame"), auto_cast element_frame_imp, "{CGRect={CGPoint=dd}{CGSize=dd}}@:")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityPerformPress"), auto_cast element_press_imp, "B@:")) && ok
+ ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityChildren"), auto_cast element_children, "@@:")) && ok
+ ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("accessibilityHitTest:"), auto_cast element_hit_test, "@@:{CGPoint=dd}")) && ok
+ ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isAccessibilitySelectorAllowed:"), auto_cast element_selector_allowed, "B@::")) && ok
  ok = bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("dealloc"), auto_cast element_dealloc, "v@:")) && ok
  if !ok {ObjC.objc_disposeClassPair(cls); return nil}
  ObjC.objc_registerClassPair(cls)

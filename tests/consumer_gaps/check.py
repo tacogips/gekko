@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""Fail-closed gate for the consumer gaps (run: mise run verify:consumer-gaps).
+
+Gates in order, stopping at the first failure: tools, the public package list and the
+runner import rule; the consumer beside a second quint-odin and the new accessibility,
+text and image_codec tests (-o:none and -o:speed, -vet, bad memory fails, one test
+thread, exact counts) plus the whole text package; mutation controls on private
+copies; unchanged pinned sources. A failed step is never retried. The popup work is
+covered by verify:popup and the press replay by verify:accessibility.
+
+Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
+.raven/consumer-gaps-check.* directory. Nothing here writes to git or edits sources.
+"""
+
+import concurrent.futures
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+CONSUMER = "tests/consumer_gaps/consumer"
+RUNNER = "vendor/raven/quint-odin"
+MODES = ("none", "speed")
+POOL = 4
+DUPLICATE = "Duplicate declaration of 'package quint_odin'"
+MEMORY = ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1"]
+INLINE = "-define:ODIN_TEST_INLINE=true"  # AppKit objects need the main thread
+HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
+COUNT_WORK = "-define:TEXT_COUNT_WORK=true"
+# label: package directory, test package name, test file, extra flags, number of tests
+NEW_TESTS = {
+    "accessibility": ("accessibility", "accessibility", "accessibility/tree_test.odin", [INLINE], 5),
+    "text": ("text", "gekko_text", "text/fit_test.odin", [COUNT_WORK], 7),
+    "image_codec": ("tests/image_codec", "image_codec_tests", None, [HOOKS], 2),
+}
+IMAGE_TESTS = ("orientation_given", "orientation_given_refused")
+CONTROLS = 8
+
+
+class Gate(Exception):
+    pass
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def walk():
+    for directory, subdirs, files in os.walk(REPO):
+        rel = Path(directory).relative_to(REPO)
+        subdirs[:] = sorted(d for d in subdirs
+                            if not d.startswith(".") and not (rel == Path(".") and d in ("tests", "vendor")))
+        yield rel, sorted(f for f in files if f.endswith(".odin"))
+
+
+def public_packages():
+    """Every directory with a non-test source file whose package is not main."""
+    found = []
+    for rel, files in walk():
+        if "consumer" in rel.parts or rel.as_posix() == "text/sweep/replay/sut":
+            continue
+        for name in files:
+            if name.endswith("_test.odin"):
+                continue
+            text = (REPO / rel / name).read_text()
+            if re.search(r"(?m)^#\+(test|ignore)\b", text):
+                continue
+            package = re.search(r"(?m)^package\s+(\w+)", text)
+            if package and package.group(1) != "main":
+                found.append(rel.as_posix())
+                break
+    return found
+
+
+class Harness:
+    def __init__(self):
+        os.chdir(REPO)
+        self.started = time.time()
+        build_root = subprocess.run(
+            [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        if not build_root:
+            raise Gate("scripts/odin_paths.py printed no build root")
+        Path(".raven").mkdir(exist_ok=True)
+        self.evidence = Path(tempfile.mkdtemp(prefix="consumer-gaps-check.", dir=".raven")).resolve()
+        Path(build_root).mkdir(parents=True, exist_ok=True)
+        self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
+        self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))
+        for sub in ("logs", "bin", "mut"):
+            (self.evidence / sub).mkdir()
+        self.commands, self.coverage, self.counter = [], {}, 0
+        self.lock = threading.Lock()
+
+    def run(self, name, argv, expect_fail=False, timeout=900):
+        """Runs one child in its own process group; 124 is a timeout."""
+        with self.lock:
+            self.counter += 1
+            log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+        argv = [str(a) for a in argv]
+        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            out, _ = child.communicate(timeout=timeout)
+            rc = child.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            out, _ = child.communicate()
+            rc = 124
+        out = out.decode("utf-8", "replace")
+        log.write_text("$ " + " ".join(argv) + "\n" + out + f"\n--- EXIT {rc} ---\n")
+        with self.lock:
+            self.commands.append({"name": name, "argv": argv, "log": str(log), "exit": rc,
+                                  "expected_failure": expect_fail})
+        if rc == 124 or (rc != 0) != expect_fail:
+            wanted = "failure" if expect_fail else "success"
+            raise Gate(f"{name}: exit {rc} (expected {wanted}), log {log}")
+        return out
+
+    def finish(self, error):
+        manifest = {"overall_exit": 0 if error is None else 1, "error": error, "started": self.started,
+                    "evidence": str(self.evidence), "coverage": self.coverage, "commands": self.commands}
+        (self.evidence / "manifest.json").write_text(json.dumps(manifest, indent=1))
+        shutil.rmtree(self.run_tmp, ignore_errors=True)
+
+
+def parallel(jobs):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=POOL) as pool:
+        futures = [pool.submit(job) for job in jobs]
+        return [f.result() for f in futures]
+
+
+def check_tests(log, expected, label):
+    finished = re.search(r"Finished (\d+) tests?", log)
+    if not finished or (expected is not None and int(finished.group(1)) != expected):
+        raise Gate(f"{label}: expected {expected} executed tests, saw {finished.group(0) if finished else None}")
+    if "All tests were successful." not in log and "The test was successful." not in log:
+        raise Gate(f"{label}: failing tests")
+    if re.search(r"(?i)memory leak|bad free|incorrect free|failed assertion|skipp", log):
+        raise Gate(f"{label}: memory or skip diagnostics")
+
+
+def gate_static(h):
+    if platform.system() != "Darwin":
+        raise Gate("macOS is required")
+    if shutil.which("odin") is None:
+        raise Gate("missing tool: odin")
+    version = h.run("odin-version", ["odin", "version"])
+    if "dev-2026-12" not in version:
+        raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
+    if not (REPO / RUNNER / "itf.odin").is_file():
+        raise Gate(f"missing {RUNNER}")
+
+    packages = public_packages()
+    imported = re.findall(r'(?m)^import\s+(?:\w+\s+)?"gekko:([^"]+)"', (REPO / CONSUMER / "consumer_test.odin").read_text())
+    if sorted(imported) != sorted(packages):
+        raise Gate(f"consumer imports differ from the public packages: missing {sorted(set(packages) - set(imported))}, "
+                   f"extra {sorted(set(imported) - set(packages))}")
+    # Odin compiles the test files of an imported package in a consumer's odin test.
+    for rel in packages:
+        for path in sorted((REPO / rel).glob("*.odin")):
+            if re.search(r'(?m)^\s*import\s+(?:\w+\s+)?"[^"]*quint-odin"', path.read_text()):
+                raise Gate(f"{path.relative_to(REPO)} imports the Raven runner")
+    h.coverage["public_packages"] = len(packages)
+
+
+def consumer_command(h, root, mode, label):
+    runner = h.evidence / "runner" / label
+    shutil.copytree(REPO / RUNNER, runner / "quint-odin")
+    return ["odin", "test", root / CONSUMER, f"-o:{mode}", f"-collection:gekko={root}",
+            f"-collection:raven={runner}", *MEMORY, f"-out:{h.evidence / 'bin' / label}"]
+
+
+def test_command(h, root, key, mode, label, names=None):
+    directory, package, test_file, extra, count = NEW_TESTS[key]
+    if names is None:
+        if test_file is None:
+            names = list(IMAGE_TESTS)
+        else:
+            names = re.findall(r"(?m)^[ \t]*@\(test\)\s*\n[ \t]*(\w+) ::", (REPO / test_file).read_text())
+        if len(names) != count:
+            raise Gate(f"{key}: expected {count} new tests, found {names}")
+    selected = ",".join(f"{package}.{name}" for name in names)
+    return ["odin", "test", root / directory, "-vet", f"-o:{mode}", *MEMORY, *extra,
+            f"-define:ODIN_TEST_NAMES={selected}", f"-out:{h.evidence / 'bin' / label}"], len(names)
+
+
+def gate_tests(h):
+    def consumer(mode):
+        label = f"consumer-{mode}"
+        check_tests(h.run(label, consumer_command(h, REPO, mode, label)), 1, label)
+        h.coverage[label] = 1
+
+    def new(key, mode):
+        label = f"test-{key}-{mode}"
+        argv, count = test_command(h, REPO, key, mode, label)
+        check_tests(h.run(label, argv), count, label)
+        h.coverage[label] = count
+
+    def whole_text():
+        label = "test-text-all"
+        log = h.run(label, ["odin", "test", "text", "-vet", "-o:none", *MEMORY, f"-out:{h.evidence / 'bin' / label}"])
+        check_tests(log, None, label)
+
+    jobs = [lambda mode=mode: consumer(mode) for mode in MODES]
+    jobs += [lambda key=key, mode=mode: new(key, mode) for key in NEW_TESTS for mode in MODES]
+    jobs.append(whole_text)
+    parallel(jobs)
+
+
+def mutation_copy(h, case):
+    root = h.evidence / "mut" / case
+    skip = shutil.ignore_patterns(".git", ".raven", ".riela", "vendor", "_apalache-out", "lean-odin",
+                                  "__pycache__", "*.olean")
+    shutil.copytree(REPO, root, ignore=skip)
+    shutil.copytree(REPO / RUNNER, root / RUNNER)
+    return root
+
+
+def apply_once(path, old, new):
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise Gate(f"mutation anchor in {path.name} occurs {text.count(old)} times, required exactly once")
+    path.write_text(text.replace(old, new))
+
+
+def control(h, case, key, test, rel, old, new):
+    root = mutation_copy(h, case)
+    if key is None:  # the consumer build
+        base = consumer_command(h, root, "none", f"control-{case}-baseline")
+        mutant = consumer_command(h, root, "none", f"control-{case}-mutant")
+    else:
+        base, _ = test_command(h, root, key, "none", f"control-{case}-baseline", [test])
+        mutant, _ = test_command(h, root, key, "none", f"control-{case}-mutant", [test])
+    check_tests(h.run(f"control-{case}-baseline", base), 1, f"control-{case}-baseline")
+    apply_once(root / rel, old, new)
+    log = h.run(f"control-{case}-mutant", mutant, expect_fail=True)
+    if key is None:
+        if DUPLICATE not in log:
+            raise Gate(f"control {case}: expected diagnostic {DUPLICATE!r} missing")
+    elif not re.search(r"Finished 1 tests?", log) or f"{test}()" not in log:
+        raise Gate(f"control {case}: no assertion failure in {test} (build error or crash)")
+    h.coverage.setdefault("controls", []).append(case)
+
+
+def gate_controls(h):
+    ax, element = "accessibility", "accessibility/element_darwin.odin"
+    cases = [
+        ("runner-in-tests", None, None, "accessibility/press_model_test.odin",
+         'import "core:testing"\n', 'import "core:testing"\nimport q "../vendor/raven/quint-odin"\n'),
+        ("flat-children", ax, "group_tree", "accessibility/view_darwin.odin",
+         "return state == nil || state.box.parent == 0", "return state == nil || state.box.parent >= 0"),
+        ("late-parent", ax, "parent_validation", "accessibility/bridge_darwin.odin",
+         "for earlier in boxes[:i] {", "for earlier in boxes[:max(i, len(boxes))] {"),
+        ("blind-group", ax, "group_hit_and_press", element,
+         "return element_hit_test(child, nil, point)", "return self"),
+        ("unmeasured-guess", "text", "fit_breaks_where_it_must", "text/fit.odin",
+         "last := max(lo, 1)", "last := guess"),
+        ("cut-cluster", "text", "fit_giant_cluster", "text/fit.odin",
+         "stops = stops[:len(stops) - 1] // that cluster may continue past the window", ""),
+        ("font-per-probe", "text", "fit_cost", "text/font.odin",
+         "work_probes += 1\n\t}\n", 'work_probes += 1\n\t}\n\trelease(rawptr(create_font("", font.size)))\n'),
+        ("given-ignored", "image_codec", "orientation_given", "image_codec/decode_darwin.odin",
+         "return options.given_orientation", "return file"),
+    ]
+    parallel([lambda c=c: control(h, *c) for c in cases])
+    h.coverage["controls"].sort()
+    if len(h.coverage["controls"]) != CONTROLS:
+        raise Gate(f"expected {CONTROLS} controls, ran {h.coverage['controls']}")
+
+
+def pinned_sources():
+    files = [REPO / "mise.toml"]
+    files += [REPO / rel / name for rel, names in walk() for name in names]
+    files += [p for p in (REPO / "tests").rglob("*") if p.is_file() and p.suffix in (".odin", ".py", ".qnt", ".sh")]
+    return {str(p.relative_to(REPO)): sha256(p) for p in sorted(files)}
+
+
+def main():
+    h, error = None, None
+    try:
+        h = Harness()
+        print(f"evidence: {h.evidence}", flush=True)
+        pinned = pinned_sources()
+        gate_static(h)
+        (h.evidence / "runner").mkdir()
+        gate_tests(h)
+        gate_controls(h)
+        if pinned_sources() != pinned:
+            raise Gate("sources changed while the gate ran")
+        h.coverage["pinned_sources"] = len(pinned)
+    except Gate as e:
+        error = str(e)
+    except Exception as e:  # fail closed on any unexpected error
+        error = f"{type(e).__name__}: {e}"
+    finally:
+        if h is not None:
+            h.finish(error)
+            print(f"coverage: {json.dumps(h.coverage)}")
+            print(f"manifest: {h.evidence / 'manifest.json'}")
+    print("CONSUMER GAPS CHECK PASS" if error is None else f"CONSUMER GAPS CHECK FAIL: {error}")
+    return 0 if error is None else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

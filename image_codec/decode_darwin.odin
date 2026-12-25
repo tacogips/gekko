@@ -76,7 +76,14 @@ size_valid :: proc(size: Size) -> bool {
 // Steps 2: options common to probe and decode.
 @(private)
 check_options :: proc(options: Options) -> (Limits, Error) {
-	if options.animation > .Reject || options.orientation > .Ignore || options.trailing > .Reject || options.verify > .Stream {
+	if options.animation > .Reject || options.orientation > .Given || options.trailing > .Reject || options.verify > .Stream {
+		return {}, .Invalid_Argument
+	}
+	if options.orientation == .Given {
+		if options.given_orientation < 1 || options.given_orientation > 8 {
+			return {}, .Invalid_Argument
+		}
+	} else if options.given_orientation != 0 {
 		return {}, .Invalid_Argument
 	}
 	return container.limits_resolve(options.limits)
@@ -205,11 +212,25 @@ session_read :: proc(s: ^Session, encoded: []u8, scan: container.Scan, options: 
 		displayed   = {scan.width, scan.height},
 		orientation = u8(orientation),
 		frames      = frames,
+		orientation_present = o_present,
 	}
-	if orientation >= 5 && options.orientation == .Apply {
+	if applied_orientation(options, u8(orientation)) >= 5 {
 		s.info.displayed = {scan.height, scan.width}
 	}
 	return .None
+}
+
+// The orientation applied to the stored pixels, given the file's.
+@(private)
+applied_orientation :: proc(options: Options, file: u8) -> u8 {
+	switch options.orientation {
+	case .Apply:
+		return file
+	case .Given:
+		return options.given_orientation
+	case .Ignore:
+	}
+	return 1
 }
 
 @(private)
@@ -284,7 +305,7 @@ orientation_transform :: proc(orientation: u8, w, h: f64) -> CG.AffineTransform 
 @(private)
 decode_frame :: proc(s: ^Session, options: Options, limits: Limits, allocator: runtime.Allocator) -> (image: Image, err: Error) {
 	sw, sh := s.info.width, s.info.height
-	orientation := options.orientation == .Apply ? s.info.orientation : 1
+	orientation := applied_orientation(options, s.info.orientation)
 
 	dw, dh := container.output_size(sw, sh, orientation, options.size)
 	if dw == 0 || dh == 0 || dw > limits.axis || dh > limits.axis {

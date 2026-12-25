@@ -15,6 +15,8 @@ Role :: enum u8 {
  Checkbox, // AXCheckBox; the value is checked
  Menu_Item, // AXMenuItem: a row of a menu
  Button, // AXButton: a row or control of any other popup
+ Group, // AXGroup: a popup or section; other elements name it as parent
+ Text, // AXStaticText: read, never pressed; the name is its value
 }
 
 // Element describes a top-left-origin rectangle in view points.
@@ -25,6 +27,7 @@ Element :: struct {
  checked, enabled: bool,
  role: Role,
  selected: bool, // the highlighted row; not for Checkbox
+ parent: u64, // 0: the view. Otherwise the id of a Group earlier in the same slice
 }
 Checkbox :: Element
 
@@ -106,12 +109,28 @@ valid_checkbox :: proc(c: Checkbox) -> bool {
   if math.is_nan(v) || math.is_inf(v) {return false}
  }
  if c.role > max(Role) || c.role == .Checkbox && c.selected || c.role != .Checkbox && c.checked {return false}
+ if (c.role == .Group || c.role == .Text) && c.selected {return false}
  return c.width > 0 && c.height > 0
+}
+
+// A parent is a group earlier in the same publication, so there is no cycle and
+// no orphan. An element with id 0 cannot be a parent.
+@(private)
+valid_parents :: proc(boxes: []Checkbox) -> bool {
+ for c, i in boxes {
+  if c.parent == 0 {continue}
+  found := false
+  for earlier in boxes[:i] {
+   if earlier.id == c.parent {found = earlier.role == .Group; break}
+  }
+  if !found {return false}
+ }
+ return true
 }
 
 @(private)
 same_checkbox :: proc(a, b: Checkbox) -> bool {
- return a.id == b.id && a.name == b.name && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.checked == b.checked && a.enabled == b.enabled && a.role == b.role && a.selected == b.selected
+ return a.id == b.id && a.name == b.name && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.checked == b.checked && a.enabled == b.enabled && a.role == b.role && a.selected == b.selected && a.parent == b.parent
 }
 
 // publish copies its inputs. A failed publication leaves the previous snapshot
@@ -122,6 +141,7 @@ publish :: proc(b: ^Bridge, generation: u64, boxes: []Checkbox) -> bool {
   if !valid_checkbox(c) {if AX_TEST_POSTS {fmt.eprintfln("panel: publish rejected invalid checkbox %d", i)}; return false}
   for j in 0..<i {if boxes[j].id == c.id {return false}}
  }
+ if !valid_parents(boxes) {if AX_TEST_POSTS {fmt.eprintln("panel: publish rejected an invalid parent")}; return false}
  if bridge_state(b).has_generation && generation <= bridge_state(b).generation {
   if generation != bridge_state(b).generation || !bridge_state(b).has_snapshot || len(boxes) != bridge_state(b).count {return false}
   for c, i in boxes {if !same_checkbox(c, bridge_state(b).boxes[i]) {return false}}

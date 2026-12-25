@@ -261,6 +261,48 @@ orientation_table :: proc(t: ^testing.T) {
 }
 
 @(test)
+orientation_given :: proc(t: ^testing.T) {
+	begin()
+	context.allocator = context.temp_allocator
+	want := [8]string{"ABC/DEF", "CBA/FED", "FED/CBA", "DEF/ABC", "AD/BE/CF", "DA/EB/FC", "FC/EB/DA", "CF/BE/AD"}
+	for tag in ([2]u32{0, 6}) {
+		data := letters_tiff(tag)
+		for expected, i in want {
+			options := codec.Options{orientation = .Given, given_orientation = u8(i + 1)}
+			image := decode_ok(t, data, options)
+			got := letters_of(image)
+			testing.expectf(t, got == expected, "tag %d given %d: got %s want %s", tag, i + 1, got, expected)
+			testing.expect_value(t, image.info.orientation, u8(tag == 0 ? 1 : 6))
+			testing.expect_value(t, image.info.orientation_present, tag != 0)
+			testing.expect_value(t, image.info.displayed, [2]u32{image.width, image.height})
+			info, err := codec.probe(data, options)
+			testing.expect_value(t, err, codec.Error.None)
+			testing.expect_value(t, info, image.info)
+		}
+	}
+	expect_no_live(t)
+}
+
+@(test)
+orientation_given_refused :: proc(t: ^testing.T) {
+	begin()
+	context.allocator = context.temp_allocator
+	data := letters_tiff(6)
+	for bad in ([?]codec.Options {
+		{orientation = .Given},
+		{orientation = .Given, given_orientation = 9},
+		{given_orientation = 3},
+		{orientation = .Ignore, given_orientation = 3},
+	}) {
+		expect_error(t, data, bad, .Invalid_Argument)
+		info, err := codec.probe(data, bad)
+		testing.expect(t, err == .Invalid_Argument && info == {})
+	}
+	testing.expectf(t, codec.hooks_state().acquired == 0, "native before the options check: %d objects", codec.hooks_state().acquired)
+	expect_no_live(t)
+}
+
+@(test)
 orientation_jpeg :: proc(t: ^testing.T) {
 	begin()
 	context.allocator = context.temp_allocator

@@ -104,6 +104,9 @@ cf_string_from_utf8 :: proc(s: string) -> CF.StringRef {
 
 @(private)
 create_font :: proc(family: string, size: f64) -> CT.FontRef {
+	when TEXT_COUNT_WORK {
+		work_fonts += 1
+	}
 	if len(family) == 0 {
 		return CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil)
 	}
@@ -204,6 +207,25 @@ line_init :: proc(
 	}
 	line.family = name
 
+	if serr := line_shape(line, total16); serr != .None {
+		return serr
+	}
+	line.ready = true
+	return .None
+}
+
+// Shapes a line whose text, table, cf_string and font are set: metrics, then stops.
+@(private)
+line_shape :: proc(line: ^Line, total16: int) -> Error {
+	if merr := measure_shape(line, total16); merr != .None {
+		return merr
+	}
+	return build_stops(line, total16)
+}
+
+// The CTLine and metrics of line.cf_string in line.font.
+@(private)
+measure_shape :: proc(line: ^Line, total16: int) -> Error {
 	if total16 == 0 {
 		// Empty text: font metrics, zero advance, one stop at zero, no CTLine.
 		line.metrics = Metrics {
@@ -234,11 +256,6 @@ line_init :: proc(
 		return .Native
 	}
 	m.height = m.ascent + m.descent + max(0, m.leading)
-
-	if serr := build_stops(line, total16); serr != .None {
-		return serr
-	}
-	line.ready = true
 	return .None
 }
 

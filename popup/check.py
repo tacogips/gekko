@@ -33,9 +33,10 @@ DEFINES = [
 ]
 SEED, TRACES, STEPS = 12345, 100, 60
 SIM_SEEDS, SIM_SAMPLES = (17, 101, 2026), 3000
-REACHABLE = ("noChoice", "noNested", "noKeep")
-DIRECTED = ["menuPressRun", "outsideRun", "escapeRun", "chordRun", "replaceRun", "heldPressRun", "blurRun"]
-TEST_COUNT = 18
+REACHABLE = ("noChoice", "noNested", "noKeep", "noPassive")
+DIRECTED = ["menuPressRun", "outsideRun", "escapeRun", "chordRun", "replaceRun", "heldPressRun", "blurRun",
+            "passiveRun", "passiveKeepRun"]
+TEST_COUNT = 20
 ROWS = 1440
 CONSUMER_IMPORTS = {"core:fmt", "core:os", ".."}
 SUFFIXES = (".odin", ".lean", ".qnt", ".py")
@@ -287,9 +288,12 @@ def gate_controls(h, rows, replay, directed):
             "{o.press, o.press_token, o.press_part = .Swallow, {}, 0}",
             "{o.press, o.press_token, o.press_part = .None, {}, 0}")
     control(h, rows, "lost-draft", "outside_press_follows_policy", owner,
-            "\t\t\tcase .Keep:\n\t\t\t\to.press = .Swallow\n\t\t\t\tr.consumed, r.blocked, r.target = true, true, top(o)\n"
-            "\t\t\t\treturn\n\t\t\tcase .Consume:",
+            "\t\t\tcase .Keep:\n\t\t\t\tkept = i\n\t\t\t\tbreak walk\n\t\t\tcase .Consume:",
             "\t\t\tcase .Keep, .Consume:")
+    control(h, rows, "passive-closes", "passive_layer_passes", owner,
+            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tlow = i\n")
+    control(h, rows, "passive-swallows", "passive_layer_passes", owner,
+            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tpass = false\n")
     control(h, rows, "leaked-repeat", "keys_keep_their_owner", owner,
             "o.held[code / 64] |= 1 << (code % 64)", "o.held[code / 64] |= 0")
     control(h, rows, "top-focus", "choice_runs_once", owner,
@@ -327,8 +331,8 @@ def gate_controls(h, rows, replay, directed):
     if not re.search(rf"step {step}\b", out) or "field press" not in out:
         raise Gate("control corrupt-trace: the replay did not name the step and field")
     h.coverage["controls"].append("corrupt-trace")
-    if len(h.coverage["controls"]) != 10:
-        raise Gate(f"expected 10 controls, ran {h.coverage['controls']}")
+    if len(h.coverage["controls"]) != 12:
+        raise Gate(f"expected 12 controls, ran {h.coverage['controls']}")
 
 
 def pinned_sources():

@@ -89,10 +89,11 @@ Options :: struct {
 	size:        Size,
 	layout:      Layout,
 	animation:   enum u8 {First_Frame, Reject},
-	orientation: enum u8 {Apply, Ignore},
+	orientation: enum u8 {Apply, Ignore, Given}, // Given: use given_orientation, not the file's
 	trailing:    enum u8 {Allow, Reject},
 	verify:      enum u8 {Framing, Stream},
 	cancel:      Cancel,
+	given_orientation: u8, // 1 ..= 8 with .Given, otherwise 0
 }
 
 Info :: struct {
@@ -101,4 +102,5 @@ Info :: struct {
 	displayed:     [2]u32, // full decoded size: after orientation, unless it is ignored
 	orientation:   u8, // the file's value, 1 ..= 8; 1 when absent
 	frames:        int, // frames or pages reported by ImageIO, at least 1
+	orientation_present: bool, // the file has an orientation tag
 }

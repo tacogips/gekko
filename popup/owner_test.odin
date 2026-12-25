@@ -98,6 +98,50 @@ outside_press_follows_policy :: proc(t: ^testing.T) {
 }
 
 @(test)
+passive_layer_passes :: proc(t: ^testing.T) {
+	passive :: Policy{outside = .Pass_Keep}
+	Case :: struct {layers: []Policy, consumed: bool, left: int}
+	cases := [?]Case {
+		{{passive}, false, 1},
+		{{passive, {outside = .Consume}}, true, 1},
+		{{passive, {outside = .Pass}}, false, 1},
+		{{{outside = .Consume}, passive}, true, 0},
+		{{{outside = .Keep}, passive}, true, 2},
+	}
+	for c, i in cases {
+		o: Owner
+		first := must_open(t, &o, BOX, c.layers[0])
+		if len(c.layers) > 1 {must_open(t, &o, SECOND, c.layers[1])}
+		r := down(&o, 50, 50)
+		testing.expectf(t, r.consumed == c.consumed && o.depth == c.left, "row %d: consumed=%v depth=%d", i, r.consumed, o.depth)
+		testing.expectf(t, drag(&o, 60, 60).consumed == c.consumed, "row %d drag", i)
+		testing.expectf(t, release(&o, 60, 60).consumed == c.consumed, "row %d release", i)
+		if c.left > 0 {testing.expectf(t, live(&o, first), "row %d closed the bottom layer", i)}
+		if i == 4 {testing.expect(t, r.blocked && r.target == first)}
+		// A move outside is consumed only when some layer refuses or takes presses.
+		testing.expectf(t, pointer(&o, {.Move, 50, 50, 0}).consumed == (i == 4), "row %d move", i)
+	}
+}
+
+@(test)
+passive_child_allows_choice :: proc(t: ^testing.T) {
+	for dismiss in ([2]bool{false, true}) {
+		o: Owner
+		lower := must_open(t, &o, policy = {dismiss = dismiss})
+		upper := must_open(t, &o, SECOND, {outside = .Pass_Keep, dismiss = dismiss})
+		r := down(&o, 1, 1, 2)
+		testing.expect(t, r.consumed && r.target == lower && o.depth == 2)
+		r = release(&o, 1, 1, 2)
+		testing.expect(t, r.chosen == lower && r.part == 2)
+		if dismiss {
+			testing.expect(t, r.closed.count == 2 && o.depth == 0)
+		} else {
+			testing.expect(t, r.closed.count == 0 && o.depth == 2 && live(&o, upper))
+		}
+	}
+}
+
+@(test)
 choice_runs_once :: proc(t: ^testing.T) {
 	{ // Release activation
 		o: Owner
@@ -570,8 +614,10 @@ random_sessions_keep_every_owner :: proc(t: ^testing.T) {
 				apply_closed(t, &o, &c, r.closed)
 				c.press, c.popup_press = !r.consumed, r.consumed
 				if r.chosen != {} {chose_pointer += 1}
-				// While something is still open no press reaches the content.
-				if was_open && o.depth > 0 {testing.expect(t, r.consumed)}
+				// A press reaches the content past an open layer only when every remaining one is passive.
+				if was_open && !r.consumed {
+					for i in 0 ..< o.depth {testing.expect_value(t, o.layers[i].policy.outside, Outside.Pass_Keep)}
+				}
 			case 4, 5:
 				r := pointer(&o, {.Up, x, y, Part(rand.int_max(3))})
 				apply_closed(t, &o, &c, r.closed)

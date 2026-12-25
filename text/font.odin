@@ -1,0 +1,138 @@
+#+build darwin
+package gekko_text
+
+// One resolved font for many lines, so that shaping or measuring does not build a
+// font each time.
+
+import "base:runtime"
+import "core:strings"
+import CF "core:sys/darwin/CoreFoundation"
+import CT "core:sys/darwin/CoreText"
+
+// Work counters for the cost tests. Compiled out unless TEXT_COUNT_WORK is set.
+TEXT_COUNT_WORK :: #config(TEXT_COUNT_WORK, false)
+when TEXT_COUNT_WORK {
+	@(private) work_fonts: int // fonts created
+	@(private) work_probes: int // prefixes measured
+	@(private) work_windows: int // windows shaped by fit
+}
+
+// One resolved font for many lines. Keep it at a stable address; release with font_destroy.
+Font :: struct {
+	allocator: runtime.Allocator,
+	family:    string, // owned; what Core Text resolved
+	size:      f64,
+	ref:       CT.FontRef,
+	ready:     bool,
+}
+
+// An empty family selects the system UI font. On error the record is zero and
+// nothing is retained.
+font_init :: proc(font: ^Font, family: string, size_pt: f64, allocator := context.allocator) -> (err: Error) {
+	if font == nil {
+		return .Bad_Input
+	}
+	font^ = {}
+	if !finite(size_pt) || !(size_pt > 0) || size_pt > MAX_FONT_SIZE {
+		return .Bad_Size
+	}
+	if len(family) > MAX_FAMILY_BYTES {
+		return .Too_Large
+	}
+	if !utf8_strict_valid(family) {
+		return .Invalid_UTF8
+	}
+	font.allocator = allocator
+	font.size = size_pt
+	defer if err != .None {
+		font_destroy(font)
+	}
+	font.ref = create_font(family, size_pt)
+	if font.ref == nil {
+		return .Native
+	}
+	fam := CT.FontCopyFamilyName(font.ref)
+	if fam == nil {
+		return .Native
+	}
+	defer release(rawptr(fam))
+	font.family = cf_to_string(fam, allocator) or_return
+	font.ready = true
+	return .None
+}
+
+// Safe on a zero record, after a failed font_init and twice.
+font_destroy :: proc(font: ^Font) {
+	if font == nil {
+		return
+	}
+	release(rawptr(font.ref))
+	if len(font.family) > 0 {
+		delete(font.family, font.allocator)
+	}
+	font^ = {}
+}
+
+// Same result as line_init with the font's family and size. The line keeps its own
+// reference to the font, so it stays valid after font_destroy.
+line_init_font :: proc(line: ^Line, text: string, font: ^Font, allocator := context.allocator) -> (err: Error) {
+	if line == nil {
+		return .Bad_Input
+	}
+	line^ = {}
+	if font == nil || !font.ready {
+		return .Not_Ready
+	}
+	validate_line_text(text) or_return
+
+	line.allocator = allocator
+	line.size = font.size
+	defer if err != .None {
+		line_destroy(line)
+	}
+	cloned, cerr := strings.clone(text, allocator)
+	if cerr != nil {
+		return .Allocation
+	}
+	line.text = cloned
+	index_table_init(&line.table, line.text, allocator) or_return
+	total16 := line.table.units[len(line.table.units) - 1]
+	line.cf_string = cf_string_from_utf8(line.text)
+	if line.cf_string == nil {
+		return .Native
+	}
+	if int(CF.StringGetLength(line.cf_string)) != total16 {
+		return .Inconsistent_Ranges
+	}
+	line.font = cast(CT.FontRef)CF.Retain(cast(CF.TypeRef)font.ref)
+	family, ferr := strings.clone(font.family, allocator)
+	if ferr != nil {
+		return .Allocation
+	}
+	line.family = family
+	line_shape(line, total16) or_return
+	line.ready = true
+	return .None
+}
+
+// The metrics of line_init without caret stops. Allocates nothing from Odin.
+font_measure :: proc(font: ^Font, text: string) -> (metrics: Metrics, err: Error) {
+	if font == nil || !font.ready {
+		return {}, .Not_Ready
+	}
+	validate_line_text(text) or_return
+	when TEXT_COUNT_WORK {
+		work_probes += 1
+	}
+	// A borrowed font and a private CTLine; nothing here is owned by the caller.
+	line := Line{font = font.ref, cf_string = cf_string_from_utf8(text)}
+	if line.cf_string == nil {
+		return {}, .Native
+	}
+	defer {
+		release(rawptr(line.ct_line))
+		release(rawptr(line.cf_string))
+	}
+	measure_shape(&line, int(CF.StringGetLength(line.cf_string))) or_return
+	return line.metrics, .None
+}

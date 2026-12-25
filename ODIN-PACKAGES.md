@@ -123,3 +123,14 @@ view. It depends on ime, text and pasteboard, never on window or ui. Adding
 it to ime would force the pasteboard and a history on editors that keep their
 own storage; those use only the ime route, selector table and range helpers.
 Colour and glyphs stay in the host. Run `mise run verify:text-field`.
+
+The accessibility/press package holds the press decision and queue and imports
+nothing, so accessibility/replay can replay its model without AppKit. No file of
+a public package, tests included, may import the Raven runner: Odin compiles the
+test files of imported packages in a consumer's `odin test`, and a consumer with
+its own copy would get a duplicate package. Keep model replays in `main`
+packages. Run `mise run verify:consumer-gaps`.
+
+text.Font resolves one Core Text font for many lines, and text.fit breaks plain
+text with it. image_codec takes a caller-given orientation through
+`Options.orientation = .Given`.

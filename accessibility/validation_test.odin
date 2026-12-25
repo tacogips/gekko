@@ -60,7 +60,7 @@ element_role_validation :: proc(t: ^testing.T) {
  testing.expect(t, !valid_checkbox(bad))
  bad.selected = false; bad.checked = true
  testing.expect(t, valid_checkbox(bad))
- bad = row; bad.role = Role(3)
+ bad = row; bad.role = Role(5)
  testing.expect(t, !valid_checkbox(bad))
 }
 

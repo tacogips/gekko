@@ -122,8 +122,15 @@ foreign view_objc {
  s.traversals += 1
  defer {s.reading_children = false; s.traversals -= 1}
  result := current_foreign_children(view, s)
- for i in 0..<s.count {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}
+ for i in 0..<s.count {
+  if top_level(s.items[i]) {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}
+ }
  return result
+}
+// The view lists only elements without a parent; groups list the others.
+@(private) top_level :: proc(item: rawptr) -> bool {
+ state := element_state(item)
+ return state == nil || state.box.parent == 0
 }
 @(private) view_navigation :: proc "c" (view: rawptr, _: NS.SEL) -> rawptr {
  context = runtime.default_context()
@@ -145,7 +152,9 @@ foreign view_objc {
    if !intrinsics.objc_send(bool, cast(^NS.Object)(result), "containsObject:", item) {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", item)}
   }
  }
- if s != nil {for i in 0..<s.count {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}}
+ if s != nil {for i in 0..<s.count {
+  if top_level(s.items[i]) {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}
+ }}
  return result
 }
 @(private) view_set_children :: proc "c" (view: rawptr, _: NS.SEL, value: rawptr) {
@@ -230,7 +239,9 @@ foreign view_objc {
   #partial switch box.role {
   case .Menu_Item: post_notification(items[i], "AXMenuItemSelected")
   case .Button:
-   if parent := NSAccessibilityUnignoredAncestor(bridge_state(b).view); parent != nil {post_notification(parent, "AXSelectedChildrenChanged")}
+   parent := NSAccessibilityUnignoredAncestor(bridge_state(b).view)
+   if box.parent != 0 {parent = element_group(element_state(items[i]))}
+   if parent != nil {post_notification(parent, "AXSelectedChildrenChanged")}
   }
  }
  for box, i in boxes {

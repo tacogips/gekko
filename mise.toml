@@ -151,8 +151,13 @@ wait_for = ["verify:draw-helpers", "verify:window-capture"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/motion/check.py"
 
+[tasks."verify:consumer-gaps"]
+description = "Verify that a consumer with its own Raven can import every public package, accessibility groups and text, line fitting with one font, and a given image orientation, with mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/consumer_gaps/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -314,10 +319,13 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable popup
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable popup --portable accessibility/press
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
+production_deps accessibility --require accessibility/press --require window --forbid bridge --forbid ui --forbid text
+production_deps accessibility/press --forbid window --forbid gpu --forbid metal --forbid ui
+production_deps accessibility/replay --require accessibility/press --forbid window --forbid gpu --forbid metal
 production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal
 production_deps dialogs/file_sheet --require dialogs/file_sheet/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal --forbid bridge --forbid paths

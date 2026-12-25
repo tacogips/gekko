@@ -69,7 +69,7 @@ get_record :: proc(r: q.Record, name: string, fields: []string) -> (q.Record, q.
 POLICY_FIELDS := [?]string{"outside", "chord", "report", "dismiss", "paint", "stay"}
 
 decode_policy :: proc(r: q.Record) -> (p: Policy, err: q.Decode_Error) {
-	p.outside = get_int(r, "outside", 0, 2) or_return
+	p.outside = get_int(r, "outside", 0, 3) or_return
 	p.chord = get_int(r, "chord", 0, 2) or_return
 	p.report = get_bool(r, "report") or_return
 	p.dismiss = get_bool(r, "dismiss") or_return
