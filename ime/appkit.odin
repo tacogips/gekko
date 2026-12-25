@@ -454,10 +454,21 @@ imp_unmark_text :: proc "c" (self: rawptr, _: NS.SEL) {
 @(private)
 query_session :: proc(view: rawptr) -> ^Session {
 	s := bound_session(view)
-	if s == nil || !s.inited || !query_permitted(s) {
+	if s == nil || !s.inited {
+		return nil
+	}
+	s.pins += 1
+	if !query_permitted(s) {
+		query_end(s)
 		return nil
 	}
 	return s
+}
+
+// Pure queries remain silent; an edit nested in a query settles at final release.
+@(private)
+query_end :: proc(s: ^Session) {
+	query_release(s)
 }
 
 @(private)
@@ -467,6 +478,7 @@ imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	if s == nil {
 		return missing_ns()
 	}
+	defer query_end(s)
 	if s.route.snapshot != nil {
 		v, ok := s.route.snapshot(s.user)
 		if !ok {
@@ -485,6 +497,7 @@ imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	if s == nil {
 		return missing_ns()
 	}
+	defer query_end(s)
 	if s.route.snapshot != nil {
 		v, ok := s.route.snapshot(s.user)
 		if !ok {
@@ -503,6 +516,7 @@ imp_has_marked_text :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	if s == nil {
 		return false
 	}
+	defer query_end(s)
 	if s.route.snapshot != nil {
 		v, ok := s.route.snapshot(s.user)
 		return ok && v.has_mark
@@ -520,6 +534,7 @@ imp_attributed_substring :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, a
 	if s == nil {
 		return nil
 	}
+	defer query_end(s)
 	str: string
 	act: Range
 	ok: bool
@@ -565,6 +580,7 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 	if s == nil {
 		return {}
 	}
+	defer query_end(s)
 	rc: Rect
 	act: Range
 	ok: bool
@@ -593,6 +609,7 @@ imp_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) -> NS.UIn
 	if s == nil {
 		return NS.UInteger(NOT_FOUND)
 	}
+	defer query_end(s)
 	point := Point{f64(p.x), f64(p.y)}
 	if s.route.snapshot != nil {
 		v, ok := s.route.snapshot(s.user)

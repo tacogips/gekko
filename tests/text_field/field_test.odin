@@ -898,3 +898,492 @@ destroy_is_refused_in_use :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.released, 1)
 	rig_destroy(t, &r)
 }
+
+@(private)
+Clipboard_Reentry :: struct {
+ field: ^tf.Field,
+ result, selection_result: tf.Error,
+ copied: [16]u8,
+ copied_len: int,
+ fail: bool,
+}
+
+@(test)
+clipboard_write_blocks_reentrant_mutation :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ f: tf.Field
+ p := Clipboard_Reentry{field = &f}
+ c := config(&r)
+ c.clipboard = tf.Clipboard{user = &p, write = proc(user: rawptr, value: string) -> bool {
+  p := (^Clipboard_Reentry)(user)
+  p.copied_len = copy(p.copied[:], value)
+  p.result = tf.set_text(p.field, "XYZ", 0, 0)
+  p.selection_result = tf.select(p.field, 0, 0)
+  return !p.fail
+ }}
+ open(t, &r, &f, c, "abc")
+ defer close_field(t, &r, &f)
+ testing.expect_value(t, tf.select(&f, 0, 1), tf.Error.None)
+ action(&r, "copy:")
+ testing.expect_value(t, p.result, tf.Error.Busy)
+ testing.expect_value(t, p.selection_result, tf.Error.Busy)
+ testing.expect_value(t, string(p.copied[:p.copied_len]), "a")
+ testing.expect_value(t, tf.text(&f), "abc")
+ if tf.text(&f) != "abc" {tf.set_text(&f, "abc", 0, 1)}
+ p.fail = true
+ action(&r, "cut:")
+ testing.expect(t, r.refused > 0)
+ if r.refused > 0 {testing.expect_value(t, r.refusals[r.refused-1], tf.Refusal.Clipboard_Write)}
+ testing.expect_value(t, tf.text(&f), "abc")
+ p.fail = false
+ action(&r, "cut:")
+ testing.expect_value(t, p.result, tf.Error.Busy)
+ testing.expect_value(t, p.selection_result, tf.Error.Busy)
+ testing.expect_value(t, tf.text(&f), "bc")
+ action(&r, "undo:")
+ testing.expect_value(t, tf.text(&f), "abc")
+}
+
+@(private)
+Swap_Reservation_Probe :: struct {
+ target: ^tf.Field,
+ other: ^tf.Slot,
+ armed, destroy_target: bool,
+ result: tf.Error,
+ calls: int,
+}
+
+@(test)
+swap_reserves_incoming_field :: proc(t: ^testing.T) {
+ for deferred in ([]bool{false, true}) {
+  for destroy_target in ([]bool{false, true}) {
+   r: Rig
+   rig_init(t, &r)
+   other_view := make_view()
+   other: tf.Slot
+   testing.expect_value(t, tf.slot_init(&other, other_view), tf.Error.None)
+   a, b: tf.Field
+   testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+   p := Swap_Reservation_Probe{target = &b, other = &other, destroy_target = destroy_target}
+   r.user = &p
+   h := hooks(&r)
+   h.validate = proc(user: rawptr, value: string) -> bool {
+    p := (^Swap_Reservation_Probe)((^Rig)(user).user)
+    if p.armed {
+     p.calls += 1
+     if p.destroy_target {p.result = tf.destroy(p.target)} else {_, p.result = tf.slot_show(p.other, p.target)}
+    }
+    return true
+   }
+   testing.expect_value(t, tf.init(&a, config(&r), h, ""), tf.Error.None)
+   _, initial := tf.slot_show(&r.slot, &a)
+   testing.expect_value(t, initial, tf.Error.None)
+   mark(&r, "に")
+   before := r.changes
+   p.armed = true
+   if deferred {
+    key(&r, proc(r: ^Rig) {
+     p := (^Swap_Reservation_Probe)(r.user)
+     done, err := tf.slot_show(&r.slot, p.target, .Commit)
+     assert(!done && err == .None)
+    })
+   } else {
+    tf.slot_show(&r.slot, &b, .Commit)
+   }
+   p.armed = false
+   testing.expect_value(t, p.calls, 1)
+   testing.expect_value(t, p.result, tf.Error.Busy)
+   testing.expect_value(t, r.discards, 1)
+   testing.expect_value(t, r.changes - before, 1)
+   testing.expect(t, tf.slot_active(&r.slot) == &b)
+   testing.expect(t, tf.slot_active(&other) == nil)
+   if tf.slot_active(&other) != nil {tf.slot_show(&other, nil, .Cancel)}
+   if tf.slot_active(&r.slot) != nil {tf.slot_show(&r.slot, nil, .Cancel)}
+   tf.destroy(&a)
+   tf.destroy(&b)
+   testing.expect_value(t, tf.slot_destroy(&other), tf.Error.None)
+   intrinsics.objc_send(nil, other_view, "release")
+   rig_destroy(t, &r)
+  }
+ }
+}
+
+@(private)
+Deferred_Fault_Swap :: struct {target: ^tf.Field}
+
+@(test)
+unmark_allocation_preserves_composition :: proc(t: ^testing.T) {
+ for mode in 0..<6 {
+  r: Rig
+  rig_init(t, &r)
+  fault := Fault{inner = context.allocator}
+  allocator := mem.Allocator{fault_proc, &fault}
+  a, b: tf.Field
+  testing.expect_value(t, tf.init(&a, config(&r), hooks(&r), "", allocator), tf.Error.None)
+  testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+  tf.slot_show(&r.slot, &a)
+  mark(&r, "に")
+  before := shoot(&a)
+  before_changes, before_discard, before_refused := r.changes, r.discards, r.refused
+  fault.armed = true
+  err: tf.Error
+  switch mode {
+  case 0: err = tf.resolve(&a, .Commit)
+  case 1: _, err = tf.slot_show(&r.slot, &b, .Commit)
+  case 2:
+   p := Deferred_Fault_Swap{target = &b}
+   r.user = &p
+   key(&r, proc(r: ^Rig) {p := (^Deferred_Fault_Swap)(r.user); tf.slot_show(&r.slot, p.target, .Commit)})
+  case 3: _, err = tf.slot_blur(&r.slot, .Commit)
+  case 4: intrinsics.objc_send(nil, r.view, "unmarkText")
+  case 5: key(&r, proc(r: ^Rig) {done, e := tf.slot_blur(&r.slot, .Commit); assert(!done && e == .None)})
+  }
+  fault.armed = false
+  testing.expect(t, fault.fired)
+  if mode != 2 && mode != 4 && mode != 5 {testing.expect_value(t, err, tf.Error.Allocation)}
+  testing.expect(t, shoot(&a) == before)
+  testing.expect(t, tf.slot_active(&r.slot) == &a)
+  testing.expect(t, ime.bound_session(r.view) == &a.session)
+  if mode == 2 {
+   other_view := make_view()
+   other: tf.Slot
+   testing.expect_value(t, tf.slot_init(&other, other_view), tf.Error.None)
+   done, e := tf.slot_show(&other, &b)
+   testing.expect(t, done && e == .None)
+   tf.slot_show(&other, nil, .Cancel)
+   tf.slot_destroy(&other)
+   intrinsics.objc_send(nil, other_view, "release")
+  }
+  testing.expect_value(t, r.changes, before_changes)
+  testing.expect_value(t, r.discards, before_discard)
+  testing.expect_value(t, r.refused - before_refused, 1)
+  if r.refused > before_refused {testing.expect_value(t, r.refusals[before_refused], tf.Refusal.Allocation)}
+  _, _, marked := tf.marked(&a)
+  if tf.slot_active(&r.slot) == &a && marked {
+   testing.expect_value(t, tf.resolve(&a, .Commit), tf.Error.None)
+   action(&r, "undo:")
+   testing.expect_value(t, tf.text(&a), "")
+  }
+  if tf.slot_active(&r.slot) != nil {tf.slot_show(&r.slot, nil, .Cancel)}
+  tf.destroy(&a)
+  tf.destroy(&b)
+  rig_destroy(t, &r)
+ }
+}
+
+@(test)
+visual_line_reflow_failure_is_atomic :: proc(t: ^testing.T) {
+ for op in ([]ime.Edit_Op{.Line_Start, .Line_End, .Delete_To_Line_Start, .Delete_To_Line_End}) {
+  r: Rig
+  rig_init(t, &r)
+  fault := Fault{inner = context.allocator}
+  allocator := mem.Allocator{fault_proc, &fault}
+  f: tf.Field
+  value := "one two three four five six seven eight nine ten"
+  testing.expect_value(t, tf.init(&f, config(&r, true), hooks(&r), value, allocator), tf.Error.None)
+  tf.slot_show(&r.slot, &f)
+  tf.select(&f, 5, 5)
+  fault.countdown, fault.armed = 1000, true
+  tf.perform(&f, {.Line_Start, false})
+  fault.armed = false
+  stops_allocations := 1000 - fault.countdown
+  testing.expect(t, stops_allocations > 0)
+  testing.expect_value(t, caret(&f), 0) // no layout: paragraph fallback
+  testing.expect_value(t, tf.layout(&f, spec(54, 80)), tf.Error.None)
+  rows := tf.rows(&f)
+  testing.expect(t, len(rows) >= 3)
+  if len(rows) >= 3 {
+   row := rows[1]
+   at := row.lo + 1
+   testing.expect(t, at < row.hi)
+   tf.set_text(&f, value, at, at) // invalidate the stored rows without changing the bytes
+   before := shoot(&f)
+   before_rev := f.view.built_rev
+   before_refused := r.refused
+   fault.fired, fault.countdown, fault.armed = false, stops_allocations, true
+   tf.perform(&f, {op, false})
+   fault.armed = false
+   testing.expect(t, fault.fired)
+   testing.expect_value(t, f.view.built_rev, before_rev)
+   testing.expect(t, shoot(&f) == before)
+   testing.expect_value(t, r.refused - before_refused, 1)
+   if r.refused > before_refused {testing.expect_value(t, r.refusals[before_refused], tf.Refusal.Allocation)}
+   tf.perform(&f, {op, false})
+   #partial switch op {
+   case .Line_Start: testing.expect_value(t, caret(&f), row.lo)
+   case .Line_End: testing.expect_value(t, caret(&f), row.hi)
+   case .Delete_To_Line_Start:
+    actual := tf.text(&f)
+    testing.expect(t, len(actual) == len(value) - (at - row.lo) && actual[:row.lo] == value[:row.lo] && actual[row.lo:] == value[at:])
+   case .Delete_To_Line_End:
+    actual := tf.text(&f)
+    testing.expect(t, len(actual) == len(value) - (row.hi - at) && actual[:at] == value[:at] && actual[at:] == value[row.hi:])
+   case:
+   }
+  }
+  close_field(t, &r, &f)
+  rig_destroy(t, &r)
+ }
+}
+
+@(private)
+Detached_Change_Probe :: struct {field: ^tf.Field, armed: bool, calls: int, result: tf.Error}
+
+@(test)
+swap_change_hook_can_destroy_detached_field :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ a, b: tf.Field
+ p := Detached_Change_Probe{field = &a}
+ h := hooks(&r)
+ h.user = &p
+ h.changed = proc(user: rawptr, c: tf.Change) {
+  p := (^Detached_Change_Probe)(user)
+  if p.armed {p.calls += 1; p.result = tf.destroy(p.field)}
+ }
+ testing.expect_value(t, tf.init(&a, config(&r), h, ""), tf.Error.None)
+ testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+ tf.slot_show(&r.slot, &a)
+ mark(&r, "に")
+ p.armed = true
+ done, err := tf.slot_show(&r.slot, &b, .Commit)
+ testing.expect(t, done && err == .None)
+ testing.expect_value(t, p.calls, 1)
+ testing.expect_value(t, p.result, tf.Error.None)
+ close_field(t, &r, &b)
+ tf.destroy(&a)
+}
+
+@(private)
+block_incoming_attach :: proc(r: ^Rig) {
+ f := (^tf.Field)(r.user)
+ f.session.busy += 1
+}
+
+@(test)
+failed_attach_reports_resolved_change :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ a, b: tf.Field
+ testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+ open(t, &r, &a, config(&r))
+ mark(&r, "に")
+ before := r.changes
+ r.user = &b
+ r.on_discard = block_incoming_attach
+ done, err := tf.slot_show(&r.slot, &b, .Commit)
+ r.on_discard = nil
+ b.session.busy -= 1
+ testing.expect(t, !done && err != .None)
+ testing.expect(t, tf.slot_active(&r.slot) == &a)
+ testing.expect(t, ime.bound_session(r.view) == &a.session)
+ testing.expect_value(t, r.changes - before, 1)
+ testing.expect_value(t, tf.text(&a), "に")
+ testing.expect_value(t, tf.destroy(&b), tf.Error.None)
+ close_field(t, &r, &a)
+}
+
+@(private)
+Blur_Order_Probe :: struct {target: ^tf.Field, armed: bool, calls: int, pending: bool}
+
+@(test)
+deferred_blur_preserves_new_field_typing_group :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ a, b: tf.Field
+ p := Blur_Order_Probe{target = &b}
+ r.user = &p
+ h := hooks(&r)
+ h.changed = proc(user: rawptr, c: tf.Change) {
+  r := (^Rig)(user)
+  p := (^Blur_Order_Probe)(r.user)
+  if p.armed {
+   p.armed = false
+   p.calls += 1
+   tf.slot_show(&r.slot, p.target, .Commit)
+   type(r, "x")
+  }
+ }
+ testing.expect_value(t, tf.init(&a, config(&r), h, ""), tf.Error.None)
+ testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+ tf.slot_show(&r.slot, &a)
+ mark(&r, "に")
+ p.armed = true
+ key(&r, proc(r: ^Rig) {
+  p := (^Blur_Order_Probe)(r.user)
+  done, err := tf.slot_blur(&r.slot, .Commit)
+  p.pending = !done && err == .None
+ })
+ testing.expect(t, p.pending)
+ testing.expect_value(t, p.calls, 1)
+ testing.expect_value(t, r.discards, 1)
+ type(&r, "y")
+ testing.expect_value(t, tf.text(&b), "xy")
+ action(&r, "undo:")
+ testing.expect_value(t, tf.text(&b), "")
+ close_field(t, &r, &b)
+ testing.expect_value(t, tf.destroy(&a), tf.Error.None)
+}
+
+@(private)
+View_Reservation_Probe :: struct {other: ^tf.Slot, field, target: ^tf.Field, result: tf.Error, attach_result: ime.Attach_Error}
+
+@(test)
+swap_reserves_view_during_discard :: proc(t: ^testing.T) {
+ for deferred in ([]bool{false, true}) {
+  r: Rig
+  rig_init(t, &r)
+  other: tf.Slot
+  testing.expect_value(t, tf.slot_init(&other, r.view), tf.Error.None)
+  a, b, c: tf.Field
+  open(t, &r, &a, config(&r))
+  testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+  testing.expect_value(t, tf.init(&c, config(&r), hooks(&r), ""), tf.Error.None)
+  mark(&r, "に")
+  before := r.changes
+  p := View_Reservation_Probe{other = &other, field = &c, target = &b}
+  r.user = &p
+  r.on_discard = proc(r: ^Rig) {
+   p := (^View_Reservation_Probe)(r.user)
+   _, p.result = tf.slot_show(p.other, p.field)
+   type(r, "late")
+  }
+  if deferred {
+   key(&r, proc(r: ^Rig) {
+    p := (^View_Reservation_Probe)(r.user)
+    done, err := tf.slot_show(&r.slot, p.target, .Commit)
+    assert(!done && err == .None)
+   })
+  } else {
+   tf.slot_show(&r.slot, &b, .Commit)
+  }
+  r.on_discard = nil
+  testing.expect(t, p.result != .None)
+  testing.expect_value(t, r.discards, 1)
+  testing.expect_value(t, r.changes - before, 1)
+  testing.expect(t, tf.slot_active(&r.slot) == &b && ime.bound_session(r.view) == &b.session)
+  testing.expect(t, tf.slot_active(&other) == nil)
+  testing.expect_value(t, tf.text(&c), "")
+  if tf.slot_active(&other) != nil {tf.slot_show(&other, nil, .Cancel)}
+  if tf.slot_active(&r.slot) != nil {tf.slot_show(&r.slot, nil, .Cancel)}
+  done, reuse_error := tf.slot_show(&other, &c)
+  testing.expect(t, done && reuse_error == .None && ime.bound_session(r.view) == &c.session)
+  tf.slot_show(&other, nil, .Cancel)
+  tf.destroy(&a)
+  tf.destroy(&b)
+  tf.destroy(&c)
+  tf.slot_destroy(&other)
+  rig_destroy(t, &r)
+ }
+}
+
+@(test)
+foreign_binding_survives_failed_swap_restoration :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ a, b, c: tf.Field
+ open(t, &r, &a, config(&r))
+ testing.expect_value(t, tf.init(&b, config(&r), hooks(&r), ""), tf.Error.None)
+ testing.expect_value(t, tf.init(&c, config(&r), hooks(&r), ""), tf.Error.None)
+ mark(&r, "に")
+ before := r.changes
+ p := View_Reservation_Probe{field = &c}
+ r.user = &p
+ r.on_discard = proc(r: ^Rig) {
+  p := (^View_Reservation_Probe)(r.user)
+  p.attach_result = ime.attach(r.view, &p.field.session)
+ }
+ done, err := tf.slot_show(&r.slot, &b, .Commit)
+ r.on_discard = nil
+ testing.expect(t, !done && err != .None)
+ testing.expect_value(t, p.attach_result, ime.Attach_Error.None)
+ testing.expect(t, tf.slot_active(&r.slot) == nil && ime.bound_session(r.view) == &c.session)
+ testing.expect_value(t, r.changes - before, 1)
+ testing.expect_value(t, ime.detach(r.view), ime.Error.None)
+ testing.expect_value(t, tf.destroy(&a), tf.Error.None)
+ testing.expect_value(t, tf.destroy(&b), tf.Error.None)
+ testing.expect_value(t, tf.destroy(&c), tf.Error.None)
+}
+
+@(private)
+Blur_Callback_Probe :: struct {armed, remove: bool, calls: int, show_error, destroy_error: tf.Error}
+
+@(test)
+blur_callback_can_clear_slot_or_type :: proc(t: ^testing.T) {
+ for remove in ([]bool{false, true}) {
+  r: Rig
+  rig_init(t, &r)
+  a: tf.Field
+  p := Blur_Callback_Probe{remove = remove}
+  r.user = &p
+  h := hooks(&r)
+  h.changed = proc(user: rawptr, c: tf.Change) {
+   r := (^Rig)(user)
+   p := (^Blur_Callback_Probe)(r.user)
+   if p.armed {
+    p.armed = false
+    p.calls += 1
+    if p.remove {
+     _, p.show_error = tf.slot_show(&r.slot, nil, .Commit)
+     p.destroy_error = tf.slot_destroy(&r.slot)
+    } else {
+     type(r, "x")
+    }
+   }
+  }
+  testing.expect_value(t, tf.init(&a, config(&r), h, ""), tf.Error.None)
+  tf.slot_show(&r.slot, &a)
+  mark(&r, "に")
+  p.armed = true
+  if remove {
+   key(&r, proc(r: ^Rig) {done, err := tf.slot_blur(&r.slot, .Commit); assert(!done && err == .None)})
+   testing.expect_value(t, p.show_error, tf.Error.None)
+   testing.expect_value(t, p.destroy_error, tf.Error.None)
+   testing.expect(t, ime.bound_session(r.view) == nil)
+  } else {
+   done, err := tf.slot_blur(&r.slot, .Commit)
+   testing.expect(t, done && err == .None)
+   type(&r, "y")
+   action(&r, "undo:")
+   testing.expect_value(t, tf.text(&a), "に")
+   tf.slot_show(&r.slot, nil, .Cancel)
+  }
+  testing.expect_value(t, p.calls, 1)
+  testing.expect_value(t, r.discards, 1)
+  testing.expect_value(t, tf.destroy(&a), tf.Error.None)
+  rig_destroy(t, &r)
+ }
+}
+
+@(test)
+unmark_validator_veto_cancels_composition :: proc(t: ^testing.T) {
+ r: Rig
+ rig_init(t, &r)
+ defer rig_destroy(t, &r)
+ a: tf.Field
+ h := hooks(&r)
+ h.validate = proc(user: rawptr, value: string) -> bool {return !(^Rig)(user).deny}
+ testing.expect_value(t, tf.init(&a, config(&r), h, "abc"), tf.Error.None)
+ tf.slot_show(&r.slot, &a)
+ tf.select(&a, 2, 1)
+ mark(&r, "に")
+ r.deny = true
+ before := r.refused
+ intrinsics.objc_send(nil, r.view, "unmarkText")
+ r.deny = false
+ testing.expect_value(t, r.refused - before, 1)
+ if r.refused > before {testing.expect_value(t, r.refusals[before], tf.Refusal.Rejected)}
+ testing.expect_value(t, r.discards, 1)
+ testing.expect_value(t, tf.text(&a), "abc")
+ anchor, caret := tf.selection(&a)
+ testing.expect(t, anchor == 2 && caret == 1)
+ _, _, has := tf.marked(&a)
+ testing.expect(t, !has)
+ close_field(t, &r, &a)
+}

@@ -218,17 +218,23 @@ rebuild :: proc(f: ^Field, spec: Layout_Spec) -> Error {
 // Rows match the text, rebuilding from the stored spec if needed.
 @(private)
 ensure_rows :: proc(f: ^Field) -> bool {
+	ok, _ := ensure_rows_result(f)
+	return ok
+}
+
+@(private)
+ensure_rows_result :: proc(f: ^Field) -> (bool, Error) {
 	if !f.view.has_spec {
-		return false
+		return false, .None
 	}
 	if f.view.built && f.view.built_rev == f.text_rev {
-		return true
+		return true, .None
 	}
-	if rebuild(f, f.view.spec) != .None {
-		return false
+	if e := rebuild(f, f.view.spec); e != .None {
+		return false, e
 	}
 	layout_follow(f)
-	return true
+	return true, .None
 }
 
 @(private)

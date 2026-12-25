@@ -132,6 +132,7 @@ Session :: struct {
 	last:        Error, // outcome of the most recent mutation request
 	busy:        int, // mutation guard and hook depth
 	pins:        int, // key dispatch pins
+	settlement_pending: bool, // an edit ended while another operation held a pin
 	in_key_down: bool,
 	bound:       bool,
 	view:        rawptr, // nonretained backlink while bound
