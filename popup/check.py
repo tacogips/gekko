@@ -21,16 +21,21 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import check_runner  # noqa: E402
+
 MODES = ("none", "speed")
 DEFINES = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
     "-define:ODIN_TEST_THREADS=1",
 ]
+SPEC = "popup/owner.qnt"
 SEED, TRACES, STEPS = 12345, 100, 60
 SIM_SEEDS, SIM_SAMPLES = (17, 101, 2026), 3000
 REACHABLE = ("noChoice", "noNested", "noKeep", "noPassive")
@@ -83,10 +88,48 @@ class Harness:
         for sub in ("logs", "bin", "lean", "quint", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.lock = threading.Lock()
+        os.environ.update(TMPDIR=self.env["TMPDIR"], TMP=self.env["TMP"], TEMP=self.env["TEMP"])
+
+    def number(self, name):
+        with self.lock:
+            self.counter += 1
+            return self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+
+    def record(self, name, argv, log, rc, text, expect_fail):
+        log.write_text("$ " + " ".join(argv) + "\n" + text + f"\n--- EXIT {rc} ---\n")
+        with self.lock:
+            self.commands.append({"name": name, "argv": argv, "log": str(log), "exit": rc,
+                                  "expected_failure": expect_fail})
+
+    def build(self, name, package, **options):
+        """A binary from the shared helper; mutation copies pass scratch."""
+        log = self.number(name)
+        argv = ["odin_binary", str(package), *(f"{k}={v}" for k, v in options.items())]
+        try:
+            binary = check_runner.odin_binary(package, **options)
+        except (check_runner.CompileError, ValueError) as e:
+            self.record(name, argv, log, 1, str(e), False)
+            raise Gate(f"{name}: build failed, log {log}")
+        text = binary.log.read_text()
+        self.record(name, argv, log, 0, text + ("reused\n" if binary.reused else ""), False)
+        return binary
+
+    def tests(self, name, binary, names=None, count=None, env=None, expect_fail=False):
+        log = self.number(name)
+        argv = [str(binary.path), *([] if names is None else ["-tests:" + ",".join(names)])]
+        rc = int(expect_fail)
+        try:
+            out = check_runner.run_tests(binary, names, count=count, env=env or self.env, expect_fail=expect_fail)
+        except check_runner.SelectionError as e:
+            self.record(name, argv, log, 1, str(e), expect_fail)
+            raise Gate(f"{name}: {str(e).splitlines()[0]}, log {log}")
+        out = binary.log.read_text() + out
+        self.record(name, argv, log, rc, out, expect_fail)
+        return out
 
     def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=900):
-        self.counter += 1
-        log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+        log = self.number(name)
         argv = [str(a) for a in argv]
         try:
             done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
@@ -99,9 +142,7 @@ class Harness:
             combined = out + err
         except subprocess.TimeoutExpired:
             rc, combined = 124, f"timeout after {timeout}s\n"
-        log.write_text("$ " + " ".join(argv) + "\n" + combined + f"\n--- EXIT {rc} ---\n")
-        self.commands.append({"name": name, "argv": argv, "log": str(log), "exit": rc,
-                              "expected_failure": expect_fail})
+        self.record(name, argv, log, rc, combined, expect_fail)
         if rc == 124 or (rc != 0) != expect_fail:
             wanted = "failure" if expect_fail else "success"
             raise Gate(f"{name}: exit {rc} (expected {wanted}), log {log}")
@@ -173,33 +214,47 @@ def replay_count(out, expected, label):
 
 
 def gate_quint(h):
-    spec = "popup/owner.qnt"
-    h.run("quint-check", [".raven/raven", "quint", "check", spec])
+    h.run("quint-check", [".raven/raven", "quint", "check", SPEC])
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
-    h.run("quint-directed", ["quint", "test", spec, "--backend", "rust", "--match", "Run$", "--out-itf",
+    h.run("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--match", "Run$", "--out-itf",
                              f"{directed}/{{test}}.itf.json"])
     found = {p.name[: -len(".itf.json")] for p in directed.glob("*.itf.json")}
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
     env = dict(h.env, RAVEN_RUNNER="popup/replay")
-    out = h.run("quint-random", [".raven/raven", "quint", "test", spec, "safe", TRACES, STEPS, SEED], env=env)
+    out = h.run("quint-random", [".raven/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
     replay_count(out, TRACES, "random")
-    exe = h.evidence / "bin" / "replay"
-    h.run("replay-build", ["odin", "build", "popup/replay", "-vet", f"-out:{exe}"])
+    exe = h.build("replay-build", "popup/replay", flags=["-vet"]).path
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
-    simulate = ["quint", "run", spec, "--backend", "rust", "--max-steps", STEPS, "--max-samples", SIM_SAMPLES]
-    for seed in SIM_SEEDS:
-        h.run(f"quint-safe-{seed}", [*simulate, "--seed", seed, "--invariant", "safe"])
-    for name in REACHABLE:
-        out = h.run(f"quint-reach-{name}", [*simulate, "--seed", SIM_SEEDS[0], "--invariant", name],
-                    expect_fail=True)
-        if "[violation]" not in out:
-            raise Gate(f"reachability {name}: failed without a violation")
     h.coverage.update(directed_traces=len(files), random_traces=TRACES, safe_seeds=len(SIM_SEEDS),
                       reachability=len(REACHABLE))
     return exe, directed
+
+
+def simulate(h, seed, invariant, name, expect_fail=False):
+    return h.run(name, ["quint", "run", SPEC, "--backend", "rust", "--max-steps", STEPS, "--max-samples",
+                        SIM_SAMPLES, "--seed", seed, "--invariant", invariant], expect_fail=expect_fail)
+
+
+def reach(h, name):
+    if "[violation]" not in simulate(h, SIM_SEEDS[0], name, f"quint-reach-{name}", expect_fail=True):
+        raise Gate(f"reachability {name}: failed without a violation")
+
+
+def gate_checks(h):
+    """Proofs with the tests that need their rows, traces, seeds and reachability, side by side."""
+    def proof_and_tests():
+        rows = gate_proof(h)
+        gate_tests(h, rows)
+        return rows
+
+    jobs = [("lean-and-tests", proof_and_tests), ("quint-traces", lambda: gate_quint(h))]
+    jobs += [(f"quint-safe-{s}", lambda s=s: simulate(h, s, "safe", f"quint-safe-{s}")) for s in SIM_SEEDS]
+    jobs += [(f"quint-reach-{n}", lambda n=n: reach(h, n)) for n in REACHABLE]
+    results = check_runner.parallel(jobs)
+    return results[0], *results[1]
 
 
 def check_test_log(log, expected, label):
@@ -217,10 +272,6 @@ def scan_diagnostics(log, label):
         raise Gate(f"{label}: memory or skip diagnostics")
 
 
-def test_command(package, mode, exe, extra=()):
-    return ["odin", "test", package, "-vet", f"-o:{mode}", *DEFINES, *extra, f"-out:{exe}"]
-
-
 def gate_tests(h, rows):
     env = dict(h.env, POPUP_PLACE_ORACLE=str(rows))
     count = test_count("popup")
@@ -228,11 +279,10 @@ def gate_tests(h, rows):
         raise Gate(f"popup: expected {TEST_COUNT} tests, found {count}")
     for mode in MODES:
         label = f"test-popup-{mode}"
-        log = h.run(label, test_command("popup", mode, h.evidence / "bin" / label), env=env)
-        check_test_log(log, count, label)
+        binary = h.build(f"build-{label}", "popup", test=True, mode=mode, defines=DEFINES, flags=["-vet"])
+        check_test_log(h.tests(label, binary, count=count, env=env), count, label)
         h.coverage[label] = count
-        exe = h.evidence / "bin" / f"consumer-{mode}"
-        h.run(f"consumer-build-{mode}", ["odin", "build", "popup/consumer", "-vet", f"-o:{mode}", f"-out:{exe}"])
+        exe = h.build(f"consumer-build-{mode}", "popup/consumer", mode=mode, flags=["-vet"]).path
         out = h.run(f"consumer-run-{mode}", [exe])
         if not re.search(r"^CONSUMER ok=1 depth=0 focus=7$", out, re.M):
             raise Gate(f"consumer-{mode}: no passing CONSUMER line")
@@ -251,11 +301,27 @@ def apply_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
-def named_test(h, root, label, name, rows, expect_fail):
+def build_copy(h, root, label):
+    return h.build(f"{label}-build", root / "popup", test=True, mode="none", defines=DEFINES, flags=["-vet"],
+                   scratch=h.evidence / "bin" / label)
+
+
+def named_test(h, binary, label, name, rows, expect_fail):
     env = dict(h.env, POPUP_PLACE_ORACLE=str(rows))
-    return h.run(label, test_command(root / "popup", "none", h.evidence / "bin" / label,
-                                     [f"-define:ODIN_TEST_NAMES=gekko_popup.{name}"]),
-                 env=env, expect_fail=expect_fail)
+    return h.tests(label, binary, [f"gekko_popup.{name}"], env=env, expect_fail=expect_fail)
+
+
+def same_files(a, b):
+    def files(root):
+        return {str(p.relative_to(root)): sha256(p) for p in root.rglob("*") if p.is_file()}
+    return files(a) == files(b)
+
+
+def baseline_copy(h, case, baseline_root):
+    root = mutation_copy(h, case)
+    if not same_files(root, baseline_root):
+        raise Gate(f"control {case}: the copy differs from the baseline copy")
+    return root
 
 
 def expect_mutant_failure(case, log, test, needle=""):
@@ -265,47 +331,21 @@ def expect_mutant_failure(case, log, test, needle=""):
         raise Gate(f"control {case}: no assertion failure in {test} mentioning {needle!r}")
 
 
-def control(h, rows, case, test, rel, old, new):
-    root = mutation_copy(h, case)
-    log = named_test(h, root, f"control-{case}-baseline", test, rows, False)
+def control(h, rows, baseline, case, test, rel, old, new):
+    root = baseline_copy(h, case, baseline[0])
+    log = named_test(h, baseline[1], f"control-{case}-baseline", test, rows, False)
     check_test_log(log, 1, f"control-{case}-baseline")
     apply_once(root / rel, old, new)
-    log = named_test(h, root, f"control-{case}-mutant", test, rows, True)
+    log = named_test(h, build_copy(h, root, f"control-{case}-mutant"), f"control-{case}-mutant", test, rows, True)
     expect_mutant_failure(case, log, test)
-    h.coverage.setdefault("controls", []).append(case)
+    return case
 
 
-def gate_controls(h, rows, replay, directed):
-    place, owner = "popup/place.odin", "popup/owner.odin"
-    control(h, rows, "one-bound", "place_hand_values", place,
-            "return lo <= at && at + size <= hi}", "return lo <= at}")
-    control(h, rows, "flip-ignored", "place_hand_values", place,
-            "return into(other, lo, hi, size), !after, .Clamped}", "return into(want, lo, hi, size), after, .Clamped}")
-    control(h, rows, "unsnapped-safe", "place_hand_values", place,
-            "hi := [2]f64{dn(safe.x + safe.w - p.inset, s), dn(safe.y + safe.h - p.inset, s)}",
-            "hi := [2]f64{(safe.x + safe.w - p.inset) * k, (safe.y + safe.h - p.inset) * k}")
-    control(h, rows, "leaked-release", "choice_runs_once", owner,
-            "{o.press, o.press_token, o.press_part = .Swallow, {}, 0}",
-            "{o.press, o.press_token, o.press_part = .None, {}, 0}")
-    control(h, rows, "lost-draft", "outside_press_follows_policy", owner,
-            "\t\t\tcase .Keep:\n\t\t\t\tkept = i\n\t\t\t\tbreak walk\n\t\t\tcase .Consume:",
-            "\t\t\tcase .Keep, .Consume:")
-    control(h, rows, "passive-closes", "passive_layer_passes", owner,
-            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tlow = i\n")
-    control(h, rows, "passive-swallows", "passive_layer_passes", owner,
-            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tpass = false\n")
-    control(h, rows, "leaked-repeat", "keys_keep_their_owner", owner,
-            "o.held[code / 64] |= 1 << (code % 64)", "o.held[code / 64] |= 0")
-    control(h, rows, "top-focus", "choice_runs_once", owner,
-            "c.reason, c.focus, c.restore = reason, l.focus, reason != .Ended",
-            "c.reason, c.focus, c.restore = reason, (l.focus if c.count == 1 else c.focus), reason != .Ended")
-    control(h, rows, "unpainted-choice", "choice_runs_once", owner,
-            "return l.painted || !l.policy.needs_paint}", "return true}")
-
+def missing_row(h, rows, baseline):
     # Delete one Lean row from a copy: the same test fails naming the key.
     key = "main a0=40 a1=50 lo=8 hi=100 want=20 gap=4 after=1 flip=0"
-    root = mutation_copy(h, "missing-row")
-    check_test_log(named_test(h, root, "control-row-baseline", "place_rows_match_lean", rows, False), 1,
+    root = baseline_copy(h, "missing-row", baseline[0])
+    check_test_log(named_test(h, baseline[1], "control-row-baseline", "place_rows_match_lean", rows, False), 1,
                    "control-row-baseline")
     lines = Path(rows).read_text().splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith(f"ROW {key} |")]
@@ -313,10 +353,12 @@ def gate_controls(h, rows, replay, directed):
         raise Gate("control missing-row: the row was not found exactly once")
     cut = root / "rows.txt"
     cut.write_text("".join(kept))
-    log = named_test(h, root, "control-row-mutant", "place_rows_match_lean", cut, True)
+    log = named_test(h, baseline[1], "control-row-mutant", "place_rows_match_lean", cut, True)
     expect_mutant_failure("missing-row", log, "place_rows_match_lean", f'missing place key "{key}"')
-    h.coverage["controls"].append("missing-row")
+    return "missing-row"
 
+
+def corrupt_trace(h, replay, directed):
     # Change one press state in a copied trace: replay names the step and field.
     cdir = h.evidence / "mut" / "corrupt-trace"
     cdir.mkdir()
@@ -330,7 +372,43 @@ def gate_controls(h, rows, replay, directed):
     out = h.run("control-trace-mutant", [replay, cdir / "mutated.itf.json"], expect_fail=True)
     if not re.search(rf"step {step}\b", out) or "field press" not in out:
         raise Gate("control corrupt-trace: the replay did not name the step and field")
-    h.coverage["controls"].append("corrupt-trace")
+    return "corrupt-trace"
+
+
+def gate_controls(h, rows, replay, directed):
+    place, owner = "popup/place.odin", "popup/owner.odin"
+    root = mutation_copy(h, "baseline")
+    baseline = root, build_copy(h, root, "control-baseline")
+    cases = [
+        ("one-bound", "place_hand_values", place,
+            "return lo <= at && at + size <= hi}", "return lo <= at}"),
+        ("flip-ignored", "place_hand_values", place,
+            "return into(other, lo, hi, size), !after, .Clamped}", "return into(want, lo, hi, size), after, .Clamped}"),
+        ("unsnapped-safe", "place_hand_values", place,
+            "hi := [2]f64{dn(safe.x + safe.w - p.inset, s), dn(safe.y + safe.h - p.inset, s)}",
+            "hi := [2]f64{(safe.x + safe.w - p.inset) * k, (safe.y + safe.h - p.inset) * k}"),
+        ("leaked-release", "choice_runs_once", owner,
+            "{o.press, o.press_token, o.press_part = .Swallow, {}, 0}",
+            "{o.press, o.press_token, o.press_part = .None, {}, 0}"),
+        ("lost-draft", "outside_press_follows_policy", owner,
+            "\t\t\tcase .Keep:\n\t\t\t\tkept = i\n\t\t\t\tbreak walk\n\t\t\tcase .Consume:",
+            "\t\t\tcase .Keep, .Consume:"),
+        ("passive-closes", "passive_layer_passes", owner,
+            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tlow = i\n"),
+        ("passive-swallows", "passive_layer_passes", owner,
+            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tpass = false\n"),
+        ("leaked-repeat", "keys_keep_their_owner", owner,
+            "o.held[code / 64] |= 1 << (code % 64)", "o.held[code / 64] |= 0"),
+        ("top-focus", "choice_runs_once", owner,
+            "c.reason, c.focus, c.restore = reason, l.focus, reason != .Ended",
+            "c.reason, c.focus, c.restore = reason, (l.focus if c.count == 1 else c.focus), reason != .Ended"),
+        ("unpainted-choice", "choice_runs_once", owner,
+            "return l.painted || !l.policy.needs_paint}", "return true}"),
+    ]
+    jobs = [(c[0], lambda c=c: control(h, rows, baseline, *c)) for c in cases]
+    jobs += [("missing-row", lambda: missing_row(h, rows, baseline)),
+             ("corrupt-trace", lambda: corrupt_trace(h, replay, directed))]
+    h.coverage["controls"] = check_runner.parallel(jobs)
     if len(h.coverage["controls"]) != 12:
         raise Gate(f"expected 12 controls, ran {h.coverage['controls']}")
 
@@ -349,9 +427,7 @@ def main():
         pinned = pinned_sources()
         gate_tools(h)
         gate_imports(h)
-        rows = gate_proof(h)
-        replay, directed = gate_quint(h)
-        gate_tests(h, rows)
+        rows, replay, directed = gate_checks(h)
         gate_controls(h, rows, replay, directed)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")

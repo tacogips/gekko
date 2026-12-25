@@ -35,10 +35,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import check_runner  # noqa: E402
+
 MODES = ("none", "speed")
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 TEST_DEFINES = [
@@ -171,13 +175,51 @@ class Harness:
         self.coverage = {}
         self.notes = {}
         self.counter = 0
+        self.lock = threading.Lock()
+        os.environ.update(TMPDIR=self.env["TMPDIR"], TMP=self.env["TMP"], TEMP=self.env["TEMP"])
         self.odin_root = None
         self.test_count = 0
-        self.last_log = None
+
+    def number(self, name):
+        with self.lock:
+            self.counter += 1
+            return self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+
+    def record(self, name, argv, log, rc, text, mode=None, seed=None, expect_fail=False):
+        log.write_text("$ " + " ".join(argv) + "\n" + text + f"\n--- EXIT {rc} ---\n")
+        with self.lock:
+            entry = {"name": name, "argv": argv, "mode": mode, "seed": seed, "log": str(log),
+                     "exit": rc, "expected_failure": expect_fail}
+            self.commands.append(entry)
+        return entry
+
+    def build(self, name, package, **options):
+        """A test binary from the shared helper; mutation copies pass scratch."""
+        log = self.number(name)
+        argv = ["odin_binary", str(package), *(f"{k}={v}" for k, v in options.items())]
+        try:
+            binary = check_runner.odin_binary(package, **options)
+        except (check_runner.CompileError, ValueError) as e:
+            self.record(name, argv, log, 1, str(e))
+            raise Gate(f"{name}: build failed, log {log}")
+        self.record(name, argv, log, 0, binary.log.read_text() + ("reused\n" if binary.reused else ""))
+        return binary
+
+    def tests(self, name, binary, names=None, count=None, env=None, expect_fail=False):
+        log = self.number(name)
+        argv = [str(binary.path), *([] if names is None else ["-tests:" + ",".join(names)])]
+        try:
+            out = check_runner.run_tests(binary, names, count=count, env=env or self.env, timeout=3600,
+                                         expect_fail=expect_fail)
+        except check_runner.SelectionError as e:
+            self.record(name, argv, log, 1, str(e), mode="none", expect_fail=expect_fail)
+            raise Gate(f"{name}: {str(e).splitlines()[0]}, log {log}")
+        out = binary.log.read_text() + out
+        self.record(name, argv, log, int(expect_fail), out, expect_fail=expect_fail)
+        return out
 
     def run(self, name, argv, mode=None, seed=None, expect_fail=False, env=None, timeout=3600, stdout_to=None):
-        self.counter += 1
-        log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+        log = self.number(name)
         argv = [str(a) for a in argv]
         try:
             done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
@@ -191,17 +233,13 @@ class Harness:
                 combined = out + err
         except subprocess.TimeoutExpired:
             rc, combined = 124, f"timeout after {timeout}s\n"
-        with open(log, "w") as f:
-            f.write("$ " + " ".join(argv) + "\n")
-            f.write(combined)
-            f.write(f"\n--- EXIT {rc} ---\n")
-        self.last_log = log
-        self.commands.append({"name": name, "argv": argv, "mode": mode, "seed": seed, "log": str(log),
-                              "exit": rc, "expected_failure": expect_fail})
+        entry = self.record(name, argv, log, rc, combined, mode, seed, expect_fail)
         if rc == 124:
             raise Gate(f"{name}: timeout, log {log}")
         if (rc != 0) != expect_fail:
             raise Gate(f"{name}: exit {rc} (expected {'failure' if expect_fail else 'success'}), log {log}")
+        if name.startswith("replay-negative-") and expect_fail and entry["exit"] != 1:
+            raise Gate(f"{name}: expected replay failure, not a crash or usage error")
         return combined
 
     def finish(self, ok, error):
@@ -552,27 +590,21 @@ def gate_builds(h):
             raise Gate(f"negative {case}: no diagnostic naming {needle}")
 
 
-def run_tests(h, mode, env_extra, label, pkg="layout", names=None, expect_fail=False):
-    exe = fresh(h.evidence / "bin" / label)
-    dep = exe.with_suffix(".deps.json")
-    extra = list(TEST_DEFINES)
-    if names:
-        extra.append(f"-define:ODIN_TEST_NAMES={names}")
-    env = dict(h.env, **env_extra)
-    return h.run(label, odin_cmd("test", pkg, mode, exe, dep, extra), mode=mode, env=env,
-                 expect_fail=expect_fail), dep
+def build_tests(h, label, pkg="layout", scratch=None):
+    return h.build(label, pkg, test=True, mode=label.rsplit("-", 1)[1] if scratch is None else "none",
+                   defines=TEST_DEFINES, flags=["-vet"], scratch=scratch)
 
 
-def gate_tests(h, manifest, oracle, oracle_lines):
-    for mode in MODES:
-        actuals = h.evidence / "actuals" / mode
-        actuals.mkdir()
-        env_extra = {"LAYOUT_CASES": str(manifest), "LAYOUT_ORACLE": str(oracle), "LAYOUT_ACTUALS": str(actuals)}
-        log, dep = run_tests(h, mode, env_extra, f"unit-{mode}")
-        check_test_log(log, h.test_count, f"unit-{mode}")
-        check_closure(h, dep, "test", f"test-{mode}", test_files_expected=True)
-        compare_actuals(h, actuals, oracle_lines, mode)
-        h.coverage[f"tests_{mode}"] = h.test_count
+def test_mode(h, mode, manifest, oracle, oracle_lines):
+    actuals = h.evidence / "actuals" / mode
+    actuals.mkdir()
+    env = dict(h.env, LAYOUT_CASES=str(manifest), LAYOUT_ORACLE=str(oracle), LAYOUT_ACTUALS=str(actuals))
+    binary = build_tests(h, f"build-unit-{mode}")
+    log = h.tests(f"unit-{mode}", binary, count=h.test_count, env=env)
+    check_test_log(log, h.test_count, f"unit-{mode}")
+    check_closure(h, binary.deps, "test", f"test-{mode}", test_files_expected=True)
+    compare_actuals(h, actuals, oracle_lines, mode)
+    h.coverage[f"tests_{mode}"] = h.test_count
 
 
 # ---- scene consumer: independent geometry comparison --------------------------------------------
@@ -596,6 +628,30 @@ def run_compare(h, exe, name, rows, mode):
     return got
 
 
+def scene_mode(h, mode, cases):
+    exe = fresh(h.evidence / "bin" / f"scene-{mode}")
+    dep = exe.with_suffix(".deps.json")
+    h.run(f"scene-build-{mode}", odin_cmd("build", "layout/scene", mode, exe, dep), mode=mode)
+    check_closure(h, dep, "scene", f"scene-{mode}")
+    check_otool(h, exe, f"scene-{mode}")
+    for name, rows, exp in cases:
+        got = run_compare(h, exe, name, rows, mode)
+        bad = [i for i, (g, e) in enumerate(zip(got, exp)) if g != e]
+        if bad:
+            i = bad[0]
+            raise Gate(f"compare-{name}-{mode}: {len(bad)} divergent cases; first id {i}: "
+                       f"actual {json.dumps(got[i])[:300]} reference {json.dumps(exp[i])[:300]}")
+    h.coverage[f"compare_{mode}"] = {name: len(rows) for name, rows, _ in cases}
+    out = h.run(f"scene-run-{mode}", [exe], mode=mode)
+    m = re.search(r"^SCENE ok=(\d) frames=(\d+) points=(\d+) rects=(\d+) clips=(\d+) failed_resizes=(\d+) "
+                  r"extra_frames=(\d+) touching=(\d+) disjoint=(\d+) flex3=(\d+) mismatches=(\d+)$", out, re.M)
+    if not m or m.group(1) != "1" or m.group(11) != "0" or int(m.group(2)) == 0 or int(m.group(3)) == 0 \
+            or int(m.group(5)) == 0 or int(m.group(6)) == 0 or int(m.group(7)) < 4 or int(m.group(8)) < 4 \
+            or int(m.group(9)) < 2 or int(m.group(10)) < 2:
+        raise Gate(f"scene-run-{mode}: {m.group(0) if m else 'no SCENE line'}")
+    h.coverage[f"scene_{mode}"] = m.group(0)
+
+
 def gate_scene(h, orc):
     generic, emaki, bukko = scene_cases(orc)
     gj = [orc.generic_json(c) for c in generic]
@@ -605,29 +661,8 @@ def gate_scene(h, orc):
         exp_generic.append({"id": c["id"], "k": "generic", "err": 0, "res": ref})
     exp_emaki = [orc.emaki_expected(c) for c in emaki]
     exp_bukko = [orc.bukko_expected(c) for c in bukko]
-    for mode in MODES:
-        exe = fresh(h.evidence / "bin" / f"scene-{mode}")
-        dep = exe.with_suffix(".deps.json")
-        h.run(f"scene-build-{mode}", odin_cmd("build", "layout/scene", mode, exe, dep), mode=mode)
-        check_closure(h, dep, "scene", f"scene-{mode}")
-        check_otool(h, exe, f"scene-{mode}")
-        for name, rows, exp in (("generic", gj, exp_generic), ("emaki", emaki, exp_emaki),
-                                ("bukko", bukko, exp_bukko)):
-            got = run_compare(h, exe, name, rows, mode)
-            bad = [i for i, (g, e) in enumerate(zip(got, exp)) if g != e]
-            if bad:
-                i = bad[0]
-                raise Gate(f"compare-{name}-{mode}: {len(bad)} divergent cases; first id {i}: "
-                           f"actual {json.dumps(got[i])[:300]} reference {json.dumps(exp[i])[:300]}")
-        h.coverage[f"compare_{mode}"] = {"generic": len(gj), "emaki": len(emaki), "bukko": len(bukko)}
-        out = h.run(f"scene-run-{mode}", [exe], mode=mode)
-        m = re.search(r"^SCENE ok=(\d) frames=(\d+) points=(\d+) rects=(\d+) clips=(\d+) failed_resizes=(\d+) "
-                      r"extra_frames=(\d+) touching=(\d+) disjoint=(\d+) flex3=(\d+) mismatches=(\d+)$", out, re.M)
-        if not m or m.group(1) != "1" or m.group(11) != "0" or int(m.group(2)) == 0 or int(m.group(3)) == 0 \
-                or int(m.group(5)) == 0 or int(m.group(6)) == 0 or int(m.group(7)) < 4 or int(m.group(8)) < 4 \
-                or int(m.group(9)) < 2 or int(m.group(10)) < 2:
-            raise Gate(f"scene-run-{mode}: {m.group(0) if m else 'no SCENE line'}")
-        h.coverage[f"scene_{mode}"] = m.group(0)
+    cases = (("generic", gj, exp_generic), ("emaki", emaki, exp_emaki), ("bukko", bukko, exp_bukko))
+    check_runner.parallel([(f"scene-{m}", lambda m=m: scene_mode(h, m, cases)) for m in MODES])
     # Coverage sanity of the reference inputs themselves.
     errs = {}
     for e in exp_emaki + exp_bukko:
@@ -756,24 +791,27 @@ def gate_quint(h):
     return {"directed": ([str(files[0])], len(states)), "random": (random_files, rnd_states)}
 
 
+def replay_mode(h, mode, traces):
+    exe = fresh(h.evidence / "bin" / f"replay-{mode}")
+    dep = exe.with_suffix(".deps.json")
+    h.run(f"replay-build-{mode}", odin_cmd("build", "layout/replay", mode, exe, dep), mode=mode)
+    check_closure(h, dep, "replay", f"replay-{mode}")
+    check_otool(h, exe, f"replay-{mode}")
+    for kind, (files, states) in traces.items():
+        out = h.run(f"replay-{kind}-{mode}", [exe, *files], mode=mode,
+                    seed=RANDOM_SEED if kind == "random" else None)
+        m = re.search(r"^REPLAY traces=(\d+) steps=(\d+) updates=(\d+) growth=(\d+) shrink=(\d+) codes=", out,
+                      re.M)
+        if not m or int(m.group(1)) != len(files) or int(m.group(2)) != states or int(m.group(3)) != states - len(files):
+            raise Gate(f"replay-{kind}-{mode}: expected {len(files)} traces and {states} states, "
+                       f"got {m.group(0) if m else None}")
+        if int(m.group(3)) == 0:
+            raise Gate(f"replay-{kind}-{mode}: no update was replayed")
+        h.coverage[f"replayed_{kind}_{mode}"] = m.group(0)
+
+
 def gate_replay(h, traces):
-    for mode in MODES:
-        exe = fresh(h.evidence / "bin" / f"replay-{mode}")
-        dep = exe.with_suffix(".deps.json")
-        h.run(f"replay-build-{mode}", odin_cmd("build", "layout/replay", mode, exe, dep), mode=mode)
-        check_closure(h, dep, "replay", f"replay-{mode}")
-        check_otool(h, exe, f"replay-{mode}")
-        for kind, (files, states) in traces.items():
-            out = h.run(f"replay-{kind}-{mode}", [exe, *files], mode=mode,
-                        seed=RANDOM_SEED if kind == "random" else None)
-            m = re.search(r"^REPLAY traces=(\d+) steps=(\d+) updates=(\d+) growth=(\d+) shrink=(\d+) codes=", out,
-                          re.M)
-            if not m or int(m.group(1)) != len(files) or int(m.group(2)) != states or int(m.group(3)) != states - len(files):
-                raise Gate(f"replay-{kind}-{mode}: expected {len(files)} traces and {states} states, "
-                           f"got {m.group(0) if m else None}")
-            if int(m.group(3)) == 0:
-                raise Gate(f"replay-{kind}-{mode}: no update was replayed")
-            h.coverage[f"replayed_{kind}_{mode}"] = m.group(0)
+    check_runner.parallel([(f"replay-{m}", lambda m=m: replay_mode(h, m, traces)) for m in MODES])
     h.replay_exe = h.evidence / "bin" / "replay-none"
     replay_negatives(h, h.replay_exe, traces["directed"][0][0])
 
@@ -791,8 +829,6 @@ def replay_negatives(h, exe, base):
         path = ndir / f"{name}.itf.json"
         path.write_text(raw if raw is not None else json.dumps(d))
         out = h.run(f"replay-negative-{name}", [exe, path], expect_fail=True)
-        if h.commands[-1]["exit"] != 1:
-            raise Gate(f"replay-negative-{name}: expected replay failure, not a crash or usage error")
         if needle is not None and needle not in out:
             raise Gate(f"replay-negative-{name}: expected diagnostic {needle!r}")
 
@@ -923,41 +959,60 @@ MUTANTS = [
 ]
 
 
-def control(h, case, kind, target, edits, needles, env_extra, orc_rows):
+def copy_files(root):
+    return {str(p.relative_to(root)): sha256(p) for p in (root / "layout").rglob("*") if p.is_file()}
+
+
+def build_baselines(h):
+    """One unmodified copy, one test binary and one scene binary for every control."""
+    root = mutation_copy(h, "baseline")
+    tests = build_tests(h, "control-baseline-build", root / "layout", h.evidence / "bin" / "control-baseline")
+    assert_copy_selected(tests.deps, root)
+    scene = fresh(h.evidence / "bin" / "control-baseline-scene")
+    dep = scene.with_suffix(".deps.json")
+    h.run("control-build-scene-baseline", odin_cmd("build", root / "layout" / "scene", "none", scene, dep))
+    assert_copy_selected(dep, root)
+    return root, tests, scene
+
+
+def control(h, case, kind, target, edits, needles, env_extra, orc_rows, baseline):
     """The unchanged copy passes first with the same selection; then the mutation must fail that
     very selection with the named diagnostic (never a build error or crash)."""
+    base_root, base_tests, base_scene = baseline
     root = mutation_copy(h, case)
+    if copy_files(root) != copy_files(base_root):
+        raise Gate(f"control {case}: the copy differs from the baseline copy")
     pkg = root / "layout"
+    env = dict(h.env, **env_extra, LAYOUT_ACTUALS=str(h.evidence / "actuals" / f"control-{case}"))
+    Path(env["LAYOUT_ACTUALS"]).mkdir()
     if kind == "test":
-        names = f"layout.{target}"
-        log, dep = run_tests(h, "none", env_extra, f"control-{case}-baseline", pkg=pkg, names=names)
-        check_test_log(log, 1, f"control-{case}-baseline")
-        assert_copy_selected(dep, root)
+        names = [f"layout.{target}"]
+        check_test_log(h.tests(f"control-{case}-baseline", base_tests, names, env=env), 1,
+                       f"control-{case}-baseline")
         for rel, old, new in edits:
             apply_once(root, rel, old, new)
-        log, _ = run_tests(h, "none", env_extra, f"control-{case}-mutant", pkg=pkg, names=names, expect_fail=True)
-        if not re.search(r"Finished 1 tests?", log):
-            raise Gate(f"control {case}: the mutant did not reach the test summary (build error or crash)")
+        mutant = build_tests(h, f"control-{case}-build-mutant", pkg, h.evidence / "bin" / f"control-{case}")
+        assert_copy_selected(mutant.deps, root)
+        log = h.tests(f"control-{case}-mutant", mutant, names, env=env, expect_fail=True)
     else:
-        exe = fresh(h.evidence / "bin" / f"control-{case}")
-        dep = exe.with_suffix(".deps.json")
-        h.run(f"control-{case}-build-baseline", odin_cmd("build", pkg / "scene", "none", exe, dep))
-        assert_copy_selected(dep, root)
         if kind == "compare":
             rows = orc_rows[target]
             cases = h.evidence / "mut" / case / "cases.jsonl"
             cases.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows[0]))
-            base_out = h.run(f"control-{case}-baseline", [exe, "compare", cases])
+            base_out = h.run(f"control-{case}-baseline", [base_scene, "compare", cases])
             got = [json.loads(line) for line in base_out.splitlines() if line.startswith("{")]
             if got != rows[1]:
                 raise Gate(f"control {case}: the unmodified copy already diverges from the reference")
         else:
-            out = h.run(f"control-{case}-baseline", [exe])
+            out = h.run(f"control-{case}-baseline", [base_scene])
             if not re.search(r"^SCENE ok=1 .* mismatches=0$", out, re.M):
                 raise Gate(f"control {case}: the unmodified scene is not clean")
         for rel, old, new in edits:
             apply_once(root, rel, old, new)
+        exe = fresh(h.evidence / "bin" / f"control-{case}")
+        dep = exe.with_suffix(".deps.json")
         h.run(f"control-{case}-build-mutant", odin_cmd("build", pkg / "scene", "none", exe, dep))
+        assert_copy_selected(dep, root)
         if kind == "compare":
             out = h.run(f"control-{case}-mutant", [exe, "compare", cases])
             got = [json.loads(line) for line in out.splitlines() if line.startswith("{")]
@@ -971,13 +1026,11 @@ def control(h, case, kind, target, edits, needles, env_extra, orc_rows):
     for needle in needles:
         if needle not in log:
             raise Gate(f"control {case}: expected diagnostic {needle!r} missing")
-    h.coverage.setdefault("controls", []).append(case)
+    return case
 
 
 def gate_controls(h, manifest, oracle, orc):
-    actuals = h.evidence / "actuals" / "controls"
-    actuals.mkdir()
-    env_extra = {"LAYOUT_CASES": str(manifest), "LAYOUT_ORACLE": str(oracle), "LAYOUT_ACTUALS": str(actuals)}
+    env_extra = {"LAYOUT_CASES": str(manifest), "LAYOUT_ORACLE": str(oracle)}
     # a trimmed, fixed subset keeps each control fast: every 7th client case plus all rejections
     _, emaki, bukko = scene_cases(orc)
 
@@ -987,8 +1040,9 @@ def gate_controls(h, manifest, oracle, orc):
 
     rows = {"emaki": subset(emaki, [orc.emaki_expected(c) for c in emaki]),
             "bukko": subset(bukko, [orc.bukko_expected(c) for c in bukko])}
-    for case, kind, target, edits, needles in MUTANTS:
-        control(h, case, kind, target, edits, needles, env_extra, rows)
+    baseline = build_baselines(h)
+    h.coverage["controls"] = check_runner.parallel(
+        [(m[0], lambda m=m: control(h, *m, env_extra, rows, baseline)) for m in MUTANTS])
     if len(h.coverage["controls"]) != len(MUTANTS):
         raise Gate(f"expected {len(MUTANTS)} negative controls, ran {h.coverage['controls']}")
     base = h.evidence / "quint" / "directed"
@@ -1020,14 +1074,15 @@ def main():
         orc = load_oracle()
         gate_tools(h)
         check_hygiene(h)
-        manifest, oracle, oracle_lines = gate_proof(h, orc)
-        gate_builds(h)
-        gate_tests(h, manifest, oracle, oracle_lines)
-        gate_scene(h, orc)
-        traces = gate_quint(h)
-        gate_replay(h, traces)
-        gate_bench(h)
+        odin_root(h)
+        (manifest, oracle, oracle_lines), _, traces = check_runner.parallel(
+            [("proof", lambda: gate_proof(h, orc)), ("builds", lambda: gate_builds(h)),
+             ("quint", lambda: gate_quint(h))])
+        check_runner.parallel(
+            [(f"tests-{m}", lambda m=m: test_mode(h, m, manifest, oracle, oracle_lines)) for m in MODES]
+            + [("scene", lambda: gate_scene(h, orc)), ("replay", lambda: gate_replay(h, traces))])
         gate_controls(h, manifest, oracle, orc)  # every baseline passed above and again per control
+        gate_bench(h)  # alone: it measures time
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")

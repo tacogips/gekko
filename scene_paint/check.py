@@ -28,6 +28,7 @@ or incomplete record is missing evidence. Scratch space lives under
 """
 
 import errno
+import contextlib
 import hashlib
 import json
 import os
@@ -38,10 +39,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import check_runner  # noqa: E402
+
 PKG = "scene_paint"
 PKG_NAME = "gekko_scene_paint"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -337,6 +342,50 @@ class Harness:
         self.counter = 0
         self.odin_root = None
         self.test_count = 0
+        self.lock = threading.RLock()
+        os.environ.update(TMPDIR=self.env["TMPDIR"], TMP=self.env["TMP"], TEMP=self.env["TEMP"])
+
+    def number(self, name):
+        with self.lock:
+            self.counter += 1
+            return self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+
+    def record(self, name, argv, log, rc, text, mode=None, expect_fail=False):
+        log.write_text("$ " + " ".join(argv) + "\n" + text + f"\n--- EXIT {rc} ---\n")
+        with self.lock:
+            self.commands.append({"name": name, "argv": argv, "mode": mode, "seed": None, "log": str(log),
+                                  "exit": rc, "expected_failure": expect_fail})
+            self.note_index(f"LOG {name} exit={rc} expected_failure={expect_fail} {log}")
+
+    def build(self, name, package, **options):
+        """A test binary from the shared helper; control copies pass scratch."""
+        log = self.number(name)
+        argv = ["odin_binary", str(package), *(f"{k}={v}" for k, v in options.items())]
+        try:
+            binary = check_runner.odin_binary(package, **options)
+        except (check_runner.CompileError, ValueError) as e:
+            self.record(name, argv, log, 1, str(e))
+            raise Gate(f"{name}: build failed, log {log}")
+        self.record(name, argv, log, 0, binary.log.read_text() + ("reused\n" if binary.reused else ""))
+        return binary
+
+    def tests(self, name, binary, names=None, count=None, env=None, expect_fail=False):
+        log = self.number(name)
+        # The Metal banner names the process, so run a copy that carries this step's name.
+        exe = fresh(self.evidence / "bin" / name)
+        shutil.copyfile(binary.path, exe)
+        exe.chmod(0o755)
+        binary = binary._replace(path=exe)
+        argv = [str(exe), *([] if names is None else ["-tests:" + ",".join(names)])]
+        try:
+            out = check_runner.run_tests(binary, names, count=count, env=env or self.env, timeout=3600,
+                                         expect_fail=expect_fail)
+        except check_runner.SelectionError as e:
+            self.record(name, argv, log, 1, str(e), expect_fail=expect_fail)
+            raise Gate(f"{name}: {str(e).splitlines()[0]}, log {log}")
+        out = binary.log.read_text() + out
+        self.record(name, argv, log, int(expect_fail), out, expect_fail=expect_fail)
+        return out
 
     def note_index(self, line, fresh=False):
         with open(self.index_copy, "w" if fresh else "a") as f:
@@ -358,8 +407,11 @@ class Harness:
     # ---- command runner -------------------------------------------------------------------
     def run(self, name, argv, mode=None, seed=None, expect_fail=False, env=None, timeout=3600,
             stdout_to=None, cwd=None):
-        self.counter += 1
-        log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
+        # The launcher tests call this unbound on a plain namespace, so no other method is used.
+        lock = getattr(self, "lock", None) or contextlib.nullcontext()
+        with lock:
+            self.counter += 1
+            log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         began = time.time()
         actual_returncode = None
@@ -408,8 +460,9 @@ class Harness:
             f.write(f"--- EXIT {rc} ---\n")
         record = {"name": name, "argv": argv, "mode": mode, "seed": seed, "log": str(log), "exit": rc,
                   "process_exit": actual_returncode, "expected_failure": expect_fail, "seconds": round(time.time() - began, 2)}
-        self.commands.append(record)
-        self.note_index(f"LOG {name} exit={rc} expected_failure={expect_fail} {log}")
+        with lock:
+            self.commands.append(record)
+            self.note_index(f"LOG {name} exit={rc} expected_failure={expect_fail} {log}")
         if cleanup_failed:
             raise Gate(f"{name}: cleanup error, log {log}")
         if interrupted is not None:
@@ -855,17 +908,19 @@ def gate_probes(h):
     h.coverage["probes"] = 1 + len(names)
 
 
-def run_tests(h, mode, oracle, label, pkg=PKG, names=None, expect_fail=False, evidence=None):
-    exe = fresh(h.evidence / "bin" / label)
-    dep = exe.with_suffix(".deps.json")
-    extra = list(TEST_DEFINES)
-    if names:
-        extra.append(f"-define:ODIN_TEST_NAMES={names}")
+def build_tests(h, label, mode, package=PKG, scratch=None):
+    """MODES carries -o:; the helper takes it as the mode and the rest as flags."""
+    level = next(f[3:] for f in MODES[mode] if f.startswith("-o:")) if any(
+        f.startswith("-o:") for f in MODES[mode]) else "none"
+    flags = ["-vet", *(f for f in MODES[mode] if not f.startswith("-o:"))]
+    return h.build(label, package, test=True, mode=level, defines=TEST_DEFINES, flags=flags, scratch=scratch)
+
+
+def test_env(h, oracle, evidence=None):
     env = dict(h.env, SCENE_PAINT_ORACLE=str(oracle))
     if evidence is not None:
         env["SCENE_PAINT_EVIDENCE"] = str(evidence)
-    return h.run(label, odin_cmd("test", pkg, mode, exe, dep, extra), mode=mode, env=env,
-                 expect_fail=expect_fail), dep
+    return env
 
 
 def check_pixel_evidence(h, directory, mode):
@@ -918,37 +973,42 @@ def check_replay_paths(out, files, label):
         raise Gate(f"{label}: replay paths differ from inputs ({len(paths)} ok lines for {len(files)} traces)")
 
 
+def tests_and_replay_mode(h, mode, oracle, traces):
+    pix = h.evidence / "pixels" / mode
+    pix.mkdir()
+    binary = build_tests(h, f"build-unit-{mode}", mode)
+    log = h.tests(f"unit-{mode}", binary, count=h.test_count, env=test_env(h, oracle, pix))
+    dep = binary.deps
+    check_test_log(log, h.test_count, f"unit-{mode}")
+    check_closure(h, dep, "test", f"test-{mode}")
+    h.coverage[f"tests_{mode}"] = h.test_count
+    check_pixel_evidence(h, pix, mode)
+    exe = fresh(h.evidence / "bin" / f"replay-{mode}")
+    dep = exe.with_suffix(".deps.json")
+    h.run(f"replay-build-{mode}", odin_cmd("build", f"{PKG}/replay", mode, exe, dep, [HOOKS]), mode=mode)
+    check_closure(h, dep, "replay", f"replay-{mode}")
+    check_otool(h, exe, f"replay-{mode}", True)
+    for kind, (files, states) in traces.items():
+        out = h.run(f"replay-{kind}-{mode}", [exe, *files], mode=mode,
+                    seed=RANDOM_SEED if kind == "random" else DIRECTED_SEED)
+        m = re.search(r"^REPLAY_SUMMARY traces=(\d+) steps=(\d+)", out, re.M)
+        if not m or int(m.group(1)) != len(files) or int(m.group(2)) != states:
+            raise Gate(f"replay-{kind}-{mode}: expected {len(files)} traces and {states} steps, "
+                       f"got {m.group(0) if m else None}")
+        am = re.search(r"actions=\{([^}]*)\}", out)
+        seen_ops = {kv.split("=")[0] for kv in am.group(1).split(",") if kv} if am else set()
+        if kind == "directed" and not REQUIRED_OPS <= seen_ops:
+            raise Gate(f"replay-{kind}-{mode}: actions never replayed: {sorted(REQUIRED_OPS - seen_ops)}")
+        check_replay_paths(out, files, f"replay-{kind}-{mode}")
+        if re.search(r"(?i)failed assertion|validation|mtldebug|leak|bad free", banner_pattern(exe.name).sub("", out)):
+            raise Gate(f"replay-{kind}-{mode}: validation or memory diagnostics")
+        h.coverage[f"replayed_{kind}_{mode}"] = states
+    replay_negatives(h, exe, traces["directed"][0], mode)
+    h.notes.setdefault("replay_exe", {})[mode] = str(exe)
+
+
 def gate_tests_and_replay(h, oracle, traces):
-    for mode in MODES:
-        pix = h.evidence / "pixels" / mode
-        pix.mkdir()
-        log, dep = run_tests(h, mode, oracle, f"unit-{mode}", evidence=pix)
-        check_test_log(log, h.test_count, f"unit-{mode}")
-        check_closure(h, dep, "test", f"test-{mode}")
-        h.coverage[f"tests_{mode}"] = h.test_count
-        check_pixel_evidence(h, pix, mode)
-        exe = fresh(h.evidence / "bin" / f"replay-{mode}")
-        dep = exe.with_suffix(".deps.json")
-        h.run(f"replay-build-{mode}", odin_cmd("build", f"{PKG}/replay", mode, exe, dep, [HOOKS]), mode=mode)
-        check_closure(h, dep, "replay", f"replay-{mode}")
-        check_otool(h, exe, f"replay-{mode}", True)
-        for kind, (files, states) in traces.items():
-            out = h.run(f"replay-{kind}-{mode}", [exe, *files], mode=mode,
-                        seed=RANDOM_SEED if kind == "random" else DIRECTED_SEED)
-            m = re.search(r"^REPLAY_SUMMARY traces=(\d+) steps=(\d+)", out, re.M)
-            if not m or int(m.group(1)) != len(files) or int(m.group(2)) != states:
-                raise Gate(f"replay-{kind}-{mode}: expected {len(files)} traces and {states} steps, "
-                           f"got {m.group(0) if m else None}")
-            am = re.search(r"actions=\{([^}]*)\}", out)
-            seen_ops = {kv.split("=")[0] for kv in am.group(1).split(",") if kv} if am else set()
-            if kind == "directed" and not REQUIRED_OPS <= seen_ops:
-                raise Gate(f"replay-{kind}-{mode}: actions never replayed: {sorted(REQUIRED_OPS - seen_ops)}")
-            check_replay_paths(out, files, f"replay-{kind}-{mode}")
-            if re.search(r"(?i)failed assertion|validation|mtldebug|leak|bad free", banner_pattern(exe.name).sub("", out)):
-                raise Gate(f"replay-{kind}-{mode}: validation or memory diagnostics")
-            h.coverage[f"replayed_{kind}_{mode}"] = states
-        replay_negatives(h, exe, traces["directed"][0], mode)
-        h.notes.setdefault("replay_exe", {})[mode] = str(exe)
+    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES])
 
 
 def replay_negatives(h, exe, directed_files, mode):
@@ -1200,6 +1260,11 @@ def run_smoke(h, exe, mode, timeout=120):
 
 
 def gate_smoke_and_bench(h):
+    with check_runner.exclusive("screen"):
+        smoke_and_bench(h)
+
+
+def smoke_and_bench(h):
     for mode in MODES:
         exe = build_exe(h, mode, "smoke", f"{PKG}/smoke", "smoke")
         check_otool(h, exe, f"smoke-{mode}", True)
@@ -1276,61 +1341,82 @@ def apply_once(root, rel, old, new):
     path.write_text(text.replace(old, new))
 
 
-def control(h, case, oracle, tests, edits, needle_file):
+def copy_files(root):
+    return {str(p.relative_to(root)): sha256(p) for p in (root / PKG).rglob("*") if p.is_file()}
+
+
+def control(h, case, oracle, tests, edits, needle_file, baseline):
     """The unchanged copy passes first with the same flags and selection; then exactly one matched edit
     is applied and the very same selection must fail inside the test (not a build error, crash or
     timeout), with a diagnostic from the named test source."""
+    base_root, base_binary = baseline
     root = mutation_copy(h, case)
+    if copy_files(root) != copy_files(base_root):
+        raise Gate(f"control {case}: the copy differs from the baseline copy")
     pkg = root / PKG
-    names = ",".join(f"{PKG_NAME}.{t}" for t in tests)
-    log, _ = run_tests(h, "debug", oracle, f"control-{case}-baseline", pkg=pkg, names=names)
-    check_test_log(log, len(tests), f"control-{case}-baseline")
+    names = [f"{PKG_NAME}.{t}" for t in tests]
+    env = test_env(h, oracle)
+    check_test_log(h.tests(f"control-{case}-baseline", base_binary, names, env=env), len(tests),
+                   f"control-{case}-baseline")
     for rel, old, new in edits:
         apply_once(root, rel, old, new)
-    # A successful mutant build is required: compile it separately first so a build error is
-    # never mistaken for a detected control.
-    log, _ = run_tests(h, "debug", oracle, f"control-{case}-mutant", pkg=pkg, names=names, expect_fail=True)
-    if "Error:" in log and "Finished" not in log:
-        raise Gate(f"control {case}: the mutant did not build")
-    if not re.search(r"Finished \d+ tests?", log):
-        raise Gate(f"control {case}: the mutant did not reach the test summary (build error or crash)")
+    # The mutant is built separately, so a build error is never mistaken for a detected control.
+    mutant = build_tests(h, f"control-{case}-build-mutant", "debug", pkg, h.evidence / "bin" / f"control-{case}")
+    log = h.tests(f"control-{case}-mutant", mutant, names, env=env, expect_fail=True)
     if needle_file not in log:
         raise Gate(f"control {case}: no diagnostic from {needle_file}")
     if re.search(r"(?i)segmentation|illegal instruction|fatal|panic", log):
         raise Gate(f"control {case}: crash instead of a test diagnostic")
-    h.coverage.setdefault("controls", []).append(case)
+    return case
 
 
 def gate_controls(h, oracle, traces):
     d = "scene_paint/decide.odin"
     p = "scene_paint/paint.odin"
     n = "scene_paint/native.odin"
-    control(h, "layout-guard", oracle, ["oracle_layout"],
+    base_root = mutation_copy(h, "baseline")
+    baseline = base_root, build_tests(h, "control-build-baseline", "debug", base_root / PKG,
+                                      h.evidence / "bin" / "control-baseline")
+    cases = []
+
+    def mutant(name, tests, edits, needle_file):
+        cases.append((name, tests, edits, needle_file))
+
+    mutant("layout-guard", ["oracle_layout"],
             [(d, "if o4 || o5 || staging > STAGING_LIMIT {", "if o4 || o5 {")], "contract_test.odin")
-    control(h, "admit-stale", oracle, ["oracle_generation", "stale_generation_rejected"],
+    mutant("admit-stale", ["oracle_generation", "stale_generation_rejected"],
             [(d, "if requested < published {", "if requested + 1 < published {")], "_test.odin")
-    control(h, "publish-on-failed-resize", oracle, ["lifecycle_resize_failure_preserves_publication"],
+    mutant("publish-on-failed-resize", ["lifecycle_resize_failure_preserves_publication"],
             [(n, "\tpublished := false\n", "\tst.pixel_w, st.pixel_h = req.pw, req.ph\n\tpublished := false\n")],
             "lifecycle_test.odin")
-    control(h, "widen-fractional-clip", oracle, ["oracle_clip", "pixels_clip_fractional_edges"],
+    mutant("widen-fractional-clip", ["oracle_clip", "pixels_clip_fractional_edges"],
             [(d, "out = metal.Rect{x0, y0, x1 - x0, y1 - y0}", "out = metal.Rect{x0 - 0.25, y0, x1 - x0 + 0.25, y1 - y0}")],
             "_test.odin")
-    control(h, "omit-label", oracle, ["pixels_labels_pairs_1x"],
+    mutant("omit-label", ["pixels_labels_pairs_1x"],
             [(p, "\t\tif res != .Ok {\n\t\t\tcontinue\n\t\t}", "\t\tif res != .Ok || i == 0 {\n\t\t\tcontinue\n\t\t}")],
             "pixels_test.odin")
-    control(h, "reverse-labels", oracle, ["pixels_label_order"],
+    mutant("reverse-labels", ["pixels_label_order"],
             [(p, "\t\tn += 1\n\t}\n\treturn n\n}",
               "\t\tn += 1\n\t}\n\tfor a, b := 0, n - 1; a < b; a, b = a + 1, b - 1 {\n"
               "\t\tst.draws[a], st.draws[b] = st.draws[b], st.draws[a]\n\t}\n\treturn n\n}")],
             "pixels_test.odin")
-    control(h, "bypass-cache-key", oracle, ["cache_key_tint_change_misses"],
+    mutant("bypass-cache-key", ["cache_key_tint_change_misses"],
             [(p, "a.size == b.size && a.tint == b.tint && a.scale == b.scale", "a.size == b.size && a.scale == b.scale"),
              # key_equal is guarded by the hash, so the tint must leave the hash too for the mutant to alias.
              (p, "\tfor c in k.tint {\n\t\th = mix(h, u64(transmute(u32)c))\n\t}\n", "")],
             "lifecycle_test.odin")
-    control(h, "leak-owned-allocation", oracle, ["leak_no_residue_after_destroy"],
+    mutant("leak-owned-allocation", ["leak_no_residue_after_destroy"],
             [(p, "\tdelete(s.key.text, st.allocator)\n", "")], "lifecycle_test.odin")
 
+    jobs = [(c[0], lambda c=c: control(h, c[0], oracle, c[1], c[2], c[3], baseline)) for c in cases]
+    jobs += [("theorem", lambda: control_theorem(h)), ("itf-expectation", lambda: control_itf(h, traces)),
+             ("missing-oracle-row", lambda: control_oracle_row(h, oracle))]
+    h.coverage["controls"] = check_runner.parallel(jobs)
+    if len(h.coverage["controls"]) != 11:
+        raise Gate(f"expected 11 negative controls, ran {h.coverage['controls']}")
+
+
+def control_theorem(h):
     # Break a theorem: a private copy whose first theorem statement is falsified must not prove.
     ldir = h.evidence / "mut" / "theorem"
     (ldir / PKG).mkdir(parents=True)
@@ -1353,8 +1439,10 @@ def gate_controls(h, oracle, traces):
     out = h.run("control-theorem-mutant", [".raven/raven", "lean", "prove", clean], env=env, expect_fail=True)
     if not re.search(r"(?i)error|failed|unsolved|type mismatch", out):
         raise Gate("control theorem: the broken proof did not report a proof error")
-    h.coverage["controls"].append("theorem")
+    return "theorem"
 
+
+def control_itf(h, traces):
     # Corrupt one expectation in a valid ITF trace; the unchanged copy replays first.
     directed = traces["directed"][0]
     base = next(q for q in directed if q.endswith(f"{BASE_TRACE}.itf.json"))
@@ -1383,8 +1471,10 @@ def gate_controls(h, oracle, traces):
         raise Gate("control itf-expectation: no numeric expectation found to corrupt")
     (cdir / "mutated.itf.json").write_text(json.dumps(data))
     h.run("control-itf-mutant", [exe, cdir / "mutated.itf.json"], expect_fail=True)
-    h.coverage["controls"].append("itf-expectation")
+    return "itf-expectation"
 
+
+def control_oracle_row(h, oracle):
     # Delete one oracle row: the isolated oracle test fails naming the missing key.
     odir = h.evidence / "mut" / "missing-oracle-row"
     odir.mkdir()
@@ -1396,15 +1486,14 @@ def gate_controls(h, oracle, traces):
     del keep[idx]
     corrupted = odir / "oracle.txt"
     corrupted.write_text("".join(keep))
-    names = f"{PKG_NAME}.oracle_layout"
-    log, _ = run_tests(h, "debug", oracle, "control-oracle-baseline", names=names)
-    check_test_log(log, 1, "control-oracle-baseline")
-    log, _ = run_tests(h, "debug", corrupted, "control-oracle-mutant", names=names, expect_fail=True)
-    if "missing oracle key" not in log or not re.search(r"Finished 1 tests?", log):
+    names = [f"{PKG_NAME}.oracle_layout"]
+    binary = build_tests(h, "control-oracle-build", "debug")
+    check_test_log(h.tests("control-oracle-baseline", binary, names, env=test_env(h, oracle)), 1,
+                   "control-oracle-baseline")
+    log = h.tests("control-oracle-mutant", binary, names, env=test_env(h, corrupted), expect_fail=True)
+    if "missing oracle key" not in log:
         raise Gate("control missing-oracle-row: missing oracle key not reported")
-    h.coverage["controls"].append("missing-oracle-row")
-    if len(h.coverage["controls"]) != 11:
-        raise Gate(f"expected 11 negative controls, ran {h.coverage['controls']}")
+    return "missing-oracle-row"
 
 
 def main():
@@ -1419,9 +1508,9 @@ def main():
             if p.is_file() and p.suffix in (".odin", ".metal", ".lean", ".qnt", ".py", ".json", ".c"))}
         gate_tools(h)
         check_hygiene(h)
-        oracle = gate_proof(h)
-        traces = gate_quint(h)
-        gate_builds(h)
+        odin_root(h)
+        oracle, traces, _ = check_runner.parallel(
+            [("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))])
         gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
         h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=600)
         gate_smoke_and_bench(h)

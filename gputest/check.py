@@ -724,25 +724,23 @@ def run_quint(run):
     for op in NEW_OPS:
         if not rcov[op]:
             fail(f"random traces never exercised the new operation {op}")
-    # quint simulate leaves its traces under .raven/traces.*; copy exactly the new ones into the evidence.
-    before = {p.name for p in (ROOT / ".raven").glob("traces*")}
+    # Other tasks write their own .raven/traces*, so take the directory this simulate reports.
     code, text, log = run_cmd(run, "quint-simulate", [".raven/raven", "quint", "simulate", spec, "safe", "100", "50", str(SEED)],
                               timeout=1800)
-    fresh = [p for p in (ROOT / ".raven").glob("traces*") if p.name not in before]
     if code == 0:
-        copied = 0
-        for p in fresh:
-            dest = qdir / "simulate" / p.name
-            if p.is_dir():
-                shutil.copytree(p, dest)
-                copied += sum(1 for _ in dest.rglob("*") if _.is_file())
-            else:
-                shutil.copy2(p, dest)
-                copied += 1
-        if copied == 0:
-            fail(f"quint-simulate produced no trace files to copy into the evidence ({log})")
+        reported = re.findall(rf"^ITF directory (.+) \(seed {SEED}\)$", text, re.M)
+        if len(reported) != 1:
+            fail(f"quint-simulate reported {len(reported)} trace directories ({log})")
         else:
-            print(f"copied {copied} simulate trace files into {qdir / 'simulate'}", flush=True)
+            source = ROOT / reported[0]
+            dest = qdir / "simulate" / source.name
+            if source.is_dir():
+                shutil.copytree(source, dest)
+            copied = sum(1 for _ in dest.rglob("*") if _.is_file())
+            if copied == 0:
+                fail(f"quint-simulate produced no trace files to copy into the evidence ({log})")
+            else:
+                print(f"copied {copied} simulate trace files into {qdir / 'simulate'}", flush=True)
     state["trace_paths"] = {"directed": [str(p) for p in directed], "random": [str(p) for p in random_files],
                             "simulate": sorted(str(p) for p in (qdir / "simulate").rglob("*") if p.is_file())}
     return [str(p) for p in directed], [str(p) for p in random_files]
