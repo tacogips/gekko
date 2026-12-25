@@ -44,7 +44,7 @@ No Lean or Quint: the state is one variable with two valid values, and the tests
 
 ## Helper
 
-Copy `/Users/taco/gits/tacogips/bukko/scripts/check_modes.py` to `scripts/check_modes.py` byte for byte. API: `release(env=None)`, `select(first, speed, env=None)`, `modes(env=None)`, `binary_mode(env=None)`, `describe(env=None)`; command line `modes`, `select A B`, `extra`, `binary`, `describe`; exit 2 with empty stdout on a bad value.
+Copy `scripts/check_modes.py` of the Bukko repository to `scripts/check_modes.py` byte for byte. API: `release(env=None)`, `select(first, speed, env=None)`, `modes(env=None)`, `binary_mode(env=None)`, `describe(env=None)`; command line `modes`, `select A B`, `extra`, `binary`, `describe`; exit 2 with empty stdout on a bad value.
 
 Shell, always with this exact ending, because a substitution inside `for` hides the error and runs nothing:
 
