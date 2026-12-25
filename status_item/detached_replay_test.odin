@@ -6,7 +6,7 @@ package status_item
 // via the menu probe) in a fresh accessory process. check.py converts one ITF trace to a
 // line file (`ROW <n> <op> <a> | 17 expected columns`) and passes its path as the single
 // positional argument; the @(init) below saves it and shortens os.args before core:testing parses
-// the command line. Only `op` and `a` drive execution. Every expected column is compared with
+// the command line. Flags such as -tests: are left for the test runner. Only `op` and `a` drive execution. Every expected column is compared with
 // what the production registry and the native graph table hold after the step; nothing is
 // restored from the expected row. Output: one `STEP` line per row, `MISMATCH` lines, and a final
 // `DETACHED_REPLAY rows=<n> mismatches=<m>` marker. Without a path the test prints
@@ -23,7 +23,7 @@ g_replay_paths: []string
 
 @(init)
 replay_save_args :: proc "contextless" () {
-	if len(os.args) > 1 {
+	if len(os.args) > 1 && (len(os.args[1]) == 0 || os.args[1][0] != '-') {
 		g_replay_paths = os.args[1:]
 		os.args = os.args[:1]
 	}

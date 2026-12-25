@@ -43,10 +43,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "scripts"))
+import check_runner  # noqa: E402
+
 PKG = REPO / "status_item"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = {"debug": ["-debug", "-o:none"], "speed": ["-o:speed"]}
@@ -211,28 +215,60 @@ class Harness:
         self.notes = {}
         self.counter = 0
         self.odin_root = None
+        self.lock, self.local = threading.RLock(), threading.local()
+        os.environ.update(TMPDIR=self.env["TMPDIR"], TMP=self.env["TMP"], TEMP=self.env["TEMP"])
         self.summary = open(self.run_dir / "summary.log", "w")
         self.say(f"status_item check run directory: {self.run_dir}")
         self.say(f"scratch: {self.scratch}")
 
     def say(self, line):
-        self.summary.write(line + "\n")
-        self.summary.flush()
-        print(line, flush=True)
+        with self.lock:
+            self.summary.write(line + "\n")
+            self.summary.flush()
+            print(line, flush=True)
+
+    def last(self):
+        """The newest command of the calling line."""
+        return self.local.command
+
+    def build(self, name, package, **options):
+        """A test binary from the shared helper; control copies pass scratch."""
+        with self.lock:
+            self.counter += 1
+            number = self.counter
+        log = self.run_dir / "logs" / f"{number:03d}-{name}.log"
+        argv = ["odin_binary", str(package), *(f"{k}={v}" for k, v in options.items())]
+        t0, failure = time.time(), None
+        try:
+            binary = check_runner.odin_binary(package, **options)
+            text, rc = binary.log.read_text() + ("reused\n" if binary.reused else ""), 0
+        except (check_runner.CompileError, ValueError) as e:
+            text, rc, failure = str(e), 1, Gate(f"{name}: build failed, log {log}")
+        log.write_text("$ " + " ".join(argv) + "\n" + text + f"\n--- EXIT {rc} ---\n")
+        with self.lock:
+            self.commands.append({"name": name, "argv": argv, "seed": None, "mode": options.get("mode"),
+                                  "exit": rc, "status": str(rc), "log": str(log), "expected_failure": False,
+                                  "seconds": round(time.time() - t0, 2)})
+            self.say(f"[{number:03d}] {name}: exit={rc} seed=None log={log}")
+        if failure:
+            raise failure
+        return binary
 
     def run(self, name, argv, timeout=OTHER_TIMEOUT, expect_fail=False, env=None, seed=None, mode=None,
             stdout_to=None):
         """Runs one foreground child in its own process group. On timeout the group is killed and
         reaped, the failure is recorded and the partial log is kept. Returns (stdout, stderr)."""
-        self.counter += 1
-        log = self.run_dir / "logs" / f"{self.counter:03d}-{name}.log"
+        with self.lock:
+            self.counter += 1
+            number = self.counter
+        log = self.run_dir / "logs" / f"{number:03d}-{name}.log"
         argv = [str(a) for a in argv]
         t0 = time.time()
         timed_out = False
         # An owned process group (not a detached session): the group is signalled on timeout and
         # swept after exit, and the child is reaped before the next command starts.
         proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, preexec_fn=os.setpgrp)
+                                stderr=subprocess.PIPE, process_group=0)
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -258,10 +294,12 @@ class Harness:
         if stdout_to is not None:
             Path(stdout_to).write_text(out_s)
         status = "timeout" if timed_out else ("signal" if rc is not None and rc < 0 else str(rc))
-        self.commands.append({"name": name, "argv": argv, "seed": seed, "mode": mode, "exit": rc,
+        self.local.command = {"name": name, "argv": argv, "seed": seed, "mode": mode, "exit": rc,
                               "status": status, "log": str(log), "expected_failure": expect_fail,
-                              "seconds": round(time.time() - t0, 2)})
-        self.say(f"[{self.counter:03d}] {name}: exit={status} seed={seed} log={log}")
+                              "seconds": round(time.time() - t0, 2)}
+        with self.lock:
+            self.commands.append(self.local.command)
+        self.say(f"[{number:03d}] {name}: exit={status} seed={seed} log={log}")
         if timed_out:
             raise Gate(f"{name}: timeout after {timeout}s, partial log {log}")
         if rc is not None and rc < 0 and not expect_fail:
@@ -994,51 +1032,52 @@ def gate_builds(h):
 
 # ---- odin tests --------------------------------------------------------------------------------------------
 
-def gate_tests(h):
+def build_tests(h, label, package, mode, inline):
+    level = next((f[3:] for f in MODES[mode] if f.startswith("-o:")), "none")
+    flags = ["-vet", *(f for f in MODES[mode] if not f.startswith("-o:"))]
+    return h.build(label, package, test=True, mode=level,
+                   defines=[*TEST_DEFINES, f"-define:ODIN_TEST_INLINE={inline}"], flags=flags)
+
+
+def tests_mode(h, mode):
     n_state = h.coverage["state_tests"]
-    for mode in MODES:
-        exe = fresh(h.run_dir / "bin" / f"state-test-{mode}")
-        dep = Path(str(exe) + ".deps.json")
-        out, err = h.run(f"test-state-{mode}",
-                         odin_test("status_item/state", mode, exe, dep, ["-define:ODIN_TEST_INLINE=false"]), mode=mode)
-        check_test_log(out + err, n_state, f"test-state-{mode}")
-        check_closure(h, dep, "state", f"test-state-{mode}")
-        # The build (300 s ceiling) and the native execution (30 s watchdog) are separate children.
-        exe = fresh(h.run_dir / "bin" / f"worker-{mode}")
-        h.run(f"build-worker-{mode}",
-              odin_test_exe("status_item", mode, exe, None,
-                            ["-define:ODIN_TEST_INLINE=false",
-                             "-define:ODIN_TEST_NAMES=status_item.worker_rejection"]), mode=mode)
-        out, err = h.run(f"test-worker-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
+    state = build_tests(h, f"build-state-{mode}", "status_item/state", mode, "false")
+    out, err = h.run(f"test-state-{mode}", [state.path], mode=mode)
+    check_test_log(state.log.read_text() + out + err, n_state, f"test-state-{mode}")
+    check_closure(h, state.deps, "state", f"test-state-{mode}")
+    # The build (300 s ceiling) and the native execution (30 s watchdog) are separate steps.
+    worker = build_tests(h, f"build-worker-{mode}", "status_item", mode, "false").path
+    native = build_tests(h, f"build-native-{mode}", "status_item", mode, "true").path
+    consumer = build_tests(h, f"build-consumer-{mode}", "status_item/consumer_test", mode, "true").path
+    check_otool(h, consumer, f"consumer-{mode}", allow_appkit=True)
+    with check_runner.exclusive("screen"):
+        out, err = h.run(f"test-worker-{mode}", [worker, "-tests:status_item.worker_rejection"], mode=mode,
+                         timeout=NATIVE_TIMEOUT)
         check_test_log(out + err, 1, f"test-worker-{mode}")
         for scenario in SCENARIOS:
-            exe = fresh(h.run_dir / "bin" / f"native-{scenario}-{mode}")
-            h.run(f"build-native-{scenario}-{mode}",
-                  odin_test_exe("status_item", mode, exe, None,
-                                ["-define:ODIN_TEST_INLINE=true",
-                                 f"-define:ODIN_TEST_NAMES=status_item.{scenario}"]), mode=mode)
-            out, err = h.run(f"test-native-{scenario}-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
+            select = f"-tests:status_item.{scenario}"
+            out, err = h.run(f"test-native-{scenario}-{mode}", [native, select], mode=mode, timeout=NATIVE_TIMEOUT)
             check_test_log(out + err, 1, f"test-native-{scenario}-{mode}")
             if scenario == "fresh_accessory":
-                bundled_accessory(h, exe, mode)
-        exe = fresh(h.run_dir / "bin" / f"consumer-{mode}")
-        h.run(f"build-consumer-{mode}",
-              odin_test_exe("status_item/consumer_test", mode, exe, None,
-                            ["-define:ODIN_TEST_INLINE=true"]), mode=mode)
-        check_otool(h, exe, f"consumer-{mode}", allow_appkit=True)
-        out, err = h.run(f"test-consumer-{mode}", [exe], mode=mode, timeout=NATIVE_TIMEOUT)
+                bundled_accessory(h, native, mode, select)
+        out, err = h.run(f"test-consumer-{mode}", [consumer], mode=mode, timeout=NATIVE_TIMEOUT)
         check_test_log(out + err, 1, f"test-consumer-{mode}")
-        h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
+    h.coverage[f"native_scenarios_{mode}"] = len(SCENARIOS)
 
 
-def bundled_accessory(h, exe, mode):
+def gate_tests(h):
+    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_mode(h, m)) for m in MODES])
+
+
+def bundled_accessory(h, exe, mode, select):
     """LSUIElement starts AppKit in accessory policy before the first pump."""
     import plistlib
     import shutil
     app = h.run_dir / f"Accessory {mode}.app"
     binary = app / "Contents/MacOS/Accessory"
     binary.parent.mkdir(parents=True)
-    shutil.copy2(exe, binary)
+    shutil.copyfile(exe, binary)  # the stored binary is read-only and codesign rewrites it
+    binary.chmod(0o755)
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
         "CFBundleExecutable": binary.name,
         "CFBundleIdentifier": "org.gekko.tests.accessory",
@@ -1047,7 +1086,7 @@ def bundled_accessory(h, exe, mode):
     }))
     h.run(f"sign-accessory-{mode}", ["codesign", "--force", "--sign", "-", app], mode=mode)
     name = f"test-bundled-accessory-{mode}"
-    out, err = h.run(name, [binary], mode=mode, timeout=NATIVE_TIMEOUT)
+    out, err = h.run(name, [binary, select], mode=mode, timeout=NATIVE_TIMEOUT)
     check_test_log(out + err, 1, name)
 
 
@@ -1058,7 +1097,8 @@ def gate_example(h):
         h.run(f"example-build-{mode}", odin_build("status_item/example", mode, exe, dep), mode=mode)
         check_closure(h, dep, "example", f"example-{mode}")
         check_otool(h, exe, f"example-{mode}", allow_appkit=True)
-        out, err = h.run(f"example-smoke-{mode}", [exe, "--smoke"], mode=mode, timeout=NATIVE_TIMEOUT)
+        with check_runner.exclusive("screen"):
+            out, err = h.run(f"example-smoke-{mode}", [exe, "--smoke"], mode=mode, timeout=NATIVE_TIMEOUT)
         m = re.search(r"^SMOKE ok=1 steps=(\d+) failures=0 updates=(\d+)$", out, re.M)
         if not m or int(m.group(1)) < 25 or int(m.group(2)) != 8 or "memory error" in err:
             raise Gate(f"example-smoke-{mode}: {out.strip()!r} {err.strip()[:200]!r}")
@@ -1236,7 +1276,7 @@ def replay_negatives(h, exe, traces):
         path = ndir / f"{vname}.itf.json"
         path.write_text(raw if raw is not None else json.dumps(d))
         out, err = h.run(f"replay-negative-{vname}", [exe, path], expect_fail=True)
-        if h.commands[-1]["exit"] != 1:
+        if h.last()["exit"] != 1:
             raise Gate(f"replay-negative-{vname}: expected a replay failure (exit 1), not a crash or usage error")
         if needle not in out + err:
             raise Gate(f"replay-negative-{vname}: expected diagnostic {needle!r}")
@@ -1301,7 +1341,7 @@ def control_lean(h):
     if not any(line_no <= n <= line_no + 3 for n in hits):
         raise Gate(f"control lean: no diagnostic at the mutated theorem publish_serial_gt (line {line_no}): "
                    f"{sorted(set(hits))}")
-    h.coverage.setdefault("controls", []).append("lean-false-theorem")
+    h.coverage["controls"].append("lean-false-theorem")
 
 
 def control_oracle(h, corpus, lean_lines):
@@ -1347,7 +1387,7 @@ def control_itf(h, traces):
     path = cdir / "mutated.itf.json"
     path.write_text(json.dumps(data))
     out, err = h.run("control-itf-post-state", [h.replay_exe, path], expect_fail=True)
-    if h.commands[-1]["exit"] != 1 or f"field res: expected {wrong} actual 16" not in out + err or f"step {idx}" not in out + err:
+    if h.last()["exit"] != 1 or f"field res: expected {wrong} actual 16" not in out + err or f"step {idx}" not in out + err:
         raise Gate(f"control itf: the replay did not name field res at step {idx}")
     h.coverage["controls"].append("itf-post-state")
 
@@ -1387,7 +1427,7 @@ def control_stale(h, traces):
         raise Gate("control stale: the staged guard file did not change")
     mutant, _ = build("mutant")
     out, err = h.run("control-stale-replay-mutant", [mutant, routes], expect_fail=True)
-    if h.commands[-1]["exit"] != 1 or "field res: expected 11 actual 16" not in out + err or "step 9" not in out + err:
+    if h.last()["exit"] != 1 or "field res: expected 11 actual 16" not in out + err or "step 9" not in out + err:
         raise Gate("control stale: the replay did not catch the stale same-lifetime revision row (step 9)")
     h.coverage["controls"].append("stale-token-guard")
 
@@ -1485,7 +1525,7 @@ def control_tooltip(h):
                      odin_test(root / "status_item" / "state", "debug", mutant, dep,
                                ["-define:ODIN_TEST_INLINE=false"]), expect_fail=True)
     text = out + err
-    if h.commands[-1]["exit"] != 1 or "Finished" not in text or "tooltip of 16385 bytes" not in text:
+    if h.last()["exit"] != 1 or "Finished" not in text or "tooltip of 16385 bytes" not in text:
         raise Gate(f"control {case}: no normal test failure naming the 16385-byte tooltip")
     if re.search(r"(?i)memory leak|bad free|segmentation|signal", text):
         raise Gate(f"control {case}: unrelated failure in the mutant run")
@@ -1519,7 +1559,7 @@ def control_abort_queue(h, traces):
     mutant = build("mutant")
     out, err = h.run(f"control-{case}-mutant", [mutant, media], expect_fail=True)
     text = out + err
-    if h.commands[-1]["exit"] != 1 or "step 7" not in text or "field q" not in text:
+    if h.last()["exit"] != 1 or "step 7" not in text or "field q" not in text:
         raise Gate(f"control {case}: the replay did not catch the lost queue at the aborted replacement (step 7)")
     h.coverage["controls"].append(case)
 
@@ -1527,7 +1567,8 @@ def control_abort_queue(h, traces):
 def control_second_rep(h):
     case = "media-second-rep"
     root, digests = stage_tree(h, case, ["state"], ["native.odin", "native_test.odin", "status_item.odin"])
-    defines = ["-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_NAMES=status_item.media_content"]
+    defines = ["-define:ODIN_TEST_INLINE=true"]
+    select = "-tests:status_item.media_content"
 
     def build(label):
         exe = fresh(root / f"native-{label}")
@@ -1537,13 +1578,17 @@ def control_second_rep(h):
         return exe
 
     pristine = build("pristine")
-    out, err = h.run(f"control-{case}-baseline", [pristine], timeout=NATIVE_TIMEOUT)
+    with check_runner.exclusive("screen"):
+        out, err = h.run(f"control-{case}-baseline", [pristine, select], timeout=NATIVE_TIMEOUT)
     check_test_log(out + err, 1, f"control-{case}-baseline")
     mutate_once(root, digests, "native.odin", "img := make_pair_image(f.images, g.space)", "img := make_image(f.images.one, g.space)", case)
     mutant = build("mutant")
-    out, err = h.run(f"control-{case}-mutant", [mutant], expect_fail=True, timeout=NATIVE_TIMEOUT)
+    with check_runner.exclusive("screen"):
+        out, err = h.run(f"control-{case}-mutant", [mutant, select], expect_fail=True, timeout=NATIVE_TIMEOUT)
     text = out + err
-    if h.commands[-1]["exit"] != 1 or not re.search(r"\[\d+\]: 1 representations, want 2", text):
+    if "Finished 1 test" not in text:
+        raise Gate(f"control {case}: the selected test did not run")
+    if h.last()["exit"] != 1 or not re.search(r"\[\d+\]: 1 representations, want 2", text):
         raise Gate(f"control {case}: the native row two-representation assertion did not fail")
     if "[-1]: 1 representations" in text:
         raise Gate(f"control {case}: the button strip lost a representation; the mutation is not row-only")
@@ -1553,20 +1598,30 @@ def control_second_rep(h):
 
 
 def gate_controls(h, corpus, lean_lines, traces):
-    control_lean(h)
-    control_oracle(h, corpus, lean_lines)
-    control_itf(h, traces)
-    control_stale(h, traces)
-    # Media single-change controls, each after its staged pristine success on identical inputs.
-    control_oracle_media(h, corpus, lean_lines, "media-pair-geometry",
-                         "if u64(p.two.width) != 2 * u64(p.one.width) || u64(p.two.height) != 2 * u64(p.one.height) {",
-                         "if u64(p.two.width) != 2 * u64(p.one.width) {", 3)
-    control_oracle_media(h, corpus, lean_lines, "media-late-row-debit",
-                         "if !cost_ok || !debit(remaining, cost) {", "if !cost_ok || !debit(remaining, cost * 0) {", 15)
-    control_tooltip(h)
-    control_abort_queue(h, traces)
-    control_second_rep(h)
-    if len(h.coverage["controls"]) != 9:
+    def media(case, old, new, group):
+        return case, lambda: control_oracle_media(h, corpus, lean_lines, case, old, new, group)
+
+    jobs = [
+        ("lean-false-theorem", lambda: control_lean(h)),
+        ("oracle-decision-flip", lambda: control_oracle(h, corpus, lean_lines)),
+        ("itf-post-state", lambda: control_itf(h, traces)),
+        ("stale-token-guard", lambda: control_stale(h, traces)),
+        # Media single-change controls, each after its staged pristine success on identical inputs.
+        media("media-pair-geometry",
+              "if u64(p.two.width) != 2 * u64(p.one.width) || u64(p.two.height) != 2 * u64(p.one.height) {",
+              "if u64(p.two.width) != 2 * u64(p.one.width) {", 3),
+        media("media-late-row-debit", "if !cost_ok || !debit(remaining, cost) {",
+              "if !cost_ok || !debit(remaining, cost * 0) {", 15),
+        ("media-tooltip-limit", lambda: control_tooltip(h)),
+        ("media-abort-loses-queue", lambda: control_abort_queue(h, traces)),
+        ("media-second-rep", lambda: control_second_rep(h)),
+    ]
+    h.coverage["controls"] = []
+    check_runner.parallel(jobs)
+    order = [name for name, _ in jobs]
+    ran = h.coverage["controls"]
+    h.coverage["controls"] = sorted(ran, key=lambda name: order.index(name) if name in order else len(order))
+    if len(ran) != 9:
         raise Gate(f"expected nine negative controls, ran {h.coverage['controls']}")
 
 
@@ -1581,13 +1636,17 @@ def main():
         gate_tools(h)
         check_hygiene(h)
         rows = corpus_rows()
-        corpus, lean_lines, _ = gate_lean(h, rows)
-        gate_oracle(h, corpus, lean_lines)
-        gate_builds(h)
-        gate_tests(h)
-        gate_example(h)
-        traces = gate_quint(h)
-        gate_replay(h, traces)
+        odin_root(h)
+
+        def lean_and_oracle():
+            corpus, lean_lines, _ = gate_lean(h, rows)
+            gate_oracle(h, corpus, lean_lines)
+            return corpus, lean_lines
+
+        (corpus, lean_lines), traces, _ = check_runner.parallel(
+            [("lean", lean_and_oracle), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))])
+        check_runner.parallel([("tests", lambda: gate_tests(h)), ("example", lambda: gate_example(h)),
+                               ("replay", lambda: gate_replay(h, traces))])
         gate_controls(h, corpus, lean_lines, traces)  # every baseline passed before and per control
         for rel, digest in pinned.items():
             p = REPO / rel

@@ -157,7 +157,7 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -461,3 +461,12 @@ description = "Verify bounded image decode and encode: framing, limits, independ
 depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B image_codec/check.py"
+
+[tasks.check]
+description = "Run the suite concurrently, reuse passes whose inputs are unchanged, and report what ran (-- --force, --all, --affected, --jobs N, TASK)"
+run = "python -B scripts/check_runner.py run"
+
+[tasks."verify:check-runner"]
+description = "Verify the check runner: scheduling, machine-wide slots, reuse, compile store, test selection, lock model and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/check_runner/check.py"

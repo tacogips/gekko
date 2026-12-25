@@ -1,0 +1,75 @@
+# Repository facts for scripts/check_runner.py. See docs/migration/check-runner.md.
+project = "gekko"
+suite = "test"
+# Added by --all.
+extra = ["verify:scene", "verify:unattended-window", "verify:resident-unattended", "verify:dialogs",
+         "verify:picking", "verify:accessibility"]
+# Their files under .raven are used by every dependant.
+producers = ["builds:prepare", "build:raven"]
+containers = ["tests", "scripts", "docs", "docs/migration", ".agents", ".agents/skills", ".riela",
+              ".riela/workflows"]
+timeout_minutes = 90
+store_gib = 6
+
+# screen: tasks that run a window through window/backend.odin or add a menu bar item.
+# test:scene-paint and test:status-item take the screen themselves, around native runs only.
+[tasks."test:window"]
+exclusive = ["screen"]
+[tasks."verify:resident-window"]
+exclusive = ["screen"]
+# Copies and inventories the tree for its controls.
+reads = ["."]
+[tasks."verify:window-capture"]
+exclusive = ["screen"]
+# darwin_imports.py scans the whole tree.
+reads = ["."]
+[tasks."verify:window-retirement"]
+exclusive = ["screen"]
+[tasks."verify:window-backdrop"]
+exclusive = ["screen"]
+[tasks."verify:draw-helpers"]
+exclusive = ["screen"]
+# Its control copies link every top level directory.
+reads = ["."]
+[tasks."verify:motion"]
+exclusive = ["screen"]
+# Its control copies link every top level directory.
+reads = ["."]
+[tasks."verify:unattended-window"]
+exclusive = ["screen"]
+[tasks."verify:resident-unattended"]
+exclusive = ["screen"]
+
+# Paired timing samples.
+[tasks."verify:copy-stalls"]
+exclusive = ["machine"]
+
+# Runs `mise run test:text`, which rebuilds .raven/raven.
+[tasks."verify:window-text"]
+exclusive = ["screen", "checkout"]
+reads = ["."]
+
+# Scans the whole tree.
+[tasks."verify:packages"]
+reads = ["."]
+
+# Coverage keys and forbidden package names that are also directory names; the reference copies under
+# .raven are optional inputs.
+[tasks."test:layout"]
+ignore = ["text", "window", "bench", "metal", "bridge", "gpu", "ime"]
+reads = [".raven/layout-reference"]
+
+# darwin_imports.py scans the whole tree.
+[tasks."verify:file-sheet"]
+reads = ["."]
+[tasks."verify:dialogs"]
+exclusive = ["screen"]
+reads = ["."]
+
+# Its closing hygiene checks read outside the derived set.
+[tasks."test:gputest"]
+reads = ["."]
+
+# The Lean model lives one directory above its verifiers.
+[tasks."verify:pass-lifetime"]
+reads = ["pixel_buffer"]
