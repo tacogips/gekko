@@ -650,7 +650,14 @@ copy_selection :: proc(f: ^Field, cut: bool) {
 		return
 	}
 	c := f.config.clipboard
-	if c.write == nil || !c.write(c.user, v.text[v.sel_lo:v.sel_hi]) {
+	written := false
+	if c.write != nil {
+		// The clipboard borrows live document storage until its callback returns.
+		f.session.busy += 1
+		written = c.write(c.user, v.text[v.sel_lo:v.sel_hi])
+		f.session.busy -= 1
+	}
+	if !written {
 		refuse(f, .Clipboard_Write)
 		return
 	}
@@ -750,7 +757,13 @@ perform :: proc(f: ^Field, c: ime.Edit_Command) -> bool {
 	line_lo, line_hi := para_lo, para_hi
 	#partial switch c.op {
 	case .Line_Start, .Line_End, .Delete_To_Line_Start, .Delete_To_Line_End:
-		if row, found := row_of(f, caret); found {
+		found, err := ensure_rows_result(f)
+		if err != .None {
+			refuse(f, .Allocation if err == .Allocation else .Invalid_Text)
+			return true
+		}
+		if found {
+			row := f.view.rows[row_index(f, caret)]
 			line_lo, line_hi = row.lo, row.hi
 		}
 	}
@@ -865,7 +878,12 @@ resolve_quiet :: proc(f: ^Field, how: Resolve) -> (c: Change, changed: bool, err
 	f.published = false
 	err = ime.unmark(&f.session) if how == .Commit else ime.cancel(&f.session)
 	if how == .Commit && err == .Rejected {
-		refuse(f, f.refusal)
+		reason := f.refusal
+		if reason == .Allocation {
+			history_discard(&f.history, &f.staged)
+			return {}, false, .Allocation
+		}
+		refuse(f, reason)
 		err = ime.cancel(&f.session)
 	}
 	if err != .None {
@@ -965,6 +983,7 @@ route_deliver :: proc(user: rawptr, m: ime.Message) -> ime.Delivery {
 		f.origin = .Edit
 		f.published = false
 		e := ime.unmark(&f.session)
+		if e == .Rejected && f.refusal == .Allocation {e = .Allocation}
 		finish(f, e)
 		f.session.last = e
 		if e == .Rejected {

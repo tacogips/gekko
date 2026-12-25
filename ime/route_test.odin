@@ -325,7 +325,8 @@ test_query_callback_pin :: proc(t: ^testing.T) {
    p.detach_snapshot = mode >= 2
    p.permits, p.snapshots, p.carets, p.hits = 0, 0, 0, 0
    p.permit_detach, p.snapshot_detach = .None, .None
-   s.last = .Rejected
+   prior := Error.Busy if mode == 1 else Error.Rejected
+   s.last = prior
    actual := NS._NSRange{0, 0}
    switch selector {
    case 0:
@@ -363,7 +364,7 @@ test_query_callback_pin :: proc(t: ^testing.T) {
    if p.detach_snapshot {testing.expect_value(t, p.snapshot_detach, Error.Busy)}
    testing.expect(t, bound_session(view) == &s)
    testing.expect_value(t, s.pins, 0)
-   testing.expect_value(t, s.last, Error.Rejected)
+   testing.expect_value(t, s.last, prior)
    testing.expect_value(t, p.settles, 0)
    if bound_session(view) != nil {testing.expect_value(t, detach(view), Error.None)}
   }
@@ -381,4 +382,62 @@ test_query_callback_pin :: proc(t: ^testing.T) {
  testing.expect_value(t, session_read(&s).text, "x😀y")
  testing.expect_value(t, detach(view), Error.None)
  testing.expect_value(t, session_destroy(&s), Error.None)
+}
+
+@(private = "file")
+Query_Edit_Probe :: struct {
+ view: rawptr,
+ session: ^Session,
+ deny, snapshot_ok, in_query, released: bool,
+ edits, settles, early: int,
+}
+
+@(test)
+test_query_edit_settles_on_final_release :: proc(t: ^testing.T) {
+ NS.scoped_autoreleasepool()
+ cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "GekkoQueryEditSettlementView", 0)
+ testing.expect_value(t, install_routed(cls), Install_Error.None)
+ ObjC.objc_registerClassPair(cls)
+ view := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+ defer intrinsics.objc_send(nil, view, "release")
+ for mode in 0..<3 {
+  s: Session
+  p := Query_Edit_Probe{view = view, session = &s, deny = mode == 1, snapshot_ok = mode != 2}
+  hooks := Hooks{changed = proc(user: rawptr, kind: Change_Kind, old, new: View) {(^Query_Edit_Probe)(user).edits += 1}}
+  testing.expect_value(t, session_init(&s, "a", 1, 1, hooks, &p), Error.None)
+  route := Route{
+   permit = proc(user: rawptr, kind: Message_Kind) -> bool {
+    p := (^Query_Edit_Probe)(user)
+    if kind == .Query {
+     p.in_query = true
+     send_insert((^NS.Object)(p.view), "b")
+     p.in_query = false
+     return !p.deny
+    }
+    return true
+   },
+   snapshot = proc(user: rawptr) -> (View, bool) {
+    p := (^Query_Edit_Probe)(user)
+    p.in_query = true
+    v := session_read(p.session)
+    p.in_query = false
+    return v, p.snapshot_ok
+   },
+   settled = proc(user: rawptr) {
+    p := (^Query_Edit_Probe)(user)
+    p.settles += 1
+    if p.in_query {p.early += 1}
+    if detach(p.view) == .None && session_destroy(p.session) == .None {p.released = true}
+   },
+  }
+  testing.expect_value(t, session_set_route(&s, route), Error.None)
+  testing.expect_value(t, attach(view, &s), Attach_Error.None)
+  result := intrinsics.objc_send(NS._NSRange, view, "selectedRange")
+  testing.expect_value(t, result, NS._NSRange{2, 0} if mode == 0 else missing_ns())
+  testing.expect_value(t, p.edits, 1)
+  testing.expect_value(t, p.early, 0)
+  testing.expect_value(t, p.settles, 1)
+  testing.expect(t, p.released)
+  if !p.released {detach(view); session_destroy(&s)}
+ }
 }

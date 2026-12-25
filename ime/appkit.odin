@@ -465,10 +465,10 @@ query_session :: proc(view: rawptr) -> ^Session {
 	return s
 }
 
-// Queries release their pin without triggering edit settlement.
+// Pure queries remain silent; an edit nested in a query settles at final release.
 @(private)
 query_end :: proc(s: ^Session) {
-	s.pins -= 1
+	query_release(s)
 }
 
 @(private)

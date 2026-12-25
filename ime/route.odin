@@ -107,12 +107,19 @@ message_begin :: proc(s: ^Session, kind: Message_Kind) -> bool {
 // destroy the session, so nothing touches `s` afterwards.
 @(private = "package")
 message_end :: proc(s: ^Session) {
+	s.settlement_pending = true
+	query_release(s)
+}
+
+@(private = "package")
+query_release :: proc(s: ^Session) {
 	s.pins -= 1
-	if s.pins != 0 || s.busy != 0 || s.route.settled == nil {
+	if s.pins != 0 || s.busy != 0 || !s.settlement_pending {
 		return
 	}
+	s.settlement_pending = false
 	settled, user := s.route.settled, s.user
-	settled(user)
+	if settled != nil {settled(user)}
 }
 
 // Runs deliver with the guard down and the session pinned by the caller.

@@ -71,9 +71,25 @@ slot_clear_pending :: proc(s: ^Slot) {
 	s.how = .Unset
 }
 
+// AppKit operations run on the main thread. Stack reservations also permit
+// nested swaps on distinct views without allocating during a native callback.
+@(private)
+View_Reservation :: struct {view: rawptr, previous: ^View_Reservation}
+@(private)
+view_reservations: ^View_Reservation
+
+@(private)
+view_reserved :: proc(view: rawptr) -> bool {
+	for p := view_reservations; p != nil; p = p.previous {
+		if p.view == view {return true}
+	}
+	return false
+}
+
 // The view must be free or bound to this slot's field.
 @(private)
 view_available :: proc(s: ^Slot) -> bool {
+	if view_reserved(s.view) {return false}
 	bound := ime.bound_session(s.view)
 	return bound == nil || (s.active != nil && bound == &s.active.session)
 }
@@ -82,8 +98,15 @@ view_available :: proc(s: ^Slot) -> bool {
 // an outgoing field.
 @(private)
 slot_swap :: proc(s: ^Slot, f: ^Field, how: Resolve) -> Error {
+	reservation := View_Reservation{view = s.view, previous = view_reservations}
+	view_reservations = &reservation
+	held := true
+	defer if held {view_reservations = reservation.previous}
 	s.busy = true
-	defer s.busy = false
+	busy := true
+	defer if busy {s.busy = false}
+	reserved := f != nil
+	defer if reserved && f.slot == s {f.slot = nil}
 	old := s.active
 	change: Change
 	changed, was_composing := false, false
@@ -93,6 +116,7 @@ slot_swap :: proc(s: ^Slot, f: ^Field, how: Resolve) -> Error {
 		defer old.in_use -= 1
 		c, ch, err := resolve_quiet(old, how)
 		if err != .None {
+			refuse(old, refusal_of(old, err))
 			return error_of(err)
 		}
 		change, changed = c, ch
@@ -108,22 +132,45 @@ slot_swap :: proc(s: ^Slot, f: ^Field, how: Resolve) -> Error {
 	if f != nil {
 		if e := ime.attach(s.view, &f.session); e != .None {
 			if old != nil {
-				ime.attach(s.view, &old.session)
+				if ime.attach(s.view, &old.session) != .None || ime.bound_session(s.view) != &old.session {
+					s.active = nil
+					old.slot = nil
+				}
 			}
-			return .Wrong_View if e == .Not_Installed || e == .Bad_View else .View_In_Use
+			failure := Error.Wrong_View if e == .Not_Installed || e == .Bad_View else Error.View_In_Use
+			if f.slot == s {f.slot = nil}
+			reserved = false
+			s.busy, busy = false, false
+			view_reservations, held = reservation.previous, false
+			if changed && old != nil && old.hooks.changed != nil {
+				old.hooks.changed(old.hooks.user, change)
+			}
+			return failure
 		}
 		f.slot = s
 	}
 	s.active = f
+	reserved = false // ownership transferred before any outgoing notification
 	if old != nil {
 		old.slot = nil
 	}
 	ime.invalidate_coordinates(s.view)
-	s.busy = false // the outgoing hook may swap again
+	s.busy, busy = false, false // the outgoing hook may swap again
+	view_reservations, held = reservation.previous, false
 	if changed && old.hooks.changed != nil {
 		old.hooks.changed(old.hooks.user, change) // may destroy the outgoing field
 	}
 	return .None
+}
+
+// Seal before notification: a changed hook can replace or destroy the slot.
+@(private)
+blur_field :: proc(f: ^Field, how: Resolve) -> ime.Error {
+	if !composing(f) {
+		history_seal(&f.history)
+		return .None
+	}
+	return resolve_now(f, how)
 }
 
 // Applies a pending request once the active session is no longer pinned.
@@ -136,15 +183,13 @@ slot_apply :: proc(s: ^Slot) {
 	s.pending, s.target, s.how = .None, nil, .Unset
 	switch kind {
 	case .Show:
-		if target != nil {
-			target.slot = nil
-		}
-		if view_available(s) && slot_swap(s, target, how) != .None && target != nil {
-			target.slot = nil
+		if !view_available(s) {
+			if target != nil && target.slot == s {target.slot = nil}
+		} else {
+			slot_swap(s, target, how)
 		}
 	case .Blur:
-		history_seal(&s.active.history)
-		resolve_now(s.active, how)
+		blur_field(s.active, how)
 	case .None:
 	}
 }
@@ -194,6 +239,7 @@ slot_show :: proc(s: ^Slot, f: ^Field, how: Resolve = .Unset) -> (done: bool, er
 		}
 	}
 	slot_clear_pending(s)
+	if f != nil {f.slot = s}
 	if e := slot_swap(s, f, resolution); e != .None {
 		return false, e
 	}
@@ -224,8 +270,7 @@ slot_blur :: proc(s: ^Slot, how: Resolve = .Unset) -> (done: bool, err: Error) {
 	}
 	f.in_use += 1
 	defer f.in_use -= 1
-	history_seal(&f.history)
-	if e := resolve_now(f, resolution); e != .None {
+	if e := blur_field(f, resolution); e != .None {
 		return false, error_of(e)
 	}
 	return true, .None

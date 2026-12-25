@@ -33,8 +33,10 @@ Sut :: struct {
 	fields:  [2]tf.Field,
 	states:  []q.Value,
 	at:      int, // row being applied
+	next_comparison: int,
 	ok:      bool,
 	pinned:  bool,
+	key_entries, key_start: int,
 	fresh:   int,
 	holds:   int,
 	marked:  [2]int, // marked token per field at the previous comparison
@@ -60,6 +62,12 @@ imp_input_context :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
 }
 imp_interpret :: proc "c" (self: rawptr, _: NS.SEL, events: rawptr) {
 	context = g.ctx
+	g.key_entries += 1
+	if g.key_entries != 1 {
+		g.at = g.key_start
+		fail("key interpreter entered more than once")
+		return
+	}
 	run_key()
 }
 
@@ -230,6 +238,16 @@ compare_bool :: proc(row: q.Record, name: string, actual: bool) {
 }
 
 compare :: proc(row: q.Record) {
+	if g.at != g.next_comparison {
+		if g.at > g.next_comparison {
+			g.at = g.next_comparison
+			fail("missing comparison")
+		} else {
+			fail("repeated comparison")
+		}
+		return
+	}
+	defer if g.ok {g.next_comparison += 1}
 	if expected := word(column(row, "op")); expected != g.op {
 		fail("field op: expected %s, actual %s", expected, g.op)
 	}
@@ -254,7 +272,8 @@ compare :: proc(row: q.Record) {
 	}
 	compare_int(row, "target", number_of(g.slot.target))
 	compare_bool(row, "policy", pending != "none" && g.slot.how == .Commit)
-	compare_bool(row, "pinned", g.pinned)
+	actual_pinned := bound != nil && bound.pins > 0 && bound.in_key_down
+	compare_bool(row, "pinned", actual_pinned)
 
 	present: [TOKENS + 1]bool
 	current: [2]int
@@ -269,21 +288,38 @@ compare :: proc(row: q.Record) {
 		n := 0
 		for c in tf.committed(&f) {
 			t := token_of(c)
+			if t < 1 || t > TOKENS {
+				fail("field %s.doc: unknown token", name)
+				return
+			}
 			if n >= len(doc) || number(doc[n]) != t {
 				fail("field %s.doc: %q differs at %d", name, tf.committed(&f), n)
 				break
 			}
-			present[max(t, 0)] = true
+			present[t] = true
 			n += 1
 		}
 		if n != len(doc) {
 			fail("field %s.doc: expected %d tokens, actual %q", name, len(doc), tf.committed(&f))
 		}
-		if lo, hi, has := tf.marked(&f); has {
-			for c in tf.text(&f)[lo:hi] {
-				current[i] = max(token_of(c), 0)
+		live, committed := tf.text(&f), tf.committed(&f)
+		lo, hi, has := tf.marked(&f)
+		if has {
+			if lo < 0 || hi < lo || hi > len(live) || lo != len(committed) || hi != len(live) || live[:lo] != committed {
+				fail("field %s.mark: invalid live document or endpoints", name)
+				return
+			}
+			for token in 1..=TOKENS {
+				if live[lo:hi] == CHARS[token] {current[i] = token; break}
+			}
+			if current[i] == 0 {
+				fail("field %s.mark: expected one known token", name)
+				return
 			}
 			present[current[i]] = true
+		} else if live != committed {
+			fail("field %s.doc: live document differs from committed text", name)
+			return
 		}
 		compare_int(expected, "mark", current[i])
 	}
@@ -304,9 +340,9 @@ compare :: proc(row: q.Record) {
 	}
 	members: [TOKENS + 1]bool
 	for v in expected {
-		if t := number(v); t > 0 && t <= TOKENS {
-			members[t] = true
-		}
+		t := number(v)
+		if t < 1 || t > TOKENS {fail("field dropped: invalid token %d", t); return}
+		members[t] = true
 	}
 	if members != g.dropped {
 		fail("field dropped: expected %v, actual %v", members, g.dropped)
@@ -394,7 +430,12 @@ replay :: proc(view_class: NS.Class, path: string) -> bool {
 		switch word(column(row, "op")) {
 		case "keyBegin":
 			s.op, s.arg, s.commit = "keyBegin", 0, false
+			s.key_entries, s.key_start = 0, s.at
 			key_down()
+			if s.key_entries != 1 {
+				s.at = s.key_start
+				fail("key interpreter entries: expected 1, got %d", s.key_entries)
+			}
 			// The message has returned: any pending request has been applied.
 			s.pinned = false
 			if s.ok && s.at + 1 < len(s.states) {
@@ -410,6 +451,10 @@ replay :: proc(view_class: NS.Class, path: string) -> bool {
 			apply(row)
 			compare(row)
 		}
+	}
+	if s.ok && s.next_comparison != len(s.states) {
+		s.at = s.next_comparison
+		fail("missing comparison")
 	}
 	stop()
 	return s.ok
