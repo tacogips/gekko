@@ -46,6 +46,7 @@ with open(state / "calls", "a") as log:
 source = Path(package, "main.odin").read_text().strip()
 image = """#!/bin/sh
 case "$1" in
+  install) mkdir -p "$2" && cp "$0" "$2/raven.new.$$" && mv "$2/raven.new.$$" "$2/raven" && "$2/raven" self-link "$2" ;;
   self-link) for a in raven-ir raven-lean raven-quint; do ln -sf raven "$2/$a"; done ;;
   wait) touch "$2.ready"; while [ ! -e "$2" ]; do sleep 0.02; done; echo "waited VERSION" ;;
   *) echo VERSION ;;
