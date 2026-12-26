@@ -10,6 +10,9 @@ import MTL "vendor:darwin/Metal"
 Renderer :: m.Renderer
 renderer_init :: m.renderer_init
 renderer_destroy :: m.renderer_destroy
+Init_Status :: m.Init_Status
+renderer_init_checked :: m.renderer_init_checked
+renderer_destroy_checked :: m.renderer_destroy_checked
 Pixel_Box :: m.Pixel_Box
 edge_to_pixel :: m.edge_to_pixel
 ndc_x :: m.ndc_x

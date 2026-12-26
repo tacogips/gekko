@@ -675,7 +675,7 @@ run :: proc() -> int {
 	if !parse_args(&cfg) {return 2}
 
 	h: Host
-	if err := metal.renderer_init(&h.renderer); err != "" {
+	if status, err := metal.renderer_init_checked(&h.renderer); status != .Ready {
 		fmt.eprintfln("renderer_init: %s", err)
 		delete(err)
 		return 1

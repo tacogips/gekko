@@ -252,9 +252,10 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 	ns := &w.native_state
 	switch slot {
 	case .Renderer:
-		if err := gm.renderer_init(&ns.renderer); err != "" {
-			record_diag(w, err)
-			delete(err)
+		status, err := gm.renderer_init_checked(&ns.renderer)
+		defer delete(err)
+		if status != .Ready {
+			record_diag(w, err if err != "" else "renderer initialization failed")
 			return false
 		}
 		return true
@@ -555,7 +556,13 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 		if Capture_Phase(sync.atomic_load(&w.capture.phase)) != .Empty {
 			capture_clear(w)
 		}
-		gm.renderer_destroy(&ns.renderer) // only after the drain barrier
+		// Only after the drain barrier: every window submission is counted and has completed, or
+		// none was made. The fence also waits for buffers a host committed on this queue; if it
+		// cannot be established, the barrier still proves the window's own work finished and the
+		// host's release contract covers the rest.
+		if !gm.renderer_destroy_checked(&ns.renderer) {
+			gm.renderer_release_drained(&ns.renderer)
+		}
 	}
 }
 

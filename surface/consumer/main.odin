@@ -33,6 +33,14 @@ done_cb :: proc "c" (user: rawptr, cmd: ^gpu.Command) {
 	}
 }
 
+// Producer completions observed by the callback, readable after a frame's mailboxes are gone.
+producers_done: u32
+
+producer_cb :: proc "c" (user: rawptr, cmd: ^gpu.Command) {
+	done_cb(user, cmd)
+	intrinsics.atomic_add(&producers_done, 1)
+}
+
 await :: proc(mb: ^Mail) -> bool {
 	start := time.tick_now()
 	for time.tick_since(start) < 500 * time.Millisecond {
@@ -44,9 +52,33 @@ await :: proc(mb: ^Mail) -> bool {
 	return false
 }
 
+// Once a command is submitted its callback will write to `mb` on Metal's thread, so no path may
+// leave the frame that holds `mb` before that happened. There is deliberately no time limit:
+// giving up would free the storage under a pending writer (the check's process timeout applies).
+// `gate`, when set, is what the command is waiting on.
+settle :: proc(cmd: ^gpu.Command, mb: ^Mail, gate: ^MTL.SharedEvent = nil) {
+	if gate != nil {
+		gate->setSignaledValue(1)
+	}
+	cmd->waitUntilCompleted()
+	for intrinsics.atomic_load(&mb.done) + intrinsics.atomic_load(&mb.bad) == 0 {
+		time.sleep(time.Millisecond)
+	}
+}
+
 // One frame of the given size: red corner pixel (0,0) over a blue clear, composited into a
 // magenta destination. Returns false on any mismatch.
-frame :: proc(r: ^gpu.Renderer, c: ^surface.Compositor, t: ^surface.Target, size: surface.Size) -> bool {
+//
+// A non-nil `gate` injects a destination failure after the producer was submitted, while the
+// producer is still held back on the event. The frame must fail only after that producer
+// completed, because its callback writes to this stack.
+frame :: proc(
+	r: ^gpu.Renderer,
+	c: ^surface.Compositor,
+	t: ^surface.Target,
+	size: surface.Size,
+	gate: ^MTL.SharedEvent = nil,
+) -> bool {
 	NS.scoped_autoreleasepool()
 	if err := surface.ensure(c, t, size); err != .None {
 		fmt.eprintln("ensure:", err)
@@ -62,7 +94,7 @@ frame :: proc(r: ^gpu.Renderer, c: ^surface.Compositor, t: ^surface.Target, size
 	gpu.emit_quads(r, enc, {f64(size.x), f64(size.y)}, {size.x, size.y}, quad[:], nil)
 
 	prod, pres: Mail
-	pblock := NS.Block_createLocalWithParam(&prod, done_cb)
+	pblock := NS.Block_createLocalWithParam(&prod, producer_cb)
 	wblock := NS.Block_createLocalWithParam(&pres, done_cb)
 	defer pblock->release()
 	defer wblock->release()
@@ -72,7 +104,16 @@ frame :: proc(r: ^gpu.Renderer, c: ^surface.Compositor, t: ^surface.Target, size
 		fmt.eprintln("end_attach:", aerr)
 		return false
 	}
+	if gate != nil {
+		cmd->encodeWaitForEvent((^MTL.Event)(gate), 1)
+	}
 	surface.commit(&p)
+	// lifetime: prod outlives the callback, which settle waits for before this frame returns.
+	defer settle(cmd, &prod, gate)
+	if gate != nil {
+		fmt.eprintln("injected destination failure")
+		return false
+	}
 
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(m.PIXEL_FORMAT, NS.UInteger(size.x), NS.UInteger(size.y), false)
 	td->setUsage({.RenderTarget})
@@ -95,6 +136,8 @@ frame :: proc(r: ^gpu.Renderer, c: ^surface.Compositor, t: ^surface.Target, size
 		return false
 	}
 	win->commit()
+	// lifetime: pres, likewise.
+	defer settle(win, &pres)
 	cmd->waitUntilCompleted()
 	win->waitUntilCompleted()
 	if !await(&prod) || !await(&pres) {
@@ -135,12 +178,16 @@ frame :: proc(r: ^gpu.Renderer, c: ^surface.Compositor, t: ^surface.Target, size
 exercise :: proc() -> bool {
 	NS.scoped_autoreleasepool()
 	r: gpu.Renderer
-	if reason := m.renderer_init(&r); reason != "" {
-		fmt.eprintln("renderer:", reason)
+	if status, reason := m.renderer_init_checked(&r); status != .Ready {
+		fmt.eprintln("renderer:", status, reason)
 		delete(reason)
 		return false
 	}
-	defer m.renderer_destroy(&r)
+	// `r` lives on this stack: an uncertain drain ends the process while it is still owned.
+	defer if !m.renderer_destroy_checked(&r) {
+		fmt.eprintln("renderer drain could not be established; the renderer is retained")
+		os.exit(1)
+	}
 	c: surface.Compositor
 	if err := surface.init(&c, &r); err != .None {
 		fmt.eprintln("init:", err)
@@ -153,6 +200,22 @@ exercise :: proc() -> bool {
 	for size in ([?]surface.Size{{3, 5}, {3, 5}, {4, 2}, {1, 1}}) {
 		ok = frame(&r, &c, &t, size) && ok
 	}
+	gate := r.device->newSharedEvent()
+	if gate == nil {
+		fmt.eprintln("shared event")
+		return false
+	}
+	defer gate->release()
+	before := intrinsics.atomic_load(&producers_done)
+	if frame(&r, &c, &t, {1, 1}, gate) {
+		fmt.eprintln("the injected destination failure was not reported")
+		ok = false
+	}
+	if intrinsics.atomic_load(&producers_done) != before + 1 {
+		fmt.eprintln("a frame returned while its submitted producer could still write to its stack")
+		ok = false
+	}
+	gate->setSignaledValue(1) // nothing may stay blocked at teardown
 	if surface.size_of_target(&t) != (surface.Size{1, 1}) {
 		ok = false
 	}

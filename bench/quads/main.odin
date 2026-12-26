@@ -94,7 +94,7 @@ run :: proc(r: ^m.Renderer, prev: ^old.Renderer, tex: ^MTL.Texture, quads: []m.Q
 main :: proc() {
 	NS.scoped_autoreleasepool()
 	r: m.Renderer
-	if err := m.renderer_init(&r); err != "" {
+	if status, err := m.renderer_init_checked(&r); status != .Ready {
 		fmt.eprintln(err)
 		delete(err)
 		panic("Metal initialization failed")

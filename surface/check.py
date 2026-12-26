@@ -79,6 +79,8 @@ IMPORTS = {
     "surface/consumer/main.odin": {"base:intrinsics", "base:runtime", "core:fmt", "core:mem", "core:os",
                                    "core:time", "../../gpu", "../../metal", "..",
                                    "core:sys/darwin/Foundation", "vendor:darwin/Metal"},
+    "surface/replay/init_test.odin": {"core:mem", "core:testing", "../../metal",
+                                      "../../vendor/raven/quint-odin"},
     "surface/replay/main.odin": {"base:intrinsics", "base:runtime", "core:fmt", "core:mem", "core:os",
                                  "core:time", "../../gpu", "../../metal",
                                  "../../vendor/raven/quint-odin", "..", "core:sys/darwin/Foundation"},
@@ -516,6 +518,10 @@ def gate_tests_and_replay(h, oracle, traces):
         h.run(f"replay-build-{mode}", odin_cmd("build", "surface/replay", mode, exe, dep, [HOOKS]), mode=mode)
         check_closure(h, dep, "replay", f"replay-{mode}")
         check_otool(h, exe, f"replay-{mode}")
+        startup = fresh(h.evidence / "bin" / f"replay-init-{mode}")
+        log = h.run(f"replay-init-{mode}", odin_cmd(
+            "test", "surface/replay", mode, startup, extra=TEST_DEFINES), mode=mode)
+        check_test_log(log, 1, f"replay-init-{mode}")
         for kind, (files, states) in traces.items():
             out = h.run(f"replay-{kind}-{mode}", [exe, *files], mode=mode,
                         seed=RANDOM_SEED if kind == "random" else None)
@@ -573,6 +579,11 @@ def apply_once(root, rel, old, new):
     path.write_text(text.replace(old, new))
 
 
+# A guard that also forwards the delivery Metal makes while disposing of an unsubmitted command.
+DISPOSAL_LEAK = ("surface/surface.odin", "if submitted_status(status) {",
+                 "if submitted_status(status) || status == .NotEnqueued {")
+
+
 def control(h, case, oracle, test, edits, needles, hooks_run=True):
     """Unchanged copy passes first with the same flags and selection; then one mutation must fail
     that very selection with the named diagnostic (never a build error, crash or timeout)."""
@@ -609,9 +620,29 @@ def gate_controls(h, oracle, traces):
               "    float4 c = tex.read(min(xy, hi));\n    c.a = 1.0;\n    return c;")],
             ["destination", "differ from"])
     control(h, "skip-handler", oracle, "native_abandonment",
-            [("surface/surface.odin", "if hook_fire(.Attach) || !gpu.on_complete(p.cmd, done) {",
+            [("surface/surface.odin", "if hook_fire(.Attach) || !attach_guarded(p.cmd, done) {",
               "if hook_fire(.Attach) {")],
             ["missing producer callback"])
+    control(h, "disposal-rejected", oracle, "native_producer_lifecycle", [DISPOSAL_LEAK],
+            ["producer callback fired for abandoned work"])
+    control(h, "disposal-dropped-frame", oracle, "native_abandonment", [DISPOSAL_LEAK],
+            ["presentation callback fired for abandoned work"])
+
+    # The replay must see the same leak, on a trace that ends with an abandoned producer.
+    directed = traces["directed"][0]
+    abandoned = next(p for p in directed if p.endswith("endsInPreparedTest.itf.json"))
+    root = mutation_copy(h, "disposal-replay")
+    for stage in ("baseline", "mutant"):
+        if stage == "mutant":
+            apply_once(root, *DISPOSAL_LEAK)
+        exe = fresh(h.evidence / "bin" / f"control-disposal-replay-{stage}")
+        h.run(f"control-disposal-replay-build-{stage}", odin_cmd(
+            "build", root / "surface" / "replay", "none", exe, exe.with_suffix(".deps.json"), [HOOKS]))
+        out = h.run(f"control-disposal-replay-{stage}", [exe, abandoned], expect_fail=stage == "mutant")
+    if "abandoned work reached the caller" not in out:
+        raise Gate("control disposal-replay: the replay did not report the abandoned handler")
+    h.coverage["controls"].append("disposal-replay")
+
     control(h, "shader-x-shift", oracle, "native_hash_oracle",
             [("surface/composite.metal", "    return tex.read(min(xy, hi));",
               "    uint2 c = min(xy, hi);\n    c.x = min(c.x + 1, hi.x);\n    return tex.read(c);")],
@@ -666,8 +697,8 @@ def gate_controls(h, oracle, traces):
     if "missing oracle key" not in log or not re.search(r"Finished 1 tests?", log):
         raise Gate("control missing-oracle-row: missing oracle key not reported")
     h.coverage["controls"].append("missing-oracle-row")
-    if len(h.coverage["controls"]) != 10:
-        raise Gate(f"expected 10 negative controls, ran {h.coverage['controls']}")
+    if len(h.coverage["controls"]) != 13:
+        raise Gate(f"expected 13 negative controls, ran {h.coverage['controls']}")
 
 
 def main():

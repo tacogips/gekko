@@ -8,7 +8,7 @@ Run `mise run test:metal` with a Metal device and initialized submodules.
 | --- | --- |
 | `geometry.odin` | `Rect`, `Quad`, `Pixel_Box`, validation, `edge_to_pixel`, `quad_pixel_box`, NDC helpers. No Metal types. |
 | `shaders.metal` | MSL `quad_vertex` / `quad_fragment`, embedded with `#load`. |
-| `renderer.odin` | `Renderer` (Empty/Ready/Draining), `renderer_init`, `renderer_destroy`, `encode_quads` (the one shared pass encoder), `Quad_Constants` with `#assert` on size 32 and offsets 0/16. |
+| `renderer.odin` | `Renderer` (Empty/Ready/Draining), `renderer_init`, `renderer_destroy`, their checked forms, `renderer_release_drained`, `encode_quads` (the one shared pass encoder), `Quad_Constants` with `#assert` on size 32 and offsets 0/16. |
 | `geometry_test.odin` | CPU tests: empty/disjoint clips, touching edges, negative origin, NaN/inf/overflow, color range, center ties, brute-force pixel-center comparison at four scales, NDC. |
 | `gpu_test.odin` | Offscreen readback: private BGRA8Unorm target, `encode_quads`, blit to shared buffer, wait, require `Completed`, compare bytes. Covers 2x, 1x, new odd 13x7 target, empty list, reversed order, translucent clear (alpha 191, not 255). |
 | `demo/main.odin` | AppKit window + MTKView, `MTK.View_setOdinDelegate`, per-frame autorelease pool, present once, commit once, no CPU wait in draw. Not launched by build/test. |
@@ -19,8 +19,14 @@ Run `mise run test:metal` with a Metal device and initialized submodules.
 ```odin
 import gm "path/to/gekko/metal"
 r: gm.Renderer
-if err := gm.renderer_init(&r); err != "" { defer delete(err) /* report, exit */ }
-defer gm.renderer_destroy(&r)
+status, err := gm.renderer_init_checked(&r)
+defer delete(err)
+if status != .Ready { /* report err, exit */ }
+// After every submission that uses `r` has been committed. If the drain cannot be established
+// `r` keeps its references: keep `r` and whatever that work uses alive and retry.
+defer if !gm.renderer_destroy_checked(&r) {
+	// report, and end the process or keep the owner reachable
+}
 // per frame, back to front; clip = ancestor intersection (viewport if unclipped)
 quads := []gm.Quad{{bounds = {...}, clip = viewport, rgba = {r, g, b, a}}} // straight, [0,1]
 ok, err := gm.encode_quads(&r, cmd, rpd, logical_w, logical_h, quads)
@@ -48,7 +54,7 @@ See [test evidence](tests.md) for runtime checks.
 | 1 | `demo/main.odin`: `App` stores `window_delegate` (+1 from `window_delegate_register_and_alloc`). `startup` nil-checks window, view and delegate. `teardown` is idempotent and nil-safe: pause, `MTK.View_setOdinDelegate(view, nil)`, `window->setDelegate(nil)`, `setContentView(nil)`, drain GPU, `renderer_destroy`, then release delegate, view and window (reverse creation order). On any startup failure `run_app` still calls `teardown`. |
 | 2 | `stop_loop` pauses and detaches the view, calls `stop`, then posts an `ApplicationDefined` event at the queue start so `run` returns. It is used by `fail` and `windowWillClose`. |
 | 3 | A reference-counted completion block (`gpu_completed`) is added to every command buffer before commit. It records Completed/failed counts and the first `NSError` text atomically in a static `Gpu_Stats` and captures no frame memory. The main thread reports it in draw, in the smoke timer and at teardown. The demo no longer retains command buffers or polls `status()`. Nil/zero-extent drawable textures, non-positive bounds or non-finite bounds skip the frame instead of failing. Teardown waits until `finished == submitted` (5 s bound) before freeing the block. |
-| 4 | `renderer_init`, `renderer_destroy` and `encode_quads` open an `NS.scoped_autoreleasepool()`. All allocations are nil-checked, including the shader string and pipeline descriptor. **Error ownership:** `renderer_init` returns `""` or a heap string from `allocator` that the caller `delete`s (every failure path, including "already initialized"). `encode_quads` returns only static literals, never freed. API signatures are unchanged for `bridge/`. |
+| 4 | `renderer_init`, `renderer_destroy` and `encode_quads` open an `NS.scoped_autoreleasepool()`. All allocations are nil-checked, including the shader string and pipeline descriptor. **Error ownership:** `renderer_init` returns `""` or a heap string from `allocator` that the caller `delete`s (every failure path, including "already initialized"). `encode_quads` returns only static literals, never freed. The diagnostic is optional: it is empty when its own allocation fails, so success is `renderer_init_checked` returning `.Ready`. A caller of the string-only form must see that the renderer is non-nil and `.Empty` before the call and `.Ready` after it; empty text or a Ready renderer alone proves nothing. `renderer_destroy_checked` returns false and retains every reference in `.Draining` when the teardown fence is missing or not Completed. After the void `renderer_destroy` the renderer is retired only if it is `.Empty`. `renderer_release_drained` releases without a fence and requires that no submission can still be in flight. `hooks.odin` holds thread-local test seams for init and fence failures. API signatures are unchanged for `bridge/`. |
 | 5 | See `tests.md` (negative tests, ordering through skipped quads, stride guards, unused parameters). `Geometry.lean` header comment corrected. |
 
 ### Smoke mode

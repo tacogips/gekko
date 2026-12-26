@@ -15,6 +15,7 @@ import "core:time"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 import "../gpu"
+import "../metal"
 import lc "lifecycle"
 
 @(private = "file")
@@ -999,4 +1000,43 @@ poll_keeps_submitted_command_until_completion :: proc(t: ^testing.T) {
 	testing.expect_value(t,status,Status.Ok)
 	testing.expect_value(t,len(px),64)
 	testing.expect_value(t,close(&k),Status.Ok)
+}
+
+@(test)
+test_destroy_retains_renderer_on_uncertain_drain :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: Fixture
+	if !live_fixture(t, &f) {return}
+	defer destroy(&f)
+	defer metal.drain_fault_arm(.None) // runs before the destroy above
+	prior := f.renderer.queue->commandBuffer()
+	prior->commit()
+	held := f.renderer
+	held.state = .Draining
+	gen := f.rec.gen
+	released := metal.released_references()
+
+	for fault in ([?]metal.Drain_Fault{.No_Fence, .Failed_Fence}) {
+		metal.drain_fault_arm(fault)
+		testing.expect_value(t, destroy(&f), Status.Pending)
+		testing.expect(t, f.renderer == held, "the four handles stay owned and unchanged")
+		testing.expect(t, f.rec.live && f.rec.gen == gen, "the same owner and generation stay for a retry")
+		testing.expect_value(t, metal.released_references(), released)
+		testing.expect(t, renderer(&f) == nil, "a draining renderer is not lent")
+		c: Color
+		testing.expect_value(t, make_color(&f, &c, {4, 4}, .Shared), Status.Pending)
+		d: Diagnostic_Pass
+		testing.expect_value(t, make_diagnostic_pass(&f, &d, {4, 4}, .BGRA), Status.Pending)
+		drawn, _ := metal.encode_quads(&f.renderer, nil, nil, 8, 6, nil)
+		testing.expect(t, !drawn, "a draining renderer does not draw")
+		testing.expect(t, init(&f) != .Ok, "a retained fixture is not initialized again")
+	}
+
+	metal.drain_fault_arm(.None)
+	testing.expect_value(t, destroy(&f), Status.Ok)
+	testing.expect(t, f.renderer == gpu.Renderer{})
+	testing.expect_value(t, metal.released_references(), released + 4)
+	testing.expect_value(t, destroy(&f), Status.Ok)
+	testing.expect_value(t, metal.released_references(), released + 4)
+	testing.expect_value(t, init(&f), Status.Ok)
 }

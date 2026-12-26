@@ -93,7 +93,7 @@ host_down :: proc(h: ^Host) {
 }
 
 host_up :: proc(h: ^Host) -> bool {
-	if reason := m.renderer_init(&h.r); reason != "" {
+	if status, reason := m.renderer_init_checked(&h.r); status != .Ready {
 		fmt.eprintfln("renderer: %s", reason)
 		delete(reason)
 		return false

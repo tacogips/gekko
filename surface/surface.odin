@@ -32,7 +32,9 @@ Clear :: [4]f64 // RGBA order, each channel in [0, 1]
 Pixel :: [4]u8 // BGRA byte order, as stored in the texture
 
 // The caller supplies a block made with NS.Block_createLocalWithParam matching
-// proc "c" (rawptr, ^gpu.Command). Surface cannot validate that ABI.
+// proc "c" (rawptr, ^gpu.Command). Surface cannot validate that ABI. Surface attaches it behind a
+// guard, so it runs exactly once for a submitted command (success or error) and never for a
+// command that is dropped unsubmitted.
 Completion :: NS.Block
 
 Error :: enum {
@@ -331,6 +333,71 @@ release :: proc(t: ^Target) {
 	t^ = {}
 }
 
+// ---- guarded completion -------------------------------------------------------------------------
+
+// Handlers Metal delivered for commands that were never submitted. Process-wide and written by
+// Metal's thread; only tests read it.
+@(private)
+abandoned_handlers: u64
+
+@(private)
+disposed_total :: proc "contextless" () -> u64 {
+	return intrinsics.atomic_load(&abandoned_handlers)
+}
+
+// Metal also runs completion handlers while disposing of a command that was never submitted, with
+// status NotEnqueued. Only a command that reached a terminal state owes the caller a callback.
+@(private)
+submitted_status :: proc "contextless" (status: MTL.CommandBufferStatus) -> bool {
+	return status == .Completed || status == .Error
+}
+
+// The public layout of an Objective-C block; only `invoke` is used.
+@(private)
+Block_Head :: struct {
+	isa:        rawptr,
+	flags:      i32,
+	reserved:   i32,
+	invoke:     proc "c" (block: rawptr, cmd: ^gpu.Command),
+	descriptor: rawptr,
+}
+
+// Metal delivers a handler exactly once, on completion or on disposal, so this releases the
+// reference attach_guarded took exactly once. The command is borrowed for this call only.
+@(private)
+guard_done :: proc "c" (user: rawptr, cmd: ^gpu.Command) {
+	status := cmd->status()
+	if submitted_status(status) {
+		(^Block_Head)(user).invoke(user, cmd)
+	}
+	(^NS.Object)(user)->release()
+	if !submitted_status(status) {
+		intrinsics.atomic_add(&abandoned_handlers, 1) // after any write the handler made
+	}
+}
+
+// Attaches `done` behind the guard. The guard keeps its own reference to the caller's block until
+// Metal delivers it; the caller keeps owning its original and the captured storage.
+@(private)
+attach_guarded :: proc(cmd: ^gpu.Command, done: ^Completion) -> bool {
+	// lifetime: `held` is a +1 copy of the caller's block, released by guard_done.
+	held := intrinsics.objc_send(^Completion, done, "copy")
+	if held == nil {
+		return false
+	}
+	guard := NS.Block_createLocalWithParam(held, guard_done)
+	if guard == nil {
+		held->release()
+		return false
+	}
+	defer guard->release() // the command holds its own copy
+	if !gpu.on_complete(cmd, guard) {
+		held->release()
+		return false
+	}
+	return true
+}
+
 // ---- producer -----------------------------------------------------------------------------------
 
 // begin opens a clear/store pass over the whole target on a fresh command of the compositor's
@@ -419,7 +486,7 @@ end_attach :: proc(p: ^Producer, done: ^Completion) -> (cmd: ^gpu.Command, err: 
 	gpu.end_overlay(p.enc)
 	hook_count(.End)
 	p.enc = nil
-	if hook_fire(.Attach) || !gpu.on_complete(p.cmd, done) {
+	if hook_fire(.Attach) || !attach_guarded(p.cmd, done) {
 		p.cmd = nil
 		return nil, .Encoding
 	}
@@ -428,7 +495,7 @@ end_attach :: proc(p: ^Producer, done: ^Completion) -> (cmd: ^gpu.Command, err: 
 }
 
 // discard ends any open encoder once and forgets the unsubmitted command, including an already
-// attached handler (which then never fires). Discarding an empty producer is harmless.
+// attached handler (whose guard stays silent when Metal disposes of the command). Discarding an empty producer is harmless.
 discard :: proc(p: ^Producer) {
 	if p == nil {
 		return
@@ -500,7 +567,7 @@ composite :: proc(
 	enc->drawPrimitives(.Triangle, 0, 3)
 	gpu.end_overlay(enc)
 	hook_count(.Composite_End)
-	if hook_fire(.Attach) || !gpu.on_complete(cmd, done) {
+	if hook_fire(.Attach) || !attach_guarded(cmd, done) {
 		return .Encoding
 	}
 	hook_count(.Composite_Attach)

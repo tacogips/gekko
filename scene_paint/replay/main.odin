@@ -685,7 +685,7 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 		return false
 	}
 	s^ = Sut{steps = s.steps, traces = s.traces}
-	if reason := metal.renderer_init(&s.renderer); reason != "" {
+	if status, reason := metal.renderer_init_checked(&s.renderer); status != .Ready {
 		fail("renderer: %s", reason)
 		delete(reason)
 		return false

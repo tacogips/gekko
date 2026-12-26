@@ -37,7 +37,7 @@ fail :: proc(code: ^int, format: string, args: ..any) {
 host_up :: proc(h: ^Host, scale: int) -> bool {
 	h.lw, h.lh = 64, 48
 	h.w, h.h = 64 * scale, 48 * scale
-	if reason := gpu.renderer_init(&h.r); reason != "" {
+	if status, reason := gpu.renderer_init_checked(&h.r); status != .Ready {
 		fmt.eprintfln("renderer: %s", reason)
 		delete(reason)
 		return false

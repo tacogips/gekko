@@ -56,7 +56,7 @@ device_name :: proc() -> string {
 }
 
 fixture_init :: proc(fx: ^Fixture, scale: f64) -> bool {
-	if err := metal.renderer_init(&fx.r); err != "" {
+	if status, err := metal.renderer_init_checked(&fx.r); status != .Ready {
 		fmt.eprintln("renderer:", err)
 		delete(err)
 		return false

@@ -240,9 +240,9 @@ main :: proc() {
 		// The fixture intentionally hides renderer errors. Probe separately so a
 		// failed hardware run records which acquisition stage was unavailable.
 		probe: gpu.Renderer
-		reason := gpu.renderer_init(&probe)
-		if reason != "" {
-			fmt.eprintfln("RENDERER_DIAGNOSTIC %s", reason)
+		status, reason := gpu.renderer_init_checked(&probe)
+		if status != .Ready {
+			fmt.eprintfln("RENDERER_DIAGNOSTIC %v %s", status, reason)
 			delete(reason)
 		} else {
 			fmt.eprintfln("RENDERER_DIAGNOSTIC retry ready=%v", gpu.ready(&probe))

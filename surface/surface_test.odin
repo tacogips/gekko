@@ -99,6 +99,14 @@ when SURFACE_TEST_HOOKS {
 		return false
 	}
 
+	// Submitted success and error both reach the caller; anything unsubmitted does not.
+	@(test)
+	guard_forwards_terminal_statuses_only :: proc(t: ^testing.T) {
+		for status in MTL.CommandBufferStatus {
+			testing.expect_value(t, submitted_status(status), status == .Completed || status == .Error)
+		}
+	}
+
 	// Exactly one callback and it observed Completed.
 	mailbox_once :: proc(t: ^testing.T, mb: ^Mailbox, label: string) {
 		if mailbox_wait(t, mb, label) {
@@ -109,6 +117,19 @@ when SURFACE_TEST_HOOKS {
 
 	mailbox_never :: proc(t: ^testing.T, mb: ^Mailbox, label: string) {
 		testing.expectf(t, intrinsics.atomic_load(&mb.calls) == 0, "%s callback fired for abandoned work", label)
+	}
+
+	// Waits for Metal to hand `n` never-submitted commands' handlers back, so a later
+	// mailbox_never cannot pass merely because disposal has not happened yet.
+	disposed :: proc(t: ^testing.T, n: int) {
+		start := time.tick_now()
+		for time.tick_since(start) < 500 * time.Millisecond {
+			if hooks_disposed() >= n {
+				return
+			}
+			time.sleep(time.Millisecond)
+		}
+		testing.expectf(t, false, "disposal of %d abandoned commands never observed: %d", n, hooks_disposed())
 	}
 
 	// A later same-queue command: when it completes everything committed before it has too.
@@ -550,19 +571,24 @@ when SURFACE_TEST_HOOKS {
 		cmd, ferr = end_attach(nil, blk.block)
 		testing.expect(t, ferr == .Invalid_Argument && cmd == nil)
 
-		// Prepared producer abandoned (the caller's submit was rejected): handler never fires.
-		_, _, err = begin(&g.c, &tgt, CLEAR_COLOR, &p)
-		testing.expect_value(t, err, Error.None)
-		cmd, ferr = end_attach(&p, blk.block)
-		testing.expect_value(t, ferr, Error.None)
-		testing.expect(t, cmd != nil && cmd == p.cmd && p.enc == nil)
-		discard(&p)
-		testing.expect(t, p == Producer{})
-		counts = hooks_counts()
-		testing.expect_value(t, counts[.Attach], 1)
-		testing.expect_value(t, counts[.Drop], 1)
-		testing.expect_value(t, counts[.Commit], 0)
-		fence(&g)
+		// Prepared producer abandoned (the caller's submit was rejected): handler never fires,
+		// not even when the pool disposes of the unsubmitted command.
+		{
+			NS.scoped_autoreleasepool()
+			_, _, err = begin(&g.c, &tgt, CLEAR_COLOR, &p)
+			testing.expect_value(t, err, Error.None)
+			cmd, ferr = end_attach(&p, blk.block)
+			testing.expect_value(t, ferr, Error.None)
+			testing.expect(t, cmd != nil && cmd == p.cmd && p.enc == nil)
+			discard(&p)
+			testing.expect(t, p == Producer{})
+			counts = hooks_counts()
+			testing.expect_value(t, counts[.Attach], 1)
+			testing.expect_value(t, counts[.Drop], 1)
+			testing.expect_value(t, counts[.Commit], 0)
+			fence(&g)
+		}
+		disposed(t, 1)
 		mailbox_never(t, &blk, "producer")
 
 		// Another painter's handler coexists and fires exactly once with ours.
@@ -605,13 +631,19 @@ when SURFACE_TEST_HOOKS {
 		fill_dest(&g, dest) // known magenta contents
 		f: Frame
 		defer frame_free(&f)
-		if !(produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f, false)) {
-			return
+		{
+			// The dropped window command dies with this pool; its handler must stay silent.
+			NS.scoped_autoreleasepool()
+			if !(produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f, false)) {
+				return
+			}
+			testing.expect_value(t, f.wcmd->status(), MTL.CommandBufferStatus.NotEnqueued)
+			f.pcmd->waitUntilCompleted()
+			mailbox_once(t, &f.prod, "producer")
+			fence(&g)
+			f.pcmd, f.wcmd = nil, nil // borrowed from this pool
 		}
-		testing.expect_value(t, f.wcmd->status(), MTL.CommandBufferStatus.NotEnqueued)
-		f.pcmd->waitUntilCompleted()
-		mailbox_once(t, &f.prod, "producer")
-		fence(&g)
+		disposed(t, 1)
 		mailbox_never(t, &f.pres, "presentation")
 		// The abandoned window command never ran: the destination is unchanged.
 		px := read_pixels(dest)

@@ -16,8 +16,10 @@ package main
 //   * committed command completion and callback counts from a real completion block.
 // Nothing restores state from expected columns and there is no second transition engine.
 //
-// Cleanup order after every trace, including early failure: discard, drain, release the target,
-// destroy the compositor, destroy the renderer, balance check, then the trace pool drains.
+// Cleanup order after every trace, including early failure: discard and drain inside the trace
+// pool, then let the pool drain so Metal disposes of every abandoned command, then check the
+// mailbox (no abandoned handler may have reached it), release the target, destroy the compositor
+// and renderer and check the balance. Only then is the mailbox reset.
 //
 // Usage: replay TRACE...   Exit codes: 0 ok, 1 replay failure, 2 setup, 3 memory error,
 // 4 drain failure (resources deliberately not reclaimed). Prints `REPLAY traces=N steps=M`.
@@ -179,9 +181,10 @@ settle :: proc(s: ^Sut) {
 	}
 }
 
-teardown :: proc(s: ^Sut) -> bool {
+// Ends the trace's use of borrowed handles. Call inside the trace pool.
+abandon :: proc(s: ^Sut) {
 	if !s.up {
-		return true
+		return
 	}
 	surface.discard(&s.p)
 	if s.r_live {
@@ -190,16 +193,26 @@ teardown :: proc(s: ^Sut) -> bool {
 		cmd->waitUntilCompleted()
 	}
 	settle(s)
+}
+
+// Call after the trace pool drained: every command it held, submitted or not, is gone.
+teardown :: proc(s: ^Sut) -> bool {
+	if !s.up {
+		return true
+	}
+	quiet := check_abandoned(s)
 	surface.release(&s.tgt)
 	surface.destroy(&s.c)
 	if s.mail.block != nil {
 		s.mail.block->release()
 		s.mail.block = nil
 	}
-	if s.r_live {
-		m.renderer_destroy(&s.r)
-		s.r_live = false
+	// An uncertain drain is fatal for the same reason as in `settle`: the owner must stay.
+	if s.r_live && !m.renderer_destroy_checked(&s.r) {
+		fmt.eprintln("renderer drain could not be established; the renderer is retained")
+		os.exit(4)
 	}
+	s.r_live = false
 	c := surface.hooks_counts()
 	balanced := c[.Texture_New] == c[.Texture_Free] && c[.Pipeline_New] == c[.Pipeline_Free] &&
 		c[.Retain] == c[.Release]
@@ -211,7 +224,29 @@ teardown :: proc(s: ^Sut) -> bool {
 	s.n_ids = 0
 	s.expected = 0
 	s.mail = {}
-	return balanced
+	return balanced && quiet
+}
+
+// Every attached and never committed handler must be disposed of by now, and none of them may
+// have reached the mailbox. Waiting for the disposals keeps the second check from being vacuous.
+check_abandoned :: proc(s: ^Sut) -> bool {
+	c := surface.hooks_counts()
+	abandoned := c[.Attach] - c[.Commit]
+	start := time.tick_now()
+	for surface.hooks_disposed() < abandoned && time.tick_since(start) < 500 * time.Millisecond {
+		time.sleep(time.Millisecond)
+	}
+	if surface.hooks_disposed() < abandoned {
+		fmt.eprintfln("disposal of abandoned commands never observed: %d of %d", surface.hooks_disposed(), abandoned)
+		return false
+	}
+	done := intrinsics.atomic_load_explicit(&s.mail.done, .Acquire)
+	failed := intrinsics.atomic_load_explicit(&s.mail.failed, .Acquire)
+	if done != s.expected || failed != 0 {
+		fmt.eprintfln("abandoned work reached the caller: done=%d expected=%d failed=%d", done, s.expected, failed)
+		return false
+	}
+	return true
 }
 
 // ---- actions ---------------------------------------------------------------------------------
@@ -221,12 +256,14 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 		fmt.eprintln("bad argument arg (want 0..0)")
 		return false
 	}
-	if !teardown(s) {
+	if s.up {
+		// Abandoned commands of a previous session can only be observed after the pool drains.
+		fmt.eprintln("a trace starts exactly one session")
 		return false
 	}
 	s^ = Sut{steps = s.steps, traces = s.traces}
-	if reason := m.renderer_init(&s.r); reason != "" {
-		fmt.eprintfln("renderer: %s", reason)
+	if status, reason := m.renderer_init_checked(&s.r); status != .Ready {
+		fmt.eprintfln("renderer: %v %s", status, reason)
 		delete(reason)
 		return false
 	}
@@ -545,8 +582,9 @@ main :: proc() {
 		{
 			NS.scoped_autoreleasepool() // one pool per trace, spanning every step
 			ok = q.replay(model, &s, path)
-			balanced = teardown(&s) // always, even after an early failure
+			abandon(&s) // always, even after an early failure
 		}
+		balanced = teardown(&s)
 		free_all(context.temp_allocator)
 		if !ok || !balanced {
 			fmt.eprintln("FAILED trace", path)

@@ -44,6 +44,8 @@ when SURFACE_TEST_HOOKS {
 	hook_armed: Hook
 	@(private)
 	hook_counts: [Event]int
+	@(private)
+	disposed_mark: u64
 
 	// Arm one failure at the next occurrence of the named site.
 	hooks_arm :: proc(h: Hook) {
@@ -57,6 +59,12 @@ when SURFACE_TEST_HOOKS {
 	hooks_reset :: proc() {
 		hook_armed = .None
 		hook_counts = {}
+		disposed_mark = disposed_total()
+	}
+
+	// Handlers that Metal delivered for never-submitted commands since the last reset.
+	hooks_disposed :: proc() -> int {
+		return int(disposed_total() - disposed_mark)
 	}
 
 	hooks_counts :: proc() -> [Event]int {

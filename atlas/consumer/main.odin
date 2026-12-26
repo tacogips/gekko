@@ -37,7 +37,7 @@ src_byte :: proc(i, j, c: int) -> byte {
 run :: proc() -> (ok: bool) {
 	NS.scoped_autoreleasepool()
 	r: m.Renderer
-	if reason := m.renderer_init(&r); reason != "" {
+	if status, reason := m.renderer_init_checked(&r); status != .Ready {
 		fmt.eprintfln("renderer: %s", reason)
 		delete(reason)
 		return false

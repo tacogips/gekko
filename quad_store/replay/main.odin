@@ -479,7 +479,7 @@ main :: proc() {
 	context.allocator = mem.tracking_allocator(&track)
 
 	s: Sut
-	if reason := m.renderer_init(&s.r); reason != "" {
+	if status, reason := m.renderer_init_checked(&s.r); status != .Ready {
 		fmt.eprintfln("renderer: %s", reason)
 		delete(reason)
 		os.exit(2)

@@ -19,6 +19,13 @@ native_counts :: proc(f: ^Fixture) -> Native_Counts {
 	return f.native if f != nil else {}
 }
 
+// A teardown whose drain could not be established keeps the fixture live with a renderer that
+// lends nothing and creates nothing until a later destroy succeeds.
+@(private)
+draining :: proc(f: ^Fixture) -> bool {
+	return f.renderer.state == .Draining
+}
+
 // Takes ownership of one stable renderer. Check status as well as readiness: a nonready
 // renderer is rolled back and reported as .Unavailable.
 init :: proc(f: ^Fixture) -> Status {
@@ -32,16 +39,17 @@ init :: proc(f: ^Fixture) -> Status {
 	if st := dry_run(recs, inp); st != .Ok {return st}
 
 	allocator := internal_allocator()
-	err := gpu.renderer_init(&f.renderer, allocator)
-	if err != "" {
+	status, err := gpu.renderer_init_checked(&f.renderer, allocator)
+	if status != .Ready {
 		// Keep the lifecycle result stable, but surface the failing Metal stage
 		// before releasing the renderer-owned error text.
-		fmt.eprintln("gputest.init:", err)
-		delete(err, allocator)
+		fmt.eprintln("gputest.init:", err if err != "" else "renderer initialization failed")
+		if err != "" {delete(err, allocator)}
 		inp.outcome = .Unavailable
 	} else if !gpu.ready(&f.renderer) {
 		fmt.eprintln("gputest.init: renderer returned success without becoming ready")
-		gpu.renderer_destroy(&f.renderer)
+		// On an uncertain drain the renderer stays in `f`, which then refuses another init.
+		_ = gpu.renderer_destroy_checked(&f.renderer)
 		inp.outcome = .Unavailable
 	}
 	st, _ := lc.transition(recs, inp)
@@ -54,6 +62,8 @@ init :: proc(f: ^Fixture) -> Status {
 
 // Idempotent on an empty owner. Refuses while colors, diagnostics or commands are live.
 // Run only after every user of the renderer, including external painters and caches, retired.
+// Returns .Pending when the GPU drain could not be established: the fixture stays live with the
+// same generation and renderer, and the call can be repeated.
 destroy :: proc(f: ^Fixture) -> Status {
 	if f == nil || f.self == nil {return .Ok}
 	inp := lc.Input {
@@ -63,7 +73,7 @@ destroy :: proc(f: ^Fixture) -> Status {
 	}
 	recs := lc.Records{f = &f.rec}
 	if st := dry_run(recs, inp); st != .Ok {return st}
-	if f.rec.live {gpu.renderer_destroy(&f.renderer)}
+	if f.rec.live && !gpu.renderer_destroy_checked(&f.renderer) {return .Pending}
 	st, _ := lc.transition(recs, inp)
 	return st
 }
@@ -77,7 +87,7 @@ renderer :: proc(f: ^Fixture) -> ^gpu.Renderer {
 		identity_mismatch = owner_bad(f.self, f, f.thread),
 	}
 	st, _ := lc.transition(lc.Records{f = &f.rec}, inp)
-	return &f.renderer if st == .Ok else nil
+	return &f.renderer if st == .Ok && !draining(f) else nil
 }
 
 // Allocates one native 2D single-sample texture (+1). Honors the private texture fault seam.
@@ -138,6 +148,7 @@ make_color :: proc(f: ^Fixture, c: ^Color, size: [2]int, storage: Storage, sampl
 	}
 	recs := lc.Records{f = &f.rec, c = &c.rec}
 	if st := dry_run(recs, inp); st != .Ok {return st}
+	if draining(f) {return .Pending}
 
 	var_usage := MTL.TextureUsage{.RenderTarget}
 	if sampled {var_usage += {.ShaderRead}}
@@ -219,6 +230,7 @@ make_diagnostic_pass :: proc(f: ^Fixture, d: ^Diagnostic_Pass, size: [2]int, kin
 	inp.has_target = kind != .Missing
 	recs := lc.Records{f = &f.rec, d = &d.rec}
 	if st := dry_run(recs, inp); st != .Ok {return st}
+	if draining(f) {return .Pending}
 
 	f.diag_stage = .None
 	f.diag_capability = 0

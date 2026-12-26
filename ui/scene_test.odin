@@ -1098,3 +1098,153 @@ test_open_builder_is_discarded_when_close_is_requested_from_sink :: proc(t: ^tes
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+// ---- deferred commit identity and queued activation -------------------------
+
+Deferred_Build :: struct {
+	t:         ^testing.T,
+	armed:     bool,
+	abort:     bool, // abandon the accepted build and stage another
+	commit_rc: Frame_Error,
+	again_rc:  Frame_Error,
+	add_rc:    Frame_Error,
+	push_rc:   Frame_Error,
+	pop_rc:    Frame_Error,
+	begin_rc:  Frame_Error,
+	pending:   int,
+}
+
+deferred_build_sink :: proc(user: rawptr, w: ^Window, e: Effect) {
+	s := (^Deferred_Build)(user)
+	if !s.armed {
+		return
+	}
+	s.armed = false
+	testing.expect_value(s.t, fx_scene(w, 3, false), Frame_Error.None) // A: one target
+	_, s.commit_rc = commit_frame(w)
+	if s.abort {
+		abort_frame(w)
+		testing.expect_value(s.t, begin_frame(w, FX_VIEWPORT), Frame_Error.None) // B: empty, unfinished
+		testing.expect_value(s.t, add_target(w, 7, Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR), Frame_Error.None)
+	} else {
+		s.add_rc = add_target(w, 8, Rect{0, 0, 1, 1}, .Overlay, true, FX_COLOR)
+		s.push_rc = push_clip(w, Rect{0, 0, 1, 1})
+		s.pop_rc = pop_clip(w)
+		s.begin_rc = begin_frame(w, FX_VIEWPORT)
+		_, s.again_rc = commit_frame(w)
+	}
+	s.pending = w.pending_count
+}
+
+@(test)
+test_abort_cancels_the_deferred_commit :: proc(t: ^testing.T) {
+	w: Window
+	window_init(&w)
+	defer window_close(&w)
+	fx_publish(t, &w, 1)
+	s := Deferred_Build{t = t, armed = true, abort = true}
+	deliver(&w, request_focus(&w, 1), deferred_build_sink, &s)
+	testing.expect_value(t, s.commit_rc, Frame_Error.Deferred)
+	testing.expect_value(t, s.pending, 0) // A's publication went with A
+	testing.expect_value(t, len(window_commands(&w)), 3) // nothing published
+	testing.expect(t, w.building) // B is still open
+	_, err := commit_frame(&w)
+	testing.expect_value(t, err, Frame_Error.None)
+	testing.expect_value(t, len(window_commands(&w)), 1)
+	testing.expect_value(t, window_commands(&w)[0].id, ID(7))
+}
+
+@(test)
+test_deferred_build_is_sealed :: proc(t: ^testing.T) {
+	w: Window
+	window_init(&w)
+	defer window_close(&w)
+	fx_publish(t, &w, 1)
+	s := Deferred_Build{t = t, armed = true}
+	deliver(&w, request_focus(&w, 1), deferred_build_sink, &s)
+	testing.expect_value(t, s.commit_rc, Frame_Error.Deferred)
+	testing.expect_value(t, s.add_rc, Frame_Error.Not_Building)
+	testing.expect_value(t, s.push_rc, Frame_Error.Not_Building)
+	testing.expect_value(t, s.pop_rc, Frame_Error.Not_Building)
+	testing.expect_value(t, s.begin_rc, Frame_Error.Already_Building)
+	testing.expect_value(t, s.again_rc, Frame_Error.Not_Building)
+	testing.expect_value(t, s.pending, 1)
+	testing.expect_value(t, w.deferred_error, Frame_Error.None) // the accepted frame published once
+	testing.expect_value(t, len(window_commands(&w)), 1)
+	testing.expect_value(t, window_commands(&w)[0].id, ID(1))
+	testing.expect(t, !w.building)
+	_ = fx_publish(t, &w, 1) // the next build is not sealed
+}
+
+Reactivate :: struct {
+	t:     ^testing.T,
+	armed: bool,
+	close: bool, // request close before reactivating
+	seen:  [dynamic]Effect,
+}
+
+reactivate_sink :: proc(user: rawptr, w: ^Window, e: Effect) {
+	s := (^Reactivate)(user)
+	append(&s.seen, e)
+	if !s.armed {
+		return
+	}
+	s.armed = false
+	deactivate(w)
+	if s.close {
+		window_close(w)
+	}
+	activate(w)
+	input_down(w, P33)
+}
+
+@(test)
+test_reentrant_reactivation_matches_direct_order :: proc(t: ^testing.T) {
+	direct: Window
+	window_init(&direct)
+	defer window_close(&direct)
+	fx_publish(t, &direct, 1)
+	want: [dynamic]Effect
+	defer delete(want)
+	add :: proc(into: ^[dynamic]Effect, fx: Effects) {
+		for i in 0 ..< fx.count {
+			append(into, fx.items[i])
+		}
+	}
+	add(&want, request_focus(&direct, 1))
+	add(&want, deactivate(&direct))
+	activate(&direct)
+	add(&want, input_down(&direct, P33))
+
+	w: Window
+	window_init(&w)
+	defer window_close(&w)
+	fx_publish(t, &w, 1)
+	s := Reactivate{t = t, armed = true}
+	defer delete(s.seen)
+	deliver(&w, request_focus(&w, 1), reactivate_sink, &s)
+	testing.expect_value(t, len(s.seen), len(want))
+	for e, i in s.seen {
+		if i < len(want) {
+			testing.expect_value(t, e, want[i])
+		}
+	}
+	testing.expect_value(t, w.active, direct.active)
+	testing.expect_value(t, w.capture, direct.capture)
+	testing.expect_value(t, w.focus, direct.focus)
+	testing.expect(t, w.active && w.capture != NO_ID)
+}
+
+@(test)
+test_close_wins_over_queued_activation :: proc(t: ^testing.T) {
+	w: Window
+	window_init(&w)
+	fx_publish(t, &w, 1)
+	s := Reactivate{t = t, armed = true, close = true}
+	defer delete(s.seen)
+	deliver(&w, request_focus(&w, 1), reactivate_sink, &s)
+	testing.expect(t, !w.initialized)
+	for e in s.seen {
+		testing.expect(t, e.kind != .Down, "no input after the close request")
+	}
+}

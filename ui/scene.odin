@@ -74,6 +74,7 @@ Pending_Kind :: enum u8 {
 	Deactivate,
 	Commit,
 	Close,
+	Activate,
 }
 
 Pending :: struct {
@@ -88,6 +89,7 @@ Window :: struct {
 	committed:        int, // index of the committed buffer; the other is staging
 	initialized:      bool,
 	building:         bool,
+	sealed:           bool, // the open build was accepted for a deferred commit
 	build_error:      Frame_Error, // first error since begin_frame
 	capture:          ID, // C
 	focus:            ID, // F
@@ -193,7 +195,8 @@ begin_frame :: proc(w: ^Window, viewport: Rect) -> Frame_Error {
 	return .None
 }
 
-// Discards staging, retaining capacity. Safe to call at any time.
+// Discards staging, retaining capacity, and cancels its deferred commit. Safe to call at
+// any time.
 abort_frame :: proc(w: ^Window) {
 	if !w.initialized {
 		return
@@ -202,7 +205,16 @@ abort_frame :: proc(w: ^Window) {
 	clear(&s.commands)
 	clear(&s.clips)
 	w.building = false
+	w.sealed = false
 	w.build_error = .None
+	kept := 0
+	for i in 0 ..< w.pending_count {
+		if w.pending[i].kind != .Commit {
+			w.pending[kept] = w.pending[i]
+			kept += 1
+		}
+	}
+	w.pending_count = kept
 }
 
 @(private)
@@ -213,7 +225,7 @@ builder_ready :: proc(w: ^Window) -> Frame_Error {
 	if closing(w) {
 		return .Not_Initialized
 	}
-	if !w.building {
+	if !w.building || w.sealed {
 		return .Not_Building
 	}
 	return w.build_error // an invalid build ignores further operations

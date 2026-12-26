@@ -467,13 +467,12 @@ bind_capture :: proc(st: ^State) -> Error {
 	if hook_fire(.Renderer) {
 		return .Metal
 	}
-	diag := metal.renderer_init(&st.own, st.allocator)
-	ready := st.own.state == .Ready
+	status, diag := metal.renderer_init_checked(&st.own, st.allocator)
 	if len(diag) > 0 {
 		delete(diag, st.allocator)
 	}
-	if !ready {
-		metal.renderer_destroy(&st.own)
+	// A rejected init has unwound itself; a renderer that was already there is not ours to retire.
+	if status != .Ready {
 		return .Metal
 	}
 	hook_count(.Renderer_New)
@@ -484,7 +483,8 @@ bind_capture :: proc(st: ^State) -> Error {
 		e = txt.painter_init(&st.tp, &st.own, st.allocator)
 	}
 	if e != .None {
-		metal.renderer_destroy(&st.own)
+		// Nothing was submitted for this renderer: the pipeline was never created.
+		metal.renderer_release_drained(&st.own)
 		hook_count(.Renderer_Free)
 		return map_text_error(e)
 	}
@@ -527,7 +527,9 @@ unbind :: proc(st: ^State) {
 		st.device->release()
 		hook_count(.Release)
 	case .Capture:
-		metal.renderer_destroy(&st.own)
+		// Private: only the painter and capture submit on it, and both wait for completion
+		// before they return.
+		metal.renderer_release_drained(&st.own)
 		hook_count(.Renderer_Free)
 	case .Unbound:
 	}

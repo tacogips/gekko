@@ -15,7 +15,7 @@ import pb "../"
 
 main :: proc() {
 	r: gpu.Renderer
-	if err := gpu.renderer_init(&r, context.allocator); err != "" {
+	if status, err := gpu.renderer_init_checked(&r, context.allocator); status != .Ready {
 		fmt.eprintfln("renderer unavailable: %s", err)
 		delete(err)
 		os.exit(2)

@@ -225,7 +225,7 @@ run :: proc() -> int {
 	}
 
 	r: metal.Renderer
-	if err := metal.renderer_init(&r); err != "" {
+	if status, err := metal.renderer_init_checked(&r); status != .Ready {
 		fmt.eprintfln("renderer_init: %s", err)
 		delete(err)
 		return 1

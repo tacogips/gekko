@@ -1611,7 +1611,7 @@ main :: proc() {
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)
 
-	if err := metal.renderer_init(&rd); err != "" {
+	if status, err := metal.renderer_init_checked(&rd); status != .Ready {
 		fmt.eprintln("renderer_init failed (a Metal device is required):", err)
 		delete(err)
 		os.exit(1)

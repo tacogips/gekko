@@ -5,7 +5,7 @@ package gekko_metal
 // One pass encoder (`encode_quads`) is shared by the AppKit window path and the
 // offscreen readback test; only the window path presents a drawable.
 
-import "core:fmt"
+import "core:mem"
 import "core:strings"
 import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
@@ -37,71 +37,144 @@ Renderer :: struct {
 
 PIXEL_FORMAT :: MTL.PixelFormat.BGRA8Unorm
 
+// Outcome of an initialization attempt. The zero value is not success.
+Init_Status :: enum {
+	Not_Run,
+	Ready, // this call made the renderer Ready
+	Nil_Renderer,
+	Already_Initialized,
+	Device,
+	Queue,
+	Library,
+	Functions,
+	Pipeline,
+}
+
+// Test seam: makes one stage report a failed acquisition and counts the references the
+// attempt took and gave back.
+@(private)
+Init_Trace :: struct {
+	fail:               Init_Status,
+	acquired, released: int,
+}
+
 // Creates device, queue, library and pipeline. On failure everything created so far is
-// released in reverse order and `err` names the failed stage.
+// released in reverse order and `status` names the failed stage.
 //
-// Error ownership: a non-empty `err` is ALWAYS a heap string allocated with `allocator`;
-// the caller must `delete(err, allocator)` it. An empty `err` means success. (This differs
-// from `encode_quads`, whose error strings are static literals and must never be freed.)
+// `status` is authoritative: it needs no allocation, and only `.Ready` means this call
+// initialized `r`. `err` is an optional diagnostic: a non-empty `err` is ALWAYS a heap string
+// allocated with `allocator` (the caller must `delete(err, allocator)` it), and it is empty on
+// success and also when the diagnostic itself could not be allocated. (This differs from
+// `encode_quads`, whose error strings are static literals and must never be freed.)
 // Objective-C temporaries are scoped to an internal autorelease pool, so this is safe to
 // call from any thread.
+renderer_init_checked :: proc(r: ^Renderer, allocator := context.allocator) -> (status: Init_Status, err: string) {
+	trace := &armed_init if armed_init.fail != .Not_Run else nil
+	return renderer_init_traced(r, allocator, trace)
+}
+
+// The diagnostic-only form. Neither an empty result nor a Ready renderer proves that THIS call
+// succeeded: the diagnostic allocation can fail, and a second init leaves the earlier renderer
+// Ready. A caller must see that `r` is non-nil and `.Empty` before the call and `.Ready` after it,
+// or use `renderer_init_checked`. A non-empty result is freed with `allocator`.
 renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: string) {
+	_, err = renderer_init_checked(r, allocator)
+	return
+}
+
+// Empty when the allocator refuses.
+@(private)
+diagnostic :: proc(allocator: mem.Allocator, stage: string, detail := "") -> string {
+	text, alloc_err := strings.concatenate({stage, detail}, allocator)
+	return text if alloc_err == nil else ""
+}
+
+// Takes ownership of a +1 result (nil stays nil), or gives it straight back for an injected stage.
+@(private)
+taken :: proc(trace: ^Init_Trace, stage: Init_Status, obj: ^$T) -> ^T {
+	if trace == nil || obj == nil {
+		return obj
+	}
+	trace.acquired += 1
+	if stage != .Not_Run && trace.fail == stage {
+		given(trace, obj)
+		return nil
+	}
+	return obj
+}
+
+@(private)
+given :: proc(trace: ^Init_Trace, obj: ^$T) {
+	if obj == nil {
+		return
+	}
+	(^NS.Object)(obj)->release()
+	if trace != nil {
+		trace.released += 1
+	}
+}
+
+@(private)
+renderer_init_traced :: proc(
+	r: ^Renderer,
+	allocator: mem.Allocator,
+	trace: ^Init_Trace,
+) -> (
+	status: Init_Status,
+	err: string,
+) {
 	if r == nil {
-		return strings.clone("renderer_init: nil renderer", allocator)
+		return .Nil_Renderer, diagnostic(allocator, "renderer_init: nil renderer")
 	}
 	if r.state != .Empty {
-		return strings.clone("renderer already initialized", allocator)
+		return .Already_Initialized, diagnostic(allocator, "renderer already initialized")
 	}
 	NS.scoped_autoreleasepool()
+	published := false
 
-	device := MTL.CreateSystemDefaultDevice() // +1 (Create)
+	device := taken(trace, .Device, MTL.CreateSystemDefaultDevice()) // +1 (Create)
 	if device == nil {
-		return strings.clone("stage device: no Metal device available", allocator)
+		return .Device, diagnostic(allocator, "stage device: no Metal device available")
 	}
+	defer if !published {given(trace, device)}
 
-	queue := device->newCommandQueue() // +1
+	queue := taken(trace, .Queue, device->newCommandQueue()) // +1
 	if queue == nil {
-		device->release()
-		return strings.clone("stage queue: newCommandQueue failed", allocator)
+		return .Queue, diagnostic(allocator, "stage queue: newCommandQueue failed")
 	}
+	defer if !published {given(trace, queue)}
 
-	src := NS.String.alloc()->initWithOdinString(SHADER_SOURCE) // +1
+	src := taken(trace, .Not_Run, NS.String.alloc()->initWithOdinString(SHADER_SOURCE)) // +1
 	if src == nil {
-		queue->release()
-		device->release()
-		return strings.clone("stage library: shader source string allocation failed", allocator)
+		return .Library, diagnostic(allocator, "stage library: shader source string allocation failed")
 	}
-	library, lib_err := device->newLibraryWithSource(src, nil) // +1; error is autoreleased
-	src->release()
+	lib_err: ^NS.Error
+	made, native_err := device->newLibraryWithSource(src, nil) // +1; error is autoreleased
+	lib_err = native_err
+	library := taken(trace, .Library, made)
+	given(trace, src)
 	if library == nil {
-		msg := fmt.aprintf("stage library: %s", ns_error_text(lib_err), allocator = allocator)
-		queue->release()
-		device->release()
-		return msg
+		return .Library, diagnostic(allocator, "stage library: ", ns_error_text(lib_err))
 	}
 
-	vfn := library->newFunctionWithName(NS.AT("quad_vertex")) // +1
-	ffn := library->newFunctionWithName(NS.AT("quad_fragment")) // +1
-	tvfn := library->newFunctionWithName(NS.AT("triangle_vertex"))
-	library->release()
+	vfn := taken(trace, .Functions, library->newFunctionWithName(NS.AT("quad_vertex"))) // +1
+	ffn := taken(trace, .Not_Run, library->newFunctionWithName(NS.AT("quad_fragment"))) // +1
+	tvfn := taken(trace, .Not_Run, library->newFunctionWithName(NS.AT("triangle_vertex"))) // +1
+	given(trace, library)
+	defer {
+		given(trace, tvfn)
+		given(trace, ffn)
+		given(trace, vfn)
+	}
 	if vfn == nil || tvfn == nil || ffn == nil {
-		if vfn != nil {vfn->release()}
-		if tvfn != nil {tvfn->release()}
-		if ffn != nil {ffn->release()}
-		queue->release()
-		device->release()
-		return strings.clone("stage functions: quad_vertex or quad_fragment not found", allocator)
+		return .Functions, diagnostic(allocator, "stage functions: quad_vertex or quad_fragment not found")
 	}
 
-	desc := MTL.RenderPipelineDescriptor.alloc()->init() // +1
+	desc := taken(trace, .Not_Run, MTL.RenderPipelineDescriptor.alloc()->init()) // +1
 	if desc == nil {
-		tvfn->release()
-		vfn->release()
-		ffn->release()
-		queue->release()
-		device->release()
-		return strings.clone("stage pipeline: descriptor allocation failed", allocator)
+		return .Pipeline, diagnostic(allocator, "stage pipeline: descriptor allocation failed")
 	}
+	defer given(trace, desc)
 	desc->setVertexFunction(vfn)
 	desc->setFragmentFunction(ffn)
 	desc->setRasterSampleCount(1)
@@ -116,22 +189,15 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 	att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
 
 	pipe_err: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err) // +1
+	pipeline := taken(trace, .Not_Run, device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)) // +1
 	triangle_pipeline: ^MTL.RenderPipelineState
 	if pipeline != nil {
 		desc->setVertexFunction(tvfn)
-		triangle_pipeline = device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
+		triangle_pipeline = taken(trace, .Pipeline, device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err))
 	}
-	desc->release()
-	tvfn->release()
-	vfn->release()
-	ffn->release()
 	if pipeline == nil || triangle_pipeline == nil {
-		if pipeline != nil {pipeline->release()}
-		msg := fmt.aprintf("stage pipeline: %s", ns_error_text(pipe_err), allocator = allocator)
-		queue->release()
-		device->release()
-		return msg
+		given(trace, pipeline)
+		return .Pipeline, diagnostic(allocator, "stage pipeline: ", ns_error_text(pipe_err))
 	}
 
 	r.device = device
@@ -139,28 +205,88 @@ renderer_init :: proc(r: ^Renderer, allocator := context.allocator) -> (err: str
 	r.pipeline = pipeline
 	r.triangle_pipeline = triangle_pipeline
 	r.state = .Ready
-	return ""
+	published = true
+	return .Ready, ""
+}
+
+// The two native steps of the teardown fence, replaceable by tests.
+@(private)
+Fence :: struct {
+	make:   proc(queue: ^MTL.CommandQueue) -> ^MTL.CommandBuffer,
+	status: proc(cmd: ^MTL.CommandBuffer) -> MTL.CommandBufferStatus,
+}
+
+@(private)
+native_fence :: Fence {
+	make = proc(queue: ^MTL.CommandQueue) -> ^MTL.CommandBuffer {
+		return nil if armed_drain == .No_Fence else queue->commandBuffer()
+	},
+	status = proc(cmd: ^MTL.CommandBuffer) -> MTL.CommandBufferStatus {
+		return .Error if armed_drain == .Failed_Fence else cmd->status()
+	},
 }
 
 // Drains queued GPU work, then releases owned references in reverse creation order.
-// Idempotent and nil-safe; safe from any thread.
+// Returns true once `r` is Empty (also for nil and an already empty renderer). False means
+// the drain could not be established: nothing was released, `r` stays in `.Draining` (it
+// refuses to draw and to be initialized) and the caller must keep whatever earlier
+// submissions use, then retry. Safe from any thread.
+renderer_destroy_checked :: proc(r: ^Renderer) -> bool {
+	return renderer_destroy_fenced(r, native_fence)
+}
+
+// Teardown without an outcome, for callers that look at `r.state` afterwards: it retired the
+// renderer only if `r` is `.Empty` on return. When the drain is uncertain the renderer is retained
+// in `.Draining`, so a caller that records a release, reuses the storage of `r`, frees dependent
+// storage or lets `r` leave scope uses `renderer_destroy_checked`.
 renderer_destroy :: proc(r: ^Renderer) {
+	_ = renderer_destroy_checked(r)
+}
+
+@(private)
+renderer_destroy_fenced :: proc(r: ^Renderer, fence: Fence) -> bool {
 	if r == nil || r.state == .Empty {
-		return
+		return true
 	}
 	NS.scoped_autoreleasepool()
 	r.state = .Draining
 	// Empty command buffer: once it completes, all earlier work on the queue has too.
 	if r.queue != nil {
-		if cmd := r.queue->commandBuffer(); cmd != nil {
-			cmd->commit()
-			cmd->waitUntilCompleted()
+		cmd := fence.make(r.queue)
+		if cmd == nil {
+			return false
+		}
+		cmd->commit()
+		cmd->waitUntilCompleted()
+		if fence.status(cmd) != .Completed {
+			return false
 		}
 	}
-	if r.triangle_pipeline != nil {r.triangle_pipeline->release()}
-	if r.pipeline != nil {r.pipeline->release()}
-	if r.queue != nil {r.queue->release()}
-	if r.device != nil {r.device->release()}
+	renderer_release_drained(r)
+	return true
+}
+
+// Releases the owned references in reverse creation order and leaves `r` Empty, without a
+// fence. Nil and an empty renderer are no-ops.
+//
+// Precondition: no submission on the queue of `r` can still be in flight. The caller has its own
+// proof of that (it submitted nothing, or it waited for every command buffer it and its host
+// committed). Without such proof use `renderer_destroy_checked`.
+renderer_release_drained :: proc(r: ^Renderer) {
+	if r == nil || r.state == .Empty {
+		return
+	}
+	NS.scoped_autoreleasepool()
+	drop :: proc(obj: ^$T) {
+		if obj != nil {
+			(^NS.Object)(obj)->release()
+			released_refs += 1
+		}
+	}
+	drop(r.triangle_pipeline)
+	drop(r.pipeline)
+	drop(r.queue)
+	drop(r.device)
 	r^ = {}
 }
 

@@ -148,6 +148,7 @@ op_commit :: proc(w: ^Window) -> (fx: Effects, err: Frame_Error) {
 	}
 	w.committed = 1 - w.committed
 	w.building = false
+	w.sealed = false
 	w.build_error = .None
 	// Reconcile IDs once. Removal effects name the old IDs.
 	commands := window_commands(w)
@@ -174,6 +175,9 @@ perform :: proc(w: ^Window, op: Pending) -> Effects {
 	switch op.kind {
 	case .Deactivate:
 		return op_deactivate(w)
+	case .Activate:
+		w.active = true
+		return {}
 	case .Close:
 		fx := op_deactivate(w)
 		w.close_after = true
@@ -193,7 +197,7 @@ perform :: proc(w: ^Window, op: Pending) -> Effects {
 		case .Up: return op_up(w, op.point)
 		case .Cancel: return op_cancel(w)
 		case .Request_Focus: return op_request_focus(w, op.id)
-		case .Deactivate, .Commit, .Close: // handled above
+		case .Deactivate, .Activate, .Commit, .Close: // handled above
 		}
 	}
 	return {}
@@ -237,15 +241,18 @@ request_focus :: proc(w: ^Window, id: ID) -> Effects {return submit(w, Pending{k
 // Cancel first, then blur; clears both and suppresses input until activate.
 deactivate :: proc(w: ^Window) -> Effects {return submit(w, Pending{kind = .Deactivate})}
 
+// Lifts that suppression. From an effect sink it waits in the same queue, so it cannot
+// overtake a deactivation requested before it.
 activate :: proc(w: ^Window) {
-	if w.initialized && !w.close_after {
-		w.active = true
+	if w.initialized {
+		_ = submit(w, Pending{kind = .Activate})
 	}
 }
 
 // Publishes the staged frame on the main thread. During effect delivery the
 // publication is deferred and (.Deferred) is returned; the eventual result is
-// kept in Window.deferred_error.
+// kept in Window.deferred_error. The accepted build is sealed until then: further
+// builder calls and a second commit return .Not_Building, and abort_frame cancels it.
 commit_frame :: proc(w: ^Window) -> (Effects, Frame_Error) {
 	if w.initialized && closing(w) {
 		if w.building {
@@ -254,7 +261,7 @@ commit_frame :: proc(w: ^Window) -> (Effects, Frame_Error) {
 		return {}, .Not_Initialized
 	}
 	if w.initialized && w.delivering {
-		if !w.building {
+		if !w.building || w.sealed {
 			return {}, .Not_Building
 		}
 		if !enqueue(w, Pending{kind = .Commit}) {
@@ -263,6 +270,7 @@ commit_frame :: proc(w: ^Window) -> (Effects, Frame_Error) {
 			w.deferred_error = .Queue_Full
 			return {}, .Queue_Full
 		}
+		w.sealed = true
 		return {}, .Deferred
 	}
 	return op_commit(w)

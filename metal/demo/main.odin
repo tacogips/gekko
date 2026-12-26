@@ -279,7 +279,12 @@ teardown :: proc() {
 		fmt.eprintfln("gekko metal demo: GPU failure: %s", string(app.gpu.err_text[:app.gpu.err_len]))
 		app.failed = true
 	}
-	gm.renderer_destroy(&app.renderer)
+	if !gm.renderer_destroy_checked(&app.renderer) {
+		// The renderer and what its submissions use stay in `app` until the process ends.
+		fmt.eprintln("gekko metal demo: GPU drain could not be established")
+		app.failed = true
+		return
+	}
 
 	if app.window_delegate != nil {
 		app.window_delegate->release()
@@ -305,8 +310,8 @@ teardown :: proc() {
 
 // Builds everything; on false the caller runs `teardown` to unwind what exists.
 startup :: proc() -> bool {
-	if err := gm.renderer_init(&app.renderer); err != "" {
-		fmt.eprintln("gekko metal demo:", err)
+	if status, err := gm.renderer_init_checked(&app.renderer); status != .Ready {
+		fmt.eprintln("gekko metal demo:", status, err)
 		delete(err)
 		return false
 	}
