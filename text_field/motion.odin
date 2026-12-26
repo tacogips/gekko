@@ -43,6 +43,9 @@ paragraph_end_from :: proc(s: string, from: int) -> int {
 
 @(private)
 paragraph_bounds :: proc(s: string, at: int) -> (lo, hi: int) {
+	when TEXT_FIELD_COUNT_WORK {
+		work.paragraph_calls += 1
+	}
 	for {
 		hi = paragraph_end_from(s, lo)
 		next := hi + break_at(s, hi)
@@ -57,6 +60,9 @@ paragraph_bounds :: proc(s: string, at: int) -> (lo, hi: int) {
 @(private)
 caret_stops :: proc(value: string, allocator: runtime.Allocator) -> (stops: [dynamic]int, ok: bool) {
 	stops.allocator = allocator
+	when TEXT_FIELD_COUNT_WORK {
+		work.stop_builds += 1
+	}
 	if reserve(&stops, 16) != nil {
 		return stops, false
 	}
@@ -94,26 +100,36 @@ caret_stops :: proc(value: string, allocator: runtime.Allocator) -> (stops: [dyn
 	}
 }
 
+// Index of the first stop that is at least `b` (strictly above `b` with `above`), or
+// len(stops). `stops` is strictly ascending.
 @(private)
-stop_before :: proc(stops: []int, b: int) -> int {
-	best := 0
-	for s in stops {
-		if s >= b {
-			break
+stop_bound :: proc(stops: []int, b: int, above: bool) -> int {
+	lo, hi := 0, len(stops)
+	for lo < hi {
+		mid := int(uint(lo + hi) >> 1)
+		when TEXT_FIELD_COUNT_WORK {
+			work.stop_comparisons += 1
 		}
-		best = s
+		if stops[mid] < b || (above && stops[mid] == b) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
 	}
-	return best
+	return lo
 }
 
+// The last stop below `b`, or 0.
+@(private)
+stop_before :: proc(stops: []int, b: int) -> int {
+	i := stop_bound(stops, b, false)
+	return stops[i - 1] if i > 0 else 0
+}
+
+// The first stop above `b`, or the last stop.
 @(private)
 stop_after :: proc(stops: []int, b: int) -> int {
-	for s in stops {
-		if s > b {
-			return s
-		}
-	}
-	return stops[len(stops) - 1]
+	return stops[min(stop_bound(stops, b, true), len(stops) - 1)]
 }
 
 @(private)

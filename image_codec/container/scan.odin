@@ -338,7 +338,8 @@ scan_webp :: proc "contextless" (b: []u8) -> (Scan, Error) {
 			lossless, image = true, true
 		case "VP8 ":
 			w, h, ok := vp8_size(data)
-			if !ok || lossless || lossy {
+			// A VP8X canvas replaces these axes below, so refuse a zero axis here.
+			if !ok || w == 0 || h == 0 || lossless || lossy {
 				return {}, .Malformed
 			}
 			iw, ih = w, h

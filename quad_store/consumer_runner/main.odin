@@ -29,6 +29,19 @@ Host :: struct {
 	lw, lh: f64,
 }
 
+// Setup fault seam, set by setup_test.odin or GEKKO_SETUP_FAULT. A normal run leaves it .None.
+Setup_Fault :: enum {
+	None,
+	Descriptor, // the target texture descriptor is nil
+	Target, // the target texture is nil
+}
+
+@(thread_local)
+setup_fault: Setup_Fault
+// Frames this thread started to encode, so a test can require that a failed setup drew nothing.
+@(thread_local)
+draw_calls: int
+
 fail :: proc(code: ^int, format: string, args: ..any) {
 	fmt.eprintfln(format, ..args)
 	code^ = 1
@@ -43,30 +56,31 @@ host_up :: proc(h: ^Host, scale: int) -> bool {
 		return false
 	}
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.BGRA8Unorm, NS.UInteger(h.w), NS.UInteger(h.h), false)
-	if td == nil {
+	if td == nil || setup_fault == .Descriptor {
 		return false
 	}
 	td->setUsage({.RenderTarget, .ShaderRead})
 	td->setStorageMode(.Shared)
-	h.target = h.r.device->newTextureWithDescriptor(td)
+	h.target = nil if setup_fault == .Target else h.r.device->newTextureWithDescriptor(td)
 	return h.target != nil
 }
 
 host_down :: proc(h: ^Host) {
-	if h.target != nil {
-		h.target->release()
-		h.target = nil
-	}
 	gpu.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
 	// Exiting here keeps the only handles until the process ends; returning would drop them.
 	if !gpu.renderer_destroy_checked(&h.r) {
 		fmt.eprintln("renderer teardown failed: native references retained")
 		os.exit(4)
 	}
+	if h.target != nil {
+		h.target->release()
+		h.target = nil
+	}
 }
 
 // Open a clear pass through the public gpu helper.
 open_pass :: proc(h: ^Host, clear: gpu.Clear_Color) -> (cmd: ^gpu.Command, enc: ^gpu.Encoder) {
+	draw_calls += 1
 	pass := MTL.RenderPassDescriptor.renderPassDescriptor()
 	pass->colorAttachments()->object(0)->setTexture(h.target)
 	cmd = h.r.queue->commandBuffer()
@@ -178,11 +192,12 @@ same :: proc(a, b: []u8) -> int {
 
 run_scale :: proc(scale: int, code: ^int) {
 	h: Host
+	// Registered on the empty owner: a failed setup still tears down a renderer that reached Ready.
+	defer host_down(&h)
 	if !host_up(&h, scale) {
 		fail(code, "scale %d: host setup failed", scale)
 		return
 	}
-	defer host_down(&h)
 	f: consumer.Frame
 	if e := consumer.frame_init(&f, &h.r); e != .None {
 		fail(code, "scale %d: frame_init: %v", scale, e)
@@ -237,6 +252,12 @@ main :: proc() {
 	mem.tracking_allocator_init(&track, base)
 	context.allocator = mem.tracking_allocator(&track)
 	code := 0
+	switch os.get_env("GEKKO_SETUP_FAULT", context.temp_allocator) {
+	case "descriptor":
+		setup_fault = .Descriptor
+	case "target":
+		setup_fault = .Target
+	}
 	{
 		NS.scoped_autoreleasepool()
 		run_scale(1, &code)

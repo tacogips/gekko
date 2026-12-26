@@ -141,6 +141,9 @@ Field :: struct {
 	refusing:    bool, // the host is ending a composition
 	has_column:  bool,
 	column:      f64,
+	stops:       [dynamic]int, // caret stops of the text at `stops_rev`; owned, see field_stops
+	stops_rev:   u64,
+	stops_built: bool,
 	slot:        ^Slot, // active or pending
 	view:        Layout_State,
 }
@@ -273,6 +276,7 @@ destroy :: proc(f: ^Field) -> Error {
 	}
 	history_destroy(&f.history)
 	layout_destroy(f)
+	delete(f.stops)
 	f^ = {}
 	return .None
 }
@@ -491,6 +495,22 @@ apply_snap :: proc(f: ^Field) {
 		f.has_snap = false
 		ime.session_select(&f.session, f.snap.anchor, f.snap.caret)
 	}
+}
+
+// The caret stops of the current text, built once per text revision. The slice is borrowed
+// until the next call after an edit: use it before any host hook can run. A failed build
+// publishes nothing, so the next call builds again.
+@(private)
+field_stops :: proc(f: ^Field) -> ([]int, bool) {
+	if !f.stops_built || f.stops_rev != f.text_rev {
+		built, ok := caret_stops(text(f), f.allocator)
+		if !ok {
+			return nil, false
+		}
+		delete(f.stops)
+		f.stops, f.stops_rev, f.stops_built = built, f.text_rev, true
+	}
+	return f.stops[:], true
 }
 
 // Public endpoints must be caret stops of `value`, so no later edit splits a cluster.
@@ -791,14 +811,19 @@ perform :: proc(f: ^Field, c: ime.Edit_Command) -> bool {
 			return true
 		}
 	}
-	stops, ok := caret_stops(value, f.allocator)
+	stops, ok := field_stops(f)
 	if !ok {
 		refuse(f, .Allocation)
 		return true
 	}
-	defer delete(stops)
-	para_lo, para_hi := paragraph_bounds(value, caret)
-	line_lo, line_hi := para_lo, para_hi
+	// Only the line and paragraph commands pay for scanning to the paragraph.
+	para_lo, para_hi, line_lo, line_hi: int
+	#partial switch c.op {
+	case .Line_Start, .Line_End, .Delete_To_Line_Start, .Delete_To_Line_End,
+	     .Paragraph_Start, .Paragraph_End, .Delete_To_Paragraph_Start, .Delete_To_Paragraph_End:
+		para_lo, para_hi = paragraph_bounds(value, caret)
+		line_lo, line_hi = para_lo, para_hi
+	}
 	#partial switch c.op {
 	case .Line_Start, .Line_End, .Delete_To_Line_Start, .Delete_To_Line_End:
 		found, err := ensure_rows_result(f)
@@ -816,13 +841,13 @@ perform :: proc(f: ^Field, c: ime.Edit_Command) -> bool {
 	keep_column := false
 	#partial switch c.op {
 	case .Left:
-		target = lo if !c.extend && lo != hi else stop_before(stops[:], caret)
+		target = lo if !c.extend && lo != hi else stop_before(stops, caret)
 	case .Right:
-		target = hi if !c.extend && lo != hi else stop_after(stops[:], caret)
+		target = hi if !c.extend && lo != hi else stop_after(stops, caret)
 	case .Word_Left:
-		target = word_stop(value, stops[:], caret, false)
+		target = word_stop(value, stops, caret, false)
 	case .Word_Right:
-		target = word_stop(value, stops[:], caret, true)
+		target = word_stop(value, stops, caret, true)
 	case .Line_Start:
 		target = line_lo
 	case .Line_End:
@@ -836,19 +861,19 @@ perform :: proc(f: ^Field, c: ime.Edit_Command) -> bool {
 	case .Document_End:
 		target = len(value)
 	case .Up, .Down:
-		target, column = vertical(f, stops[:], caret, c.op == .Down)
+		target, column = vertical(f, stops, caret, c.op == .Down)
 		keep_column = true
 	case .Delete_Backward:
-		replace_bytes(f, stop_before(stops[:], caret), caret, "", .Edit)
+		replace_bytes(f, stop_before(stops, caret), caret, "", .Edit)
 		return true
 	case .Delete_Forward:
-		replace_bytes(f, caret, stop_after(stops[:], caret), "", .Edit)
+		replace_bytes(f, caret, stop_after(stops, caret), "", .Edit)
 		return true
 	case .Delete_Word_Backward:
-		replace_bytes(f, word_stop(value, stops[:], caret, false), caret, "", .Edit)
+		replace_bytes(f, word_stop(value, stops, caret, false), caret, "", .Edit)
 		return true
 	case .Delete_Word_Forward:
-		replace_bytes(f, caret, word_stop(value, stops[:], caret, true), "", .Edit)
+		replace_bytes(f, caret, word_stop(value, stops, caret, true), "", .Edit)
 		return true
 	case .Delete_To_Line_Start:
 		if line_lo < caret {

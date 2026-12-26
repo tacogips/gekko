@@ -3,8 +3,12 @@ package text_field_tests
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
+import "core:log"
 import "core:mem"
+import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 import NS "core:sys/darwin/Foundation"
 import ime "../../ime"
 import text "../../text"
@@ -1581,4 +1585,235 @@ spec_changes_refresh_candidate_coordinates :: proc(t: ^testing.T) {
 	testing.expect_value(t, refreshes(t, &r, &g, base), 0)
 	testing.expect_value(t, refreshes(t, &r, &g, taller), 0)
 	testing.expect_value(t, tf.destroy(&g), tf.Error.None)
+}
+
+// The wrapping and movement costs are counted by the field itself: run this package with
+// -define:TEXT_FIELD_COUNT_WORK=true (text_field/check.py does).
+@(test)
+wrapping_probes_rows_logarithmically :: proc(t: ^testing.T) {
+	when tf.TEXT_FIELD_COUNT_WORK {
+		for want in ([2][2]int{{4096, 105_000}, {8192, 228_000}}) {
+			n, bound := want[0], want[1]
+			value := strings.repeat("a", n, context.temp_allocator)
+			r: Rig
+			rig_init(t, &r)
+			defer rig_destroy(t, &r)
+			f: tf.Field
+			open(t, &r, &f, config(&r, true, n), value)
+			defer close_field(t, &r, &f)
+			// Narrower than one glyph: every row is one oversized glyph.
+			tf.work_reset()
+			testing.expect_value(t, tf.layout(&f, spec(54, 1)), tf.Error.None)
+			got := tf.work_read().stop_comparisons
+			log.infof("%d glyphs: %d stop comparisons", n, got)
+			testing.expectf(t, got < bound, "%d glyphs: %d comparisons, want fewer than %d", n, got, bound)
+			testing.expectf(t, got > 0, "%d glyphs: the counter did not count", n)
+			rows := tf.rows(&f)
+			testing.expect_value(t, len(rows), n)
+			bad := 0
+			for row, i in rows {
+				bad += 1 if row.lo != i || row.hi != i + 1 else 0
+			}
+			testing.expect_value(t, bad, 0)
+		}
+	} else {
+		testing.expect(t, false, "needs -define:TEXT_FIELD_COUNT_WORK=true")
+	}
+}
+
+@(private)
+row_offsets :: proc(t: ^testing.T, value: string, width: f64) -> string {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	open(t, &r, &f, config(&r, true), value)
+	defer close_field(t, &r, &f)
+	testing.expect_value(t, tf.layout(&f, spec(54, width)), tf.Error.None)
+	b := strings.builder_make(context.temp_allocator)
+	for row in tf.rows(&f) {
+		fmt.sbprintf(&b, "%d-%d,", row.lo, row.hi)
+	}
+	return strings.to_string(b)
+}
+
+// Offsets recorded from the linear searches this replaced.
+@(test)
+wrapping_keeps_its_row_offsets :: proc(t: ^testing.T) {
+	crlf := "alpha beta\r\ngamma delta epsilon\r\n\r\nzeta"
+	kana := "こんにちは世界かなカナひらがなカタカナ　ひらがな テキスト"
+	spaces := "a  b   c    d     e      f       gg        hhh"
+	cluster := strings.concatenate(
+		{"xy ", "a", strings.repeat("\u0301", 100, context.temp_allocator), "bc a", strings.repeat("\u0301", 70, context.temp_allocator), "tail words here"},
+		context.temp_allocator,
+	)
+	long := strings.repeat("wrap me around the box ", 20, context.temp_allocator)
+	cases := [?]struct {
+		name, value: string,
+		width:       f64,
+		want:        string,
+	} {
+		{"crlf", crlf, 54, "0-6,6-10,12-18,18-24,24-31,33-33,35-39,"},
+		{"kana", kana, 54, "0-12,12-24,24-36,36-48,48-60,60-73,73-85,"},
+		{"spaces", spaces, 30, "0-6,6-12,12-18,18-25,25-33,33-38,38-43,43-46,"},
+		{"cluster", cluster, 40, "0-3,3-207,207-353,353-358,358-363,"},
+		{"long", long, 200, "0-28,28-54,54-84,84-115,115-143,143-169,169-199,199-230,230-258,258-284,284-314,314-345,345-373,373-399,399-429,429-460,"},
+	}
+	for c in cases {
+		got := row_offsets(t, c.value, c.width)
+		testing.expectf(t, got == c.want, "%s: %s", c.name, got)
+	}
+}
+
+// Moves the caret `moves` characters right from the start. `value` has one caret stop per rune.
+@(private)
+walk_right :: proc(t: ^testing.T, r: ^Rig, f: ^tf.Field, moves: int, loc := #caller_location) {
+	value := tf.text(f)
+	at, bad := 0, 0
+	for _ in 0 ..< moves {
+		_, w := utf8.decode_rune_in_string(value[at:])
+		at += w
+		command(r, "moveRight:")
+		anchor, c := tf.selection(f)
+		bad += 1 if anchor != at || c != at else 0
+	}
+	testing.expectf(t, bad == 0, "%d of %d moves left the stop sequence", bad, moves, loc = loc)
+}
+
+@(test)
+arrow_keys_reuse_the_logical_stops :: proc(t: ^testing.T) {
+	when tf.TEXT_FIELD_COUNT_WORK {
+		r: Rig
+		rig_init(t, &r)
+		defer rig_destroy(t, &r)
+		f: tf.Field
+		value := strings.repeat("é漢a bc ", 30, context.temp_allocator)
+		open(t, &r, &f, config(&r), value)
+		defer close_field(t, &r, &f)
+
+		counted :: proc(t: ^testing.T, r: ^Rig, f: ^tf.Field, what: string, loc := #caller_location) {
+			testing.expect_value(t, tf.select(f, 0, 0), tf.Error.None, loc = loc)
+			tf.work_reset()
+			walk_right(t, r, f, 100, loc)
+			got := tf.work_read()
+			log.infof("%s: %d stop builds, %d paragraph_bounds calls", what, got.stop_builds, got.paragraph_calls)
+			testing.expectf(t, got.stop_builds == 1, "%s: %d stop builds", what, got.stop_builds, loc = loc)
+			testing.expectf(t, got.paragraph_calls == 0, "%s: %d paragraph_bounds calls", what, got.paragraph_calls, loc = loc)
+		}
+
+		counted(t, &r, &f, "cold")
+		type(&r, "é")
+		counted(t, &r, &f, "after an edit")
+		testing.expect_value(t, tf.set_text(&f, strings.repeat("漢é x", 40, context.temp_allocator), 0, 0), tf.Error.None)
+		counted(t, &r, &f, "after a reset")
+		mark(&r, "に")
+		tf.work_reset()
+		command(&r, "moveRight:") // the composition owns the key
+		testing.expect_value(t, tf.work_read().stop_builds, 0)
+		type(&r, "日本")
+		counted(t, &r, &f, "after a composition")
+		action(&r, "undo:")
+		counted(t, &r, &f, "after undo")
+		action(&r, "redo:")
+		counted(t, &r, &f, "after redo")
+
+		// Unchanged text: moving left is all hits too.
+		tf.work_reset()
+		before := caret(&f)
+		command(&r, "moveLeft:")
+		testing.expect(t, caret(&f) < before)
+		testing.expect_value(t, tf.work_read().stop_builds, 0)
+		// Commands that need the paragraph still find it.
+		tf.work_reset()
+		command(&r, "moveToEndOfParagraph:")
+		testing.expect_value(t, caret(&f), len(tf.text(&f)))
+		testing.expect_value(t, tf.work_read().paragraph_calls, 1)
+		testing.expect_value(t, tf.work_read().stop_builds, 0)
+	} else {
+		testing.expect(t, false, "needs -define:TEXT_FIELD_COUNT_WORK=true")
+	}
+}
+
+@(test)
+a_failed_stop_build_is_retried :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	fault := Fault{inner = context.allocator}
+	f: tf.Field
+	testing.expect_value(t, tf.init(&f, config(&r), hooks(&r), "abcdefgh", mem.Allocator{fault_proc, &fault}), tf.Error.None)
+	tf.slot_show(&r.slot, &f)
+	defer close_field(t, &r, &f)
+	tf.select(&f, 0, 0)
+	command(&r, "moveRight:")
+	testing.expect_value(t, caret(&f), 1)
+	// Offsets cached for the old text would put the caret inside the new emoji.
+	testing.expect_value(t, tf.set_text(&f, "😀é😀", 0, 0), tf.Error.None)
+	refused := r.refused
+	fault.countdown, fault.armed = 0, true
+	command(&r, "moveRight:")
+	fault.armed = false
+	testing.expect(t, fault.fired)
+	testing.expect_value(t, caret(&f), 0)
+	testing.expect_value(t, r.refused - refused, 1)
+	if r.refused > refused {
+		testing.expect_value(t, r.refusals[refused], tf.Refusal.Allocation)
+	}
+	command(&r, "moveRight:")
+	testing.expect_value(t, caret(&f), 4)
+	command(&r, "moveRight:")
+	testing.expect_value(t, caret(&f), 6)
+}
+
+@(private)
+Stop_Reentry :: struct {
+	f:                     ^tf.Field,
+	nest, replace:         bool,
+	validated, refused_in: int,
+}
+
+@(test)
+hooks_may_move_and_replace_while_stops_are_cached :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	probe := Stop_Reentry{f = &f}
+	h := tf.Hooks {
+		user = &probe,
+		validate = proc(user: rawptr, value: string) -> bool {
+			p := (^Stop_Reentry)(user)
+			p.validated += 1
+			p.refused_in += 0 if tf.perform(p.f, {.Right, false}) else 1
+			return true
+		},
+		changed = proc(user: rawptr, c: tf.Change) {
+			p := (^Stop_Reentry)(user)
+			if p.nest && c.kind == .Selection {
+				p.nest = false
+				tf.perform(p.f, {.Right, false})
+			}
+			if p.replace && c.kind == .Commit {
+				p.replace = false
+				tf.set_text(p.f, "漢字かな", 0, 0) // replaces the cache under the outer command
+				tf.perform(p.f, {.Right, false})
+			}
+		},
+	}
+	testing.expect_value(t, tf.init(&f, config(&r), h, "abcdef"), tf.Error.None)
+	tf.slot_show(&r.slot, &f)
+	defer close_field(t, &r, &f)
+	tf.select(&f, 0, 0)
+	probe.nest = true
+	command(&r, "moveRight:")
+	testing.expect_value(t, caret(&f), 2)
+	type(&r, "x")
+	testing.expect(t, probe.validated > 0)
+	testing.expect_value(t, probe.refused_in, probe.validated)
+	probe.replace = true
+	command(&r, "deleteBackward:")
+	testing.expect_value(t, tf.text(&f), "漢字かな")
+	testing.expect_value(t, caret(&f), 3)
+	command(&r, "moveRight:")
+	testing.expect_value(t, caret(&f), 6)
 }

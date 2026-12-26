@@ -490,14 +490,9 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		if block == nil {
 			return false
 		}
-		ns.timer_block = block
-		timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(HEALTH_INTERVAL, true, auto_cast block)
-		if timer == nil {
-			return false
-		}
-		timer->retain() // kept beyond the pool that scheduled it
-		ns.timer = timer
-		return true
+		ns.timer_block = block // released by the rollback if scheduling fails
+		ns.timer = native_timer_ops.schedule(HEALTH_INTERVAL, block, false)
+		return ns.timer != nil
 	}
 	return false
 }
@@ -509,13 +504,8 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 	case .Timer:
 		if ns.timer != nil {
 			ns.timer->invalidate()
-			ns.timer->release()
-			ns.timer = nil
 		}
-		if ns.timer_block != nil {
-			ns.timer_block->release()
-			ns.timer_block = nil
-		}
+		timer_drop(&native_timer_ops, &ns.timer, &ns.timer_block)
 	case .Delegates:
 		if ns.tracking != nil {
 			ns.tracking->release()

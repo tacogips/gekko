@@ -49,6 +49,13 @@ mise exec -- python "$deps" bridge --require ui --require metal
 mise exec -- python "$deps" window --require metal --forbid bridge
 ```
 
+## Spawn attributes
+
+`spawn_attrs` is a Darwin-only leaf that owns one checked posix_spawnattr_t. It imports no
+framework and no other Gekko package, so a headless adapter can use it without pulling in the
+window, text or GPU code. It starts no process: launch, file actions, environment, PID and reaping
+stay with the caller.
+
 ## Platform boundary
 
 Gekko is a general-purpose UI framework. The public layer owns the

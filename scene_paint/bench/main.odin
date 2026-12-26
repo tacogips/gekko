@@ -55,6 +55,19 @@ device_name :: proc() -> string {
 	return string(device_buf[:device_len])
 }
 
+// Setup fault seam, set by setup_test.odin or GEKKO_SETUP_FAULT. A normal run leaves it .None.
+Setup_Fault :: enum {
+	None,
+	Descriptor, // the target texture descriptor is nil
+	Target, // the target texture is nil
+}
+
+@(thread_local)
+setup_fault: Setup_Fault
+// Frames this thread started to encode, so a test can require that a failed setup drew nothing.
+@(thread_local)
+draw_calls: int
+
 fixture_init :: proc(fx: ^Fixture, scale: f64) -> bool {
 	if status, err := metal.renderer_init_checked(&fx.r); status != .Ready {
 		fmt.eprintln("renderer:", err)
@@ -69,20 +82,23 @@ fixture_init :: proc(fx: ^Fixture, scale: f64) -> bool {
 	fx.scale = scale
 	fx.pw, fx.ph = int(LW * scale), int(LH * scale)
 	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(fx.pw), NS.UInteger(fx.ph), false)
+	if td == nil || setup_fault == .Descriptor {
+		return false
+	}
 	td->setUsage({.RenderTarget})
 	td->setStorageMode(.Private)
-	fx.target = fx.r.device->newTextureWithDescriptor(td)
+	fx.target = nil if setup_fault == .Target else fx.r.device->newTextureWithDescriptor(td)
 	return fx.target != nil
 }
 
 fixture_destroy :: proc(fx: ^Fixture) {
-	if fx.target != nil {fx.target->release()}
 	metal.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
 	// Exiting here keeps the only handles until the process ends; returning would drop them.
 	if !metal.renderer_destroy_checked(&fx.r) {
 		fmt.eprintln("renderer teardown failed: native references retained")
 		os.exit(4)
 	}
+	if fx.target != nil {fx.target->release()}
 }
 
 build_scene :: proc(w: ^ui.Window) -> bool {
@@ -118,6 +134,7 @@ us_since :: proc(t0: time.Tick) -> f64 {
 
 draw_once :: proc(fx: ^Fixture, p: ^paint.Painter, s: paint.Scene) -> (us: f64, ok: bool) {
 	NS.scoped_autoreleasepool()
+	draw_calls += 1
 	cmd := fx.r.queue->commandBuffer()
 	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
 	if cmd == nil || rpd == nil {return 0, false}
@@ -142,6 +159,7 @@ draw_once :: proc(fx: ^Fixture, p: ^paint.Painter, s: paint.Scene) -> (us: f64, 
 }
 
 capture_once :: proc(p: ^paint.Painter, s: paint.Scene) -> (us: f64, ok: bool) {
+	draw_calls += 1
 	t0 := time.tick_now()
 	img, err := paint.capture(p, s)
 	us = us_since(t0)
@@ -216,8 +234,9 @@ run_scale :: proc(scale: f64, iters, warmup: int, texts: []string) -> bool {
 	if !build_scene(&w) {return false}
 	defer ui.window_close(&w)
 	fx: Fixture
-	if !fixture_init(&fx, scale) {return false}
+	// Registered on the empty owner: a failed setup still tears down a renderer that reached Ready.
 	defer fixture_destroy(&fx)
+	if !fixture_init(&fx, scale) {return false}
 
 	labels: [LABELS]paint.Label
 	make_labels(labels[:])
@@ -338,6 +357,12 @@ main :: proc() {
 	}
 	if iters < 1 || warmup < 0 {
 		os.exit(2)
+	}
+	switch os.get_env("GEKKO_SETUP_FAULT", context.temp_allocator) {
+	case "descriptor":
+		setup_fault = .Descriptor
+	case "target":
+		setup_fault = .Target
 	}
 	when BENCH_COUNTS {
 		mem.tracking_allocator_init(&tracker, context.allocator)

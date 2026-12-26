@@ -126,6 +126,7 @@ IMPORTS = {
     "quad_store/consumer/consumer.odin": {"../../gpu", ".."},
     "quad_store/consumer_runner/main.odin": {"core:fmt", "core:mem", "core:os", "../../gpu", "../consumer",
                                              "core:sys/darwin/Foundation", "vendor:darwin/Metal"},
+    "quad_store/consumer_runner/setup_test.odin": {"core:testing", "../../metal"},
     "quad_store/replay/main.odin": {"base:runtime", "core:fmt", "core:mem", "core:os", "../../gpu", "../../metal",
                                     "../../vendor/raven/quint-odin", "..", "core:sys/darwin/Foundation",
                                     "vendor:darwin/Metal"},

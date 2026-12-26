@@ -29,6 +29,25 @@ bitmap_info :: proc() -> CG.BitmapInfo {
 	return CG.BitmapInfo(u32(CG.ImageAlphaInfo.PremultipliedFirst) | u32(CG.BitmapInfo.ByteOrder32Little))
 }
 
+// Antialiasing and grayscale coverage (no LCD smoothing), shared by the line and glyph draws.
+@(private)
+coverage_settings :: proc(ctx: CG.ContextRef) {
+	CG.ContextSetAllowsAntialiasing(ctx, true)
+	CG.ContextSetShouldAntialias(ctx, true)
+	CG.ContextSetAllowsFontSmoothing(ctx, false)
+	CG.ContextSetShouldSmoothFonts(ctx, false)
+}
+
+// Applies the requested opacity once to all four premultiplied channels.
+@(private)
+apply_opacity :: proc(pixels: []byte, alpha: f32) {
+	if alpha < 1 {
+		for i in 0 ..< len(pixels) {
+			pixels[i] = u8(f32(pixels[i]) * alpha + 0.5)
+		}
+	}
+}
+
 bitmap_destroy :: proc(bm: ^Bitmap) {
 	if bm == nil {
 		return
@@ -188,11 +207,7 @@ rasterize :: proc(
 	if ctx == nil {
 		return .Native
 	}
-	CG.ContextSetAllowsAntialiasing(ctx, true)
-	CG.ContextSetShouldAntialias(ctx, true)
-	// Grayscale antialiasing: no LCD smoothing.
-	CG.ContextSetAllowsFontSmoothing(ctx, false)
-	CG.ContextSetShouldSmoothFonts(ctx, false)
+	coverage_settings(ctx)
 	CG.ContextSetRGBFillColor(ctx, CG.Float(rgba[0]), CG.Float(rgba[1]), CG.Float(rgba[2]), 1)
 	// Default context is y up with the origin at the bottom left. The baseline pen must
 	// land at row -top from the top, i.e. y = height + top from the bottom.
@@ -204,12 +219,6 @@ rasterize :: proc(
 	CG.ContextFlush(ctx)
 	CG.ContextRelease(ctx)
 
-	// Apply the requested opacity once to all four premultiplied channels.
-	alpha := rgba[3]
-	if alpha < 1 {
-		for i in 0 ..< len(pixels) {
-			pixels[i] = u8(f32(pixels[i]) * alpha + 0.5)
-		}
-	}
+	apply_opacity(pixels, rgba[3])
 	return .None
 }

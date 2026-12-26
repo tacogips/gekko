@@ -38,6 +38,7 @@ TEST_FLAGS = [
     "-define:ODIN_TEST_THREADS=1",
     "-define:ODIN_TEST_INLINE=true",
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+    "-define:TEXT_FIELD_COUNT_WORK=true",
 ]
 TEST_PACKAGES = ("ime", "tests/text_field")
 CONSUMER_IMPORTS = {"core:fmt", "core:mem", "core:os", "../../gpu", "../../window", ".."}

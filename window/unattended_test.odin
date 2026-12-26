@@ -7,6 +7,7 @@ package window
 // tests/unattended_window.
 
 import "base:intrinsics"
+import "core:math"
 import "core:testing"
 import "core:thread"
 import NS "core:sys/darwin/Foundation"
@@ -211,6 +212,177 @@ expect_observer_checks_the_thread_first :: proc(t: ^testing.T, f: ^Fake, w: ^Win
 	w.native_state, w.motion, f.b.reduce_motion = saved, saved_motion, saved_poll
 }
 
+// A scripted scheduler: handles are addresses in the fake, nothing reaches a run loop.
+Timer_Fake :: struct {
+	off_main, fail_block, fail_schedule, fail_date: bool,
+	blocks, schedules, dates, moves:                int,
+	invalidations, timer_drops, block_drops:        int,
+	interval, delay:                                f64,
+	common:                                         bool,
+	owner:                                          ^Service_Timer,
+	timer_handle, block_handle, date_handle:        int,
+}
+
+@(thread_local)
+timer_fake: Timer_Fake
+
+timer_fake_ops := Timer_Ops {
+	main_thread = proc() -> bool {return !timer_fake.off_main},
+	block = proc(owner: ^Service_Timer) -> ^NS.Block {
+		if timer_fake.fail_block {return nil}
+		timer_fake.blocks += 1
+		timer_fake.owner = owner
+		return (^NS.Block)(&timer_fake.block_handle)
+	},
+	schedule = proc(seconds: f64, block: ^NS.Block, common: bool) -> ^NS.Timer {
+		if timer_fake.fail_schedule {return nil}
+		timer_fake.schedules += 1
+		timer_fake.interval, timer_fake.common = seconds, common
+		return (^NS.Timer)(&timer_fake.timer_handle)
+	},
+	date = proc(delay: f64) -> ^NS.Date {
+		if timer_fake.fail_date {return nil}
+		timer_fake.dates += 1
+		timer_fake.delay = delay
+		return (^NS.Date)(&timer_fake.date_handle)
+	},
+	move = proc(timer: ^NS.Timer, date: ^NS.Date) {timer_fake.moves += 1},
+	invalidate = proc(timer: ^NS.Timer) {timer_fake.invalidations += 1},
+	drop_timer = proc(timer: ^NS.Timer) {timer_fake.timer_drops += 1},
+	drop_block = proc(block: ^NS.Block) {timer_fake.block_drops += 1},
+}
+
+Timer_Probe :: struct {
+	ticks:            int,
+	stop:             bool, // invalidate and try to release from inside the tick
+	released_in_tick: Timer_Error,
+}
+
+timer_probe_tick :: proc(timer: ^Service_Timer, user: rawptr) {
+	p := (^Timer_Probe)(user)
+	p.ticks += 1
+	if p.stop {
+		timer_invalidate(timer)
+		p.released_in_tick = timer_release(timer)
+	}
+}
+
+expect_service_timer :: proc(t: ^testing.T) {
+	timer_fake = {}
+	timer_ops_seam = &timer_fake_ops
+	defer timer_ops_seam = nil
+	owner: Service_Timer
+	probe: Timer_Probe
+	fire :: proc() {service_timer_fire(timer_fake.owner, (^NS.Timer)(&timer_fake.timer_handle))}
+
+	// Refusals acquire nothing.
+	testing.expect_value(t, timer_start(nil, 1, timer_probe_tick, &probe), Timer_Error.Invalid_Owner)
+	for bad in ([4]f64{0, -1, math.inf_f64(1), math.nan_f64()}) {
+		testing.expect_value(t, timer_start(&owner, bad, timer_probe_tick, &probe), Timer_Error.Invalid_Argument)
+	}
+	testing.expect_value(t, timer_start(&owner, 1, nil, &probe), Timer_Error.Invalid_Argument)
+	timer_fake.off_main = true
+	testing.expect_value(t, timer_start(&owner, 1, timer_probe_tick, &probe), Timer_Error.Not_Main_Thread)
+	testing.expect_value(t, timer_fake.blocks, 0)
+	timer_fake.off_main = false
+	testing.expect_value(t, timer_set_next(&owner, 1), Timer_Error.Not_Active)
+	testing.expect_value(t, timer_release(&owner), Timer_Error.None)
+
+	// Each failed acquisition unwinds and leaves a fresh owner.
+	timer_fake.fail_block = true
+	testing.expect_value(t, timer_start(&owner, 1, timer_probe_tick, &probe), Timer_Error.Native)
+	testing.expect_value(t, timer_fake.schedules, 0)
+	timer_fake.fail_block, timer_fake.fail_schedule = false, true
+	testing.expect_value(t, timer_start(&owner, 1, timer_probe_tick, &probe), Timer_Error.Native)
+	testing.expect_value(t, timer_fake.blocks, 1)
+	testing.expect_value(t, timer_fake.block_drops, 1)
+	testing.expect(t, owner == {}, "a failed start left state behind")
+	testing.expect(t, !timer_active(&owner))
+	timer_fake.fail_schedule = false
+
+	// One timer, however often it is started.
+	testing.expect_value(t, timer_start(&owner, 0.25, timer_probe_tick, &probe), Timer_Error.None)
+	testing.expect_value(t, timer_start(&owner, 0.5, timer_probe_tick, &probe), Timer_Error.Already_Started)
+	testing.expect_value(t, timer_fake.schedules, 1)
+	testing.expect_value(t, timer_fake.interval, 0.25)
+	testing.expect(t, !timer_fake.common)
+	testing.expect(t, timer_active(&owner))
+	fire()
+	testing.expect_value(t, probe.ticks, 1)
+	// A copied owner is refused and its callback is ignored.
+	copied := owner
+	testing.expect_value(t, timer_release(&copied), Timer_Error.Invalid_Owner)
+	testing.expect_value(t, timer_start(&copied, 1, timer_probe_tick, &probe), Timer_Error.Invalid_Owner)
+	service_timer_fire(&copied, (^NS.Timer)(&timer_fake.timer_handle))
+	service_timer_fire(&owner, nil) // not the sender this owner holds
+	testing.expect_value(t, probe.ticks, 1)
+
+	// Parking and waking move only the next date: the interval and the timer stay.
+	for bad in ([3]f64{-1, math.inf_f64(1), math.nan_f64()}) {
+		testing.expect_value(t, timer_set_next(&owner, bad), Timer_Error.Invalid_Argument)
+	}
+	testing.expect_value(t, timer_set_next(&owner, 1e9), Timer_Error.None)
+	testing.expect_value(t, timer_set_next(&owner, 0), Timer_Error.None)
+	timer_fake.fail_date = true
+	testing.expect_value(t, timer_set_next(&owner, 5), Timer_Error.Native)
+	timer_fake.fail_date = false
+	testing.expect_value(t, timer_fake.moves, 2) // the failed date moved nothing
+	testing.expect_value(t, timer_fake.delay, 0)
+	testing.expect_value(t, timer_fake.schedules, 1)
+	testing.expect_value(t, timer_fake.interval, 0.25)
+	timer_fake.off_main = true
+	testing.expect_value(t, timer_set_next(&owner, 1), Timer_Error.Not_Main_Thread)
+	testing.expect_value(t, timer_release(&owner), Timer_Error.Not_Main_Thread)
+	timer_invalidate(&owner)
+	testing.expect(t, !timer_active(&owner))
+	timer_fake.off_main = false
+	testing.expect(t, timer_active(&owner), "an off-main call changed the owner")
+
+	// Invalidated in the tick: release is refused until the callback unwound.
+	probe.stop = true
+	fire()
+	testing.expect_value(t, probe.ticks, 2)
+	testing.expect_value(t, probe.released_in_tick, Timer_Error.Busy)
+	testing.expect_value(t, timer_fake.timer_drops, 0)
+	testing.expect_value(t, timer_fake.block_drops, 1)
+	testing.expect(t, !timer_active(&owner))
+	fire() // suppressed
+	testing.expect_value(t, probe.ticks, 2)
+	testing.expect_value(t, timer_set_next(&owner, 0), Timer_Error.Not_Active)
+	testing.expect_value(t, timer_start(&owner, 1, timer_probe_tick, &probe), Timer_Error.Already_Started)
+	timer_invalidate(&owner)
+	testing.expect_value(t, timer_release(&owner), Timer_Error.None)
+	testing.expect_value(t, timer_release(&owner), Timer_Error.None)
+	testing.expect_value(t, timer_fake.invalidations, 1)
+	testing.expect_value(t, timer_fake.timer_drops, 1)
+	testing.expect_value(t, timer_fake.block_drops, 2)
+	fire()
+	testing.expect_value(t, probe.ticks, 2)
+
+	// The released owner starts again, here in the common modes.
+	probe.stop = false
+	testing.expect_value(t, timer_start(&owner, 2, timer_probe_tick, &probe, true), Timer_Error.None)
+	testing.expect(t, timer_fake.common)
+	fire()
+	testing.expect_value(t, probe.ticks, 3)
+	testing.expect_value(t, timer_release(&owner), Timer_Error.None)
+	testing.expect_value(t, timer_fake.timer_drops, 2)
+	testing.expect_value(t, timer_fake.block_drops, 3)
+
+	// Without the fake, a thread that is not the main one is refused before any native call.
+	timer_ops_seam = nil
+	got: Timer_Error
+	// lifetime: `got` outlives the worker, which is joined before it is read.
+	worker := thread.create_and_start_with_poly_data(&got, proc(out: ^Timer_Error) {
+		local: Service_Timer
+		out^ = timer_start(&local, 1, timer_probe_tick, nil)
+	})
+	if testing.expect(t, worker != nil) {
+		thread.destroy(worker)
+		testing.expect_value(t, got, Timer_Error.Not_Main_Thread)
+	}
+}
+
 @(test)
 unattended_fake_session_never_fronts :: proc(t: ^testing.T) {
 	f: Fake
@@ -228,6 +400,7 @@ unattended_fake_session_never_fronts :: proc(t: ^testing.T) {
 	testing.expect_value(t, f.counts[.Front], 0)
 	testing.expect_value(t, window_frame_cycle(w), Frame_Outcome.Submitted)
 	expect_observer_checks_the_thread_first(t, &f, w)
+	expect_service_timer(t)
 	testing.expect(t, finish(w))
 	testing.expect_value(t, f.counts[.Front], 0)
 	testing.expect_value(t, f.counts[.Run_Loop], 0)

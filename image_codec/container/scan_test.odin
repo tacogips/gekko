@@ -262,6 +262,29 @@ scan_webp_frames_need_an_image :: proc(t: ^testing.T) {
 	}
 }
 
+// A still lossy image under a VP8X canvas: bytes 44 and 46 are the low bytes of the VP8 axes,
+// 45 and 47 the high bytes (the top two bits of each are the scale).
+@(test)
+scan_webp_still_lossy_axes :: proc(t: ^testing.T) {
+	still := [48]u8{
+		0 = 'R', 1 = 'I', 2 = 'F', 3 = 'F', 4 = 40, 8 = 'W', 9 = 'E', 10 = 'B', 11 = 'P',
+		12 = 'V', 13 = 'P', 14 = '8', 15 = 'X', 16 = 10, 24 = 4, 27 = 2,
+		30 = 'V', 31 = 'P', 32 = '8', 33 = ' ', 34 = 10, 41 = 0x9D, 42 = 1, 43 = 0x2A,
+	}
+	for dims in ([5][2]u16{{0, 3}, {5, 0}, {0, 0}, {0x4000, 3}, {5, 0x8000}}) {
+		still[44], still[45] = u8(dims[0]), u8(dims[0] >> 8)
+		still[46], still[47] = u8(dims[1]), u8(dims[1] >> 8)
+		_, e := scan(still[:])
+		testing.expectf(t, e == .Malformed, "still VP8 %dx%d: %v", dims[0], dims[1], e)
+	}
+	still[44], still[45], still[46], still[47] = 5, 0, 3, 0
+	s, e := scan(still[:])
+	testing.expect_value(t, e, Error.None)
+	testing.expect_value(t, s.format, Format.WebP)
+	testing.expect_value(t, [2]u32{s.width, s.height}, [2]u32{5, 3})
+	testing.expect_value(t, s.end, 48)
+}
+
 @(private = "file")
 Tag_Entry :: struct {
 	tag, kind: u16,

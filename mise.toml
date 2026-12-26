@@ -378,9 +378,12 @@ production_deps popup --forbid gpu --forbid metal --forbid window --forbid ui --
 production_deps popup/consumer --require popup --forbid gpu --forbid metal --forbid window --forbid ui --forbid bridge --forbid text
 production_deps tests/draw_helpers/consumer --require window --require shapes --require popup --require accessibility --forbid bridge --forbid scene_paint --forbid gputest
 production_deps tests/motion/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui --forbid popup
+production_deps spawn_attrs --forbid metal --forbid gpu --forbid window --forbid ui --forbid text --forbid bridge --forbid ime
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -out:"$out/test"
+# Scripted setter and cleanup failures of the spawn-attribute owner.
+odin test spawn_attrs -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/spawn-test"
 '''
 
 [tasks."bench:quad-pair"]
