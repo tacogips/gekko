@@ -29,10 +29,11 @@ windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
 depends = ["builds:prepare"]
+# Published by a rename and only when an input changed: overwriting a running image in place gets it killed on macOS.
 run = [
   "mkdir -p .raven",
-  "odin build vendor/raven/cli -out:.raven/raven",
-  ".raven/raven self-link .raven",
+  "python3 -B scripts/build_once.py --out .raven/raven --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}",
+  "for x in raven-ir raven-lean raven-quint; do [ .raven/$x -ef .raven/raven ] || { .raven/raven self-link .raven; break; }; done",
 ]
 
 [tasks."test:metal"]
