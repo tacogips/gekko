@@ -15,6 +15,8 @@ package main
 //   --scenario singleton   an incompatible existing singleton is rejected unchanged; after the
 //                          client makes it Accessory the same call succeeds
 //   --scenario failure     draw rejection and init rejection, each followed by a clean session
+//   --scenario refusal     one reading with the policy set to Prohibited is refused and says so
+//   --scenario load        five seconds of drawing with repeated readings; any refusal is printed
 //   --scenario stall       a session that never requests or closes fails with Stalled in about
 //                          five seconds, then a clean session follows
 //
@@ -26,6 +28,7 @@ import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import "core:time"
 import gm "../../../metal"
 import window "../../../window"
@@ -43,6 +46,8 @@ Scenario :: enum {
 	Stall,
 	Service,
 	Service_Dropped,
+	Refusal,
+	Load,
 }
 
 Color :: [3]f64
@@ -98,10 +103,18 @@ expect :: proc(cond: bool, what: string, args: ..any) {
 
 // Process and window state: accessory, inactive, no key or visible window, not running.
 g_check_inert := true // the singleton scenario deliberately starts with a non-accessory application
+g_samples, g_refused: int // readings made by inert
 
 inert :: proc(s: ^Session, where_: string) {
 	if g_check_inert {
-		expect(!window.unattended_app_exists() || window.unattended_process_inert(), "process not inert at %s", where_)
+		facts := window.unattended_process_facts() // one reading for the decision and its message
+		ok := !facts.exists || window.unattended_facts_inert(facts)
+		g_samples += 1
+		if !ok {
+			g_refused += 1
+		}
+		text: [256]u8
+		expect(ok, "process not inert at %s: %s", where_, window.unattended_facts_text(text[:], facts))
 	}
 	if s != nil && s.w != nil {
 		st := window.unattended_window_state(s.w)
@@ -596,6 +609,88 @@ scenario_service_dropped :: proc() {
 	fmt.printfln("DROPPED failure=%v committed=%d draws=%d calls=%d seconds=%.2f", res.failure, s.committed, s.draws, v.calls, elapsed)
 }
 
+// ---- refused facts ------------------------------------------------------------------------
+
+POLICY_PROHIBITED :: 2
+LOAD_NS :: 5_000_000_000
+LOAD_READINGS :: 20 // per service call
+
+h_refusal_service :: proc(w: ^window.Window, user: rawptr) {
+	v := (^Svc)(user)
+	v.calls += 1
+	if v.close_called {
+		return
+	}
+	app := AK.Application.sharedApplication()
+	g_check_inert = false
+	intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(POLICY_PROHIBITED))
+	facts := window.unattended_process_facts()
+	intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(POLICY_ACCESSORY))
+	g_check_inert = true
+	text: [256]u8
+	line := window.unattended_facts_text(text[:], facts)
+	expect(facts.exists && facts.policy == POLICY_PROHIBITED, "prohibited reading: %s", line)
+	expect(!facts.active && !facts.running && !facts.key_window && facts.visible_windows == 0, "other facts: %s", line)
+	expect(!window.unattended_facts_inert(facts), "a prohibited reading was accepted: %s", line)
+	expect(strings.contains(line, "policy=2 "), "text: %s", line)
+	expect(window.unattended_process_inert(), "not inert after the policy was restored")
+	fmt.printfln("REFUSAL %s", line)
+	inert(&v.base, "after refusal")
+	v.close_called = true
+	window.request_close(w)
+}
+
+scenario_refusal :: proc() {
+	v: Svc
+	v.base.plan = Plan{label = "refusal", frames = 1, colors = {GREEN, GREEN}}
+	h := svc_hooks(false)
+	h.draw = h_draw
+	h.unattended_service = h_refusal_service
+	res := window.run(config("refusal"), h, &v)
+	inert(nil, "after refusal return")
+	expect(res.failure == .None && v.close_called, "refusal session: %v (%s)", res.failure, window.result_diag(&res))
+	expect(v.base.closes == 1, "refusal closes %d", v.base.closes)
+}
+
+Load :: struct {
+	base:  Svc, // first field: the shared session hooks take it
+	start: time.Tick,
+}
+
+h_load_service :: proc(w: ^window.Window, user: rawptr) {
+	l := (^Load)(user)
+	v := &l.base
+	if v.close_called {
+		return
+	}
+	for _ in 0 ..< LOAD_READINGS {
+		inert(&v.base, "service")
+	}
+	if i64(time.tick_since(l.start)) >= LOAD_NS {
+		v.close_called = true
+		window.request_close(w)
+		return
+	}
+	snap := window.gpu_snapshot(w)
+	if snap.finished == snap.submitted && int(snap.submitted) == v.base.committed {
+		window.request_display(w) // keeps submitting, so the stall bound stays away
+	}
+}
+
+scenario_load :: proc() {
+	l := Load{start = time.tick_now()}
+	l.base.base.plan = Plan{label = "load", colors = {GREEN, GREEN}}
+	h := svc_hooks(false)
+	h.draw = h_draw
+	h.unattended_service = h_load_service
+	res := window.run(config("load"), h, &l)
+	s := &l.base.base
+	inert(nil, "after load return")
+	expect(res.failure == .None && l.base.close_called, "load session: %v (%s)", res.failure, window.result_diag(&res))
+	expect(s.closes == 1 && res.gpu.finished == res.gpu.submitted, "load teardown")
+	fmt.printfln("LOAD samples=%d refused=%d", g_samples, g_refused)
+}
+
 parse_scenario :: proc(name: string) -> (Scenario, bool) {
 	switch name {
 	case "service":
@@ -612,13 +707,17 @@ parse_scenario :: proc(name: string) -> (Scenario, bool) {
 		return .Failure, true
 	case "stall":
 		return .Stall, true
+	case "refusal":
+		return .Refusal, true
+	case "load":
+		return .Load, true
 	}
 	return {}, false
 }
 
 main :: proc() {
 	if len(os.args) != 3 || os.args[1] != "--scenario" {
-		fmt.eprintfln("usage: %s --scenario sequence|invalid|singleton|failure|stall|service|service-dropped", os.args[0])
+		fmt.eprintfln("usage: %s --scenario sequence|invalid|singleton|failure|stall|service|service-dropped|refusal|load", os.args[0])
 		os.exit(2)
 	}
 	sc, valid := parse_scenario(os.args[2])
@@ -645,6 +744,10 @@ main :: proc() {
 		scenario_service()
 	case .Service_Dropped:
 		scenario_service_dropped()
+	case .Refusal:
+		scenario_refusal()
+	case .Load:
+		scenario_load()
 	}
 	free_all(context.temp_allocator)
 	leaked := len(track.allocation_map) + len(track.bad_free_array)

@@ -2,7 +2,7 @@
 project = "gekko"
 suite = "test"
 # Added by --all.
-extra = ["verify:scene", "verify:unattended-window", "verify:resident-unattended", "verify:dialogs",
+extra = ["verify:scene", "verify:resident-unattended", "verify:dialogs",
          "verify:picking", "verify:accessibility"]
 # Their files under .raven are used by every dependant.
 producers = ["builds:prepare", "build:raven"]

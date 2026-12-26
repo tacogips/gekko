@@ -132,6 +132,8 @@ Rdu :: struct {
 	entry_epoch: u64,
 	last_sub:    u32, // submissions seen by the progress clock of this attempt
 	progress:    time.Tick, // last submission, or attempt start
+	refused:     Unattended_Process_Facts, // the first refused reading of the scope
+	refusal:     bool, // `refused` is set
 }
 
 rdu_class :: proc(d: ^Driver) -> Rdu_Class {
@@ -151,7 +153,12 @@ rdu_latch :: proc(d: ^Driver, op: Rdu_Op) {
 	n, fx, out := rdu_decide(d.u.latch, op, rdu_class(d), false, .None)
 	d.u.latch = n
 	if .Stop_Failed in fx {
-		window_fail(&d.w, out, "unattended resident scope failed")
+		msg := "unattended resident scope failed"
+		buf: [DIAG_CAPACITY]u8 // window_fail copies the message
+		if op == .Violate && d.u.refusal {
+			msg = unattended_facts_text(buf[:], d.u.refused)
+		}
+		window_fail(&d.w, out, msg)
 		rd_observe(d)
 	}
 	if n.quit {
@@ -175,7 +182,14 @@ rdu_verify :: proc(d: ^Driver) -> bool {
 	if !d.u.real {
 		return true
 	}
-	if unattended_forbidden_count() != d.u.forb0 || !unattended_process_inert() {
+	if unattended_forbidden_count() != d.u.forb0 {
+		return false
+	}
+	facts := unattended_process_facts()
+	if !unattended_facts_inert(facts) {
+		if !d.u.refusal {
+			d.u.refused, d.u.refusal = facts, true
+		}
 		return false
 	}
 	if !rdu_bound(d) {
@@ -194,6 +208,13 @@ rdu_verify :: proc(d: ^Driver) -> bool {
 rdu_check :: proc(d: ^Driver) {
 	if d.u.on && !d.u.latch.quit && !rdu_verify(d) {
 		rdu_latch(d, .Violate)
+	}
+}
+
+// A scope that failed on a refused reading says what that reading saw.
+rdu_describe :: proc(d: ^Driver, r: ^Result) {
+	if d.u.refusal && r.failure == .Bad_Config && r.diag_len == 0 {
+		r.diag_len = len(unattended_facts_text(r.diag[:], d.u.refused))
 	}
 }
 
@@ -274,6 +295,7 @@ rdu_deliver_ended :: proc(d: ^Driver) {
 	rdu_check(d)
 	_, _, out := rdu_decide(d.u.latch, .Final, .Ended, false, d.ended_res.failure)
 	d.ended_res.failure = out
+	rdu_describe(d, &d.ended_res)
 	ev := Resident_Event{phase = .Ended, attempt = d.rs.epoch, result = d.ended_res}
 	req: Resident_Request
 	{
@@ -303,6 +325,7 @@ rdu_result :: proc(d: ^Driver) -> Result {
 	}
 	_, _, out := rdu_decide(d.u.latch, .Final, .Ended, false, r.failure)
 	r.failure = out
+	rdu_describe(d, &r)
 	return r
 }
 
@@ -340,9 +363,13 @@ run_resident_unattended :: proc(
 		run_release()
 		return Result{failure = f}
 	}
-	if !unattended_process_inert() {
+	// Entering a scope stays as strict as choosing the singleton, whatever an observation accepts.
+	facts := unattended_process_facts()
+	if unattended_singleton_decide(unattended_singleton_probe(facts)) != .Reuse {
 		run_release()
-		return Result{failure = .Bad_Config}
+		refused := Result{failure = .Bad_Config}
+		refused.diag_len = len(unattended_facts_text(refused.diag[:], facts))
+		return refused
 	}
 	d := new(Driver, runtime.heap_allocator())
 	if d == nil {

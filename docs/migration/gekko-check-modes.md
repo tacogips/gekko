@@ -105,7 +105,7 @@ Keep each file's constant name, keys and flags (`debug`, `checked`, `none`).
 | `verify:file-sheet` | yes | none | none, speed | `tests/file_sheet/check.py` |
 | `verify:resident-window` | yes | none | none, speed | `tests/resident_window/check.py` |
 | `verify:unattended-status-item` | yes | none | none, speed | `tests/unattended_status_item/check.py` |
-| `verify:unattended-window` | no | none | none, speed | `tests/unattended_window/check.py` |
+| `verify:unattended-window` | yes | none | none, speed | `tests/unattended_window/check.py` |
 | `verify:resident-unattended` | no | none | none, speed | `tests/resident_unattended/check.py` |
 | `verify:dialogs` | no | none | none, speed | `tests/dialogs/check.py` |
 

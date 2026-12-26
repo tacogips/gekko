@@ -68,6 +68,7 @@ UNIT_TESTS = [
     "rdu_live_exhaustion_drains_and_ends_once_failed", "rdu_turn_bound_exhausts_live_scope",
     "rdu_refused_config_ends_once_with_bad_config", "rdu_quarantine_retains_everything_and_ends_failed",
     "rdu_late_clean_close_after_stall_fails_stalled", "rdu_reopen_after_init_rejection_is_clean",
+    "rdu_refused_facts_reach_the_result",
 ]
 REQUIRED_THEOREMS = [
     "exhaust_never_clean", "violate_never_clean", "quarantine_never_clean", "first_failure_kept",
@@ -248,7 +249,8 @@ def gate_hygiene(h):
             raise Gate(f"window/{name}: imports a renderer or toolkit package")
     entry = (REPO / "window" / "resident_unattended.odin").read_text()
     for needle in ("run_resident_unattended ::", "run_claim()", "ak_unattended_preflight(&unattended_backend)",
-                   "unattended_process_inert()", "ak_unattended_turn(w,", "rdu_decide ::", "rdu_scope_expired ::"):
+                   "unattended_process_facts()", "unattended_singleton_decide(",
+                   "ak_unattended_turn(w,", "rdu_decide ::", "rdu_scope_expired ::"):
         if needle not in entry:
             raise Gate(f"window/resident_unattended.odin: missing {needle!r}")
     driver = (REPO / "window" / "resident_driver.odin").read_text()

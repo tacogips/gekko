@@ -118,7 +118,7 @@ Odin change is needed, and none should be invented.
 ```toml
 project = "gekko"                 # name in the shared store
 suite = "test"                    # its depends are the suite
-extra = ["verify:scene", "verify:unattended-window", "verify:resident-unattended",
+extra = ["verify:scene", "verify:resident-unattended",
          "verify:dialogs", "verify:picking", "verify:accessibility"]   # added by --all
 producers = ["builds:prepare", "build:raven"]   # leave files that every dependant uses (5.4)
 containers = ["tests", "scripts", "docs", "docs/migration", ".agents", ".agents/skills",

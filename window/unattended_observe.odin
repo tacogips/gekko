@@ -7,6 +7,7 @@ package window
 import "base:intrinsics"
 import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
 
 Unattended_Target :: struct {
 	path:           Present_Path,
@@ -59,16 +60,46 @@ unattended_window_state :: proc(w: ^Window) -> Unattended_Window_State {
 	}
 }
 
+// Reads every fact once, in one call on the main thread, and changes nothing. Never creates
+// NSApp. The policy is a LaunchServices query; the other facts are AppKit's own state.
+unattended_process_facts :: proc() -> Unattended_Process_Facts {
+	return unattended_facts_of(existing_app())
+}
+
+// lifetime: app and its windows are borrowed for this call; class names are copied.
+@(private)
+unattended_facts_of :: proc(app: ^NS.Object) -> (f: Unattended_Process_Facts) {
+	if app == nil {
+		return
+	}
+	f.exists = true
+	f.policy = int(intrinsics.objc_send(NS.Integer, app, "activationPolicy"))
+	f.active = intrinsics.objc_send(bool, app, "isActive")
+	f.running = intrinsics.objc_send(bool, app, "isRunning")
+	f.key_window = intrinsics.objc_send(^NS.Object, app, "keyWindow") != nil
+	list := intrinsics.objc_send(^NS.Object, app, "windows")
+	if list == nil {
+		return
+	}
+	f.windows = int(intrinsics.objc_send(NS.UInteger, list, "count"))
+	for i in 0 ..< f.windows {
+		win := intrinsics.objc_send(^NS.Object, list, "objectAtIndex:", NS.UInteger(i))
+		if win == nil || !intrinsics.objc_send(bool, win, "isVisible") {
+			continue
+		}
+		if f.visible_windows < UNATTENDED_FACT_CLASSES {
+			c := &f.visible_classes[f.visible_windows]
+			c.len = copy(c.bytes[:], string(ObjC.object_getClassName((ObjC.id)(win))))
+		}
+		f.visible_windows += 1
+	}
+	return
+}
+
 // True when NSApp exists, is Accessory and inactive, runs no loop, and has no key or
 // visible window. False when NSApp does not exist yet. Process state only.
 unattended_process_inert :: proc() -> bool {
-	app := existing_app()
-	if app == nil {
-		return false
-	}
-	return intrinsics.objc_send(NS.Integer, app, "activationPolicy") == NS.Integer(RESIDENT_POLICY_ACCESSORY) &&
-		!intrinsics.objc_send(bool, app, "isActive") && !intrinsics.objc_send(bool, app, "isRunning") &&
-		intrinsics.objc_send(^NS.Object, app, "keyWindow") == nil && !app_any_visible_window(app)
+	return unattended_facts_inert(unattended_process_facts())
 }
 
 // Whether the NSApp singleton exists (never creates it).

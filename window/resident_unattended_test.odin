@@ -4,6 +4,7 @@ package window
 // Windowless tests of the unattended resident entry (resident_unattended.odin): pure
 // decisions, refusals, and the scope driver on the fake backend. No AppKit, window or GPU.
 
+import "core:strings"
 import "core:testing"
 import "core:time"
 
@@ -320,6 +321,49 @@ rdu_reopen_after_init_rejection_is_clean :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.p.closes, 2)
 	testing.expect_value(t, s.d.rs.starts, 2)
 	testing.expect_value(t, s.d.rs.epoch, 2)
+}
+
+@(test)
+rdu_refused_facts_reach_the_result :: proc(t: ^testing.T) {
+	violate :: proc(s: ^Rdu_Scn) {
+		if s.step < 2 { // step 2: a violation that no reading explains
+			s.d.u.refused = {exists = true, policy = 2}
+			s.d.u.refusal = true
+		}
+		rdu_latch(&s.d, .Violate)
+	}
+	for step in 0 ..< 3 { // Idle, Live, Live without a refused reading
+		s: Rdu_Scn
+		defer fake_destroy(&s.f)
+		s.step = step
+		script :: proc(s: ^Rdu_Scn, ev: Resident_Event) -> Resident_Request {
+			#partial switch ev.phase {
+			case .Idle:
+				if s.step == 0 {
+					violate(s)
+					return {}
+				}
+				return rdu_scn_open(s)
+			case .Live:
+				if !s.d.u.latch.quit {
+					violate(s)
+				}
+			}
+			return {}
+		}
+		r := rdu_scn_run(&s, script)
+		testing.expect_value(t, r.failure, Failure.Bad_Config)
+		testing.expect_value(t, s.ended, 0 if step == 0 else 1)
+		text := result_diag(&r)
+		if step == 2 {
+			testing.expect_value(t, text, "unattended resident scope failed")
+		} else {
+			testing.expect(t, strings.contains(text, "policy=2 "), text)
+		}
+		if step == 1 {
+			testing.expect(t, strings.contains(result_diag(&s.ended_r), "policy=2 "), result_diag(&s.ended_r))
+		}
+	}
 }
 
 // ---- ordering across clean reopen cycles ----------------------------------------------------

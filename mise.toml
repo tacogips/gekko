@@ -157,7 +157,7 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -254,7 +254,7 @@ depends = ["build:raven"]
 run = "python -B tests/resident_window/check.py"
 
 [tasks."verify:unattended-window"]
-description = "Verify Config.unattended: no ordering, activation or focus, real Metal frames, Lean and Quint replay (ten-minute limit)"
+description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (ten-minute limit)"
 depends = ["build:raven"]
 run = "python -B tests/unattended_window/check.py"
 

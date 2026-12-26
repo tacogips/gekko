@@ -129,8 +129,9 @@ path_name :: proc(p: window.Present_Path) -> string {
 // One ordered boundary witness with the actual process and window probes at this instant.
 witness :: proc(kind: string, attempt: u64, owner: int, w: ^window.Window) {
 	g_seq += 1
-	exists := window.unattended_app_exists()
-	inert := exists && window.unattended_process_inert()
+	facts := window.unattended_process_facts() // one reading for the witness and its message
+	exists := facts.exists
+	inert := window.unattended_facts_inert(facts)
 	st := window.unattended_window_state(w)
 	d := window.unattended_dispatch_state(w)
 	tg := window.unattended_target(w)
@@ -145,7 +146,8 @@ witness :: proc(kind: string, attempt: u64, owner: int, w: ^window.Window) {
 		snap.submitted, snap.finished, snap.completed, snap.failed,
 	)
 	if g_check_inert {
-		expect(!exists || inert, "process not inert at %s", kind)
+		text: [256]u8
+		expect(!exists || inert, "process not inert at %s: %s", kind, window.unattended_facts_text(text[:], facts))
 	}
 	expect(!st.key && !st.main && !st.visible, "window key=%v main=%v visible=%v at %s", st.key, st.main, st.visible, kind)
 	expect(window.unattended_forbidden_count() == 0, "forbidden call recorded at %s", kind)

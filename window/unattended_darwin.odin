@@ -64,21 +64,6 @@ run_unattended :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 
 // ---- application singleton ---------------------------------------------------------
 
-app_any_visible_window :: proc(app: ^NS.Object) -> bool {
-	arr := intrinsics.objc_send(^NS.Object, app, "windows")
-	if arr == nil {
-		return false
-	}
-	n := int(intrinsics.objc_send(NS.UInteger, arr, "count"))
-	for i in 0 ..< n {
-		win := intrinsics.objc_send(^NS.Object, arr, "objectAtIndex:", NS.UInteger(i))
-		if win != nil && intrinsics.objc_send(bool, win, "isVisible") {
-			return true
-		}
-	}
-	return false
-}
-
 // Inspects NSApp without creating it. Creates it, establishes verified Accessory policy
 // and never finishes launching only for a fresh process. Incompatible state is rejected
 // unchanged.
@@ -87,17 +72,7 @@ ak_unattended_preflight :: proc(b: ^Backend) -> Failure {
 		return .Not_Main_Thread
 	}
 	app := existing_app()
-	probe: Singleton_Probe
-	if app != nil {
-		probe = Singleton_Probe {
-			exists         = true,
-			accessory      = intrinsics.objc_send(NS.Integer, app, "activationPolicy") == NS.Integer(RESIDENT_POLICY_ACCESSORY),
-			active         = intrinsics.objc_send(bool, app, "isActive"),
-			running        = intrinsics.objc_send(bool, app, "isRunning"),
-			key_window     = intrinsics.objc_send(^NS.Object, app, "keyWindow") != nil,
-			visible_window = app_any_visible_window(app),
-		}
-	}
+	probe := unattended_singleton_probe(unattended_facts_of(app))
 	switch unattended_singleton_decide(probe) {
 	case .Reject_Nested:
 		return .Nested_Run

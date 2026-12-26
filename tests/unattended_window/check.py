@@ -17,9 +17,11 @@ Gates, in order (missing evidence is a failure, never a skip):
                separate consumer, every column compared per row, each selected mode
   native       the importing native consumer in fresh processes, each selected mode, with
                MTL_DEBUG_LAYER=1 and validation: sequences, invalid configurations, singleton, injected
-               failure with clean reuse, the five-second stall bound
+               failure with clean reuse, the five-second stall bound, one refused reading with the
+               policy set to Prohibited, and two concurrent five-second load sessions without a refusal
   controls     a false Lean theorem and an ITF trace with one flipped front expectation must fail,
-               the latter at its row and field, after the unflipped trace passed
+               the latter at its row and field, after the unflipped trace passed; nine source mutations of
+               the process-facts reading and decisions must each fail exactly the named tests (two workers)
 
 Every child is a direct, supervised child with a timeout (60 s per native process, ten minutes for
 the whole task). Evidence (argv, exit status, timeout, complete log) lives in a unique
@@ -38,7 +40,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -62,6 +66,8 @@ UNIT_TESTS = [
     "unattended_model_stop_with_debt_blocks_cleanup", "unattended_model_stall_fails_never_closes_cleanly",
     "unattended_service_eligibility_exclusions", "unattended_service_model_polls_make_no_progress",
     "unattended_service_polling_then_stall",
+    "unattended_facts_truth_table", "unattended_facts_singleton_stays_strict",
+    "unattended_facts_come_from_one_reading",
 ]
 REQUIRED_THEOREMS = [
     "draw_sound", "waiting_never_draws", "reentry_never_draws", "stopped_exits", "stall_beats_draw",
@@ -147,20 +153,23 @@ class Harness:
         self.env = dict(os.environ, TMPDIR=str(self.tmp), TMP=str(self.tmp), TEMP=str(self.tmp))
         self.native_env = dict(self.env, HOME=str(self.home), CFFIXED_USER_HOME=str(self.home), MTL_DEBUG_LAYER="1")
         self.count = 0
+        self.lock = threading.Lock()
 
     def note(self, line):
         self.summary.append(line)
         print(line, flush=True)
 
-    def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, stdout_to=None):
+    def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, stdout_to=None, cwd=None):
         remaining = TASK_LIMIT - (time.time() - self.started)
         if remaining <= 0:
             raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
         timeout = min(timeout, remaining)
-        self.count += 1
-        log = self.logs / f"{self.count:03d}-{name}.log"
+        with self.lock:
+            self.count += 1
+            number = self.count
+        log = self.logs / f"{number:03d}-{name}.log"
         start = time.time()
-        proc = subprocess.Popen(argv, cwd=REPO, env=env or self.env, stdout=subprocess.PIPE,
+        proc = subprocess.Popen(argv, cwd=cwd or REPO, env=env or self.env, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True)
         try:
             so, se = proc.communicate(timeout=timeout)
@@ -197,13 +206,15 @@ def gate_tools(h):
 
 
 def gate_hygiene(h):
-    for name in ("unattended.odin", "unattended_darwin.odin", "unattended_observe.odin"):
+    for name in ("unattended.odin", "unattended_darwin.odin", "unattended_observe.odin", "unattended_facts.odin"):
         text = (REPO / "window" / name).read_text()
         for token in FORBIDDEN_CALLS:
             if token in text:
                 raise Gate(f"window/{name}: forbidden call {token!r}")
         if re.search(r"/(?:tmp|private|Users|Volumes)/", text):
             raise Gate(f"window/{name}: machine-specific absolute path")
+    if (REPO / "window" / "unattended_observe.odin").read_text().count('"activationPolicy"') != 1:
+        raise Gate("the observation must ask for the activation policy once")
     backend = (REPO / "window" / "unattended_darwin.odin").read_text()
     if backend.count("unattended_forbidden_hit()") < 1 or "ak_unattended_front" not in backend:
         raise Gate("the forbidden front entry is not instrumented")
@@ -344,7 +355,30 @@ def gate_replay(h, files, rand):
 SESSION = re.compile(r"^SESSION (\S+) frames=(\d+) committed=(\d+) .* path=(\w+) gpu=(\d+)/(\d+)/(\d+) failure=(\w+) closes=(\d+)$",
                      re.M)
 CONSUMER = re.compile(r"^CONSUMER scenario=([\w-]+) ok=(\w+) checks=(\d+) failed=(\d+)$", re.M)
-SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped"]
+SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped", "refusal"]
+REFUSAL = re.compile(r"^REFUSAL exists=true policy=2 active=false running=false key=false windows=\d+ visible=0 "
+                     r"classes=\[\]$", re.M)
+LOAD = re.compile(r"^LOAD samples=(\d+) refused=(\d+)$", re.M)
+
+
+def consumer_ok(o, scenario):
+    m = CONSUMER.search(o)
+    return bool(m) and m.group(1) == scenario and m.group(2) == "true" and int(m.group(4)) == 0 and int(m.group(3)) >= 10
+
+
+def native_load(h, mode, binary):
+    """Two concurrent hidden sessions; any refused reading fails and its facts are in the log."""
+    def one(n):
+        o, _ = h.run(f"native-load{n}-{mode}", [str(binary), "--scenario", "load"], env=h.native_env,
+                     timeout=NATIVE_TIMEOUT)
+        return o
+    with ThreadPoolExecutor(2) as pool:
+        outputs = list(pool.map(one, (1, 2)))
+    for n, o in enumerate(outputs, 1):
+        m = LOAD.search(o)
+        if not consumer_ok(o, "load") or not m or int(m.group(1)) < 1000 or int(m.group(2)) != 0:
+            raise Gate(f"native load {n} ({mode}): {m.group(0) if m else 'no LOAD line'}")
+        h.notes[f"load{n}_{mode}"] = int(m.group(1))
 
 
 def gate_native(h):
@@ -354,8 +388,7 @@ def gate_native(h):
         for sc in SCENARIOS:
             o, _ = h.run(f"native-{sc}-{mode}", [str(binary), "--scenario", sc], env=h.native_env,
                          timeout=NATIVE_TIMEOUT)
-            m = CONSUMER.search(o)
-            if not m or m.group(1) != sc or m.group(2) != "true" or int(m.group(4)) != 0 or int(m.group(3)) < 10:
+            if not consumer_ok(o, sc):
                 raise Gate(f"native {sc} ({mode}): no passing CONSUMER line with checks")
             sessions = SESSION.findall(o)
             if sc == "sequence":
@@ -386,6 +419,9 @@ def gate_native(h):
                 st = re.search(r"^STALL seconds=([\d.]+)$", o, re.M)
                 if not st or not 4.5 <= float(st.group(1)) < 20:
                     raise Gate(f"native stall ({mode}): bound not observed")
+            if sc == "refusal" and not REFUSAL.search(o):
+                raise Gate(f"native refusal ({mode}): the refused facts were not reported")
+        native_load(h, mode, binary)
 
 
 def gate_controls(h, files, binaries):
@@ -411,6 +447,62 @@ def gate_controls(h, files, binaries):
     h.note(f"ok   control-flipped-front failed at step {row} field fr")
 
 
+# Mutation controls of the process facts: (name, file, anchor, replacement, tests that must fail).
+TABLE, STRICT, ONCE = UNIT_TESTS[-3:]
+FACTS, OBSERVE = "unattended_facts.odin", "unattended_observe.odin"
+READ_ACTIVE = "\tf.active = intrinsics.objc_send"
+MUTATIONS = [
+    ("pristine", FACTS, None, None, []),
+    ("exists", FACTS, "return f.exists && f.policy", "return f.policy", [TABLE]),
+    ("policy", FACTS, "f.exists && f.policy == UNATTENDED_POLICY_ACCESSORY && !f.active", "f.exists && !f.active",
+     [TABLE]),
+    ("prohibited", FACTS, "f.exists && f.policy == UNATTENDED_POLICY_ACCESSORY &&",
+     "f.exists && (f.policy == 1 || f.policy == 2) &&", [TABLE]),
+    ("active", FACTS, " && !f.active", "", [TABLE]),
+    ("running", FACTS, " && !f.running", "", [TABLE]),
+    ("key", FACTS, " && !f.key_window", "", [TABLE]),
+    ("visible", FACTS, " &&\n\t\tf.visible_windows == 0", "", [TABLE, ONCE]),
+    ("singleton", FACTS, "accessory      = f.policy == UNATTENDED_POLICY_ACCESSORY",
+     "accessory      = f.policy >= UNATTENDED_POLICY_ACCESSORY", [STRICT]),
+    ("reread", OBSERVE, READ_ACTIVE,
+     '\tf.policy = int(intrinsics.objc_send(NS.Integer, app, "activationPolicy"))\n' + READ_ACTIVE, [ONCE]),
+]
+STAGE_PACKAGES = ("window", "metal", "ime", "text", "paths")
+
+
+def mutation_control(h, mutation):
+    name, rel, old, new, failing = mutation
+    root = h.evidence / "controls" / f"facts-{name}"
+    root.mkdir(parents=True)
+    for package in STAGE_PACKAGES:
+        shutil.copytree(REPO / package, root / package, symlinks=True, ignore=shutil.ignore_patterns("*.o", "bin"))
+    (root / "vendor").symlink_to(REPO / "vendor", target_is_directory=True)
+    if old is not None:
+        target = root / "window" / rel
+        source = target.read_text()
+        if source.count(old) != 1:
+            raise Gate(f"control {name}: expected exactly one anchor in {rel}: {old!r}")
+        target.write_text(source.replace(old, new))
+    names = ",".join(f"window.{n}" for n in (TABLE, STRICT, ONCE))
+    o, e = h.run(f"control-facts-{name}", ["odin", "test", "window", "-vet", *MODES["checked"], *MEM,
+                                           "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+                                           f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/facts-{name}"],
+                 cwd=root, expect_fail=bool(failing))
+    text = re.sub(r"\x1b\[[0-9;]*m", "", o + e)
+    m = re.search(r"Finished (\d+) tests?", text)
+    if not m or int(m.group(1)) != 3:  # a compile error is a failed control
+        raise Gate(f"control {name}: the three tests did not run: {text[-300:]!r}")
+    seen = sorted(set(re.findall(r"window\.(unattended_facts_\w+)", text[m.end():])))
+    if seen != sorted(failing):
+        raise Gate(f"control {name}: failing tests {seen}, expected {sorted(failing)}")
+
+
+def gate_fact_controls(h):
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda m: mutation_control(h, m), MUTATIONS))
+    h.note(f"ok   fact-controls: pristine passes, {len(MUTATIONS) - 1} mutations fail their named tests")
+
+
 def finish(h, status, error=None):
     h.summary.append(f"RESULT {status}" + (f": {error}" if error else ""))
     h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
@@ -433,6 +525,7 @@ def main():
         binaries = gate_replay(h, files, rand)
         gate_native(h)
         gate_controls(h, files, binaries)
+        gate_fact_controls(h)
     except (Gate, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         finish(h, "FAIL", str(e))
         return 1
