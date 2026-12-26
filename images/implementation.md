@@ -26,8 +26,9 @@ for measured coverage and [review](review.md) for the independent audit.
 
 * **One shared check path.** `emit_draws` runs the whole `validate_draws` sequence first
   (`begin_check` then `check_draw` for every entry, including invisible and last ones) and
-  only then walks the draws a second time. The second pass calls the same `check_draw`, which
-  cannot fail on unchanged inputs, so no state or stats are touched on error.
+  only then walks the draws a second time. The second pass recomputes the pure `plan_draw`
+  alone: preflight already accepted the immutable sources, so no texture property is read again
+  and no state or stats are touched on error.
 * **Opaque identity guards.** `identity_guard` and `device_guard` take `rawptr` identities, so
   tests and Lean vectors drive every ordered combination without native objects. Production
   passes the real pipeline, encoder, target and device pointers.

@@ -73,7 +73,7 @@ IMPORTS = {
     "surface/geometry_test.odin": {"core:fmt", "core:os", "core:strings", "core:testing",
                                    "core:sys/darwin/Foundation"},
     "surface/surface_test.odin": {"base:intrinsics", "base:runtime", "core:math", "core:testing",
-                                  "core:thread", "core:time", "../gpu", "../metal", "core:sys/darwin/Foundation",
+                                  "core:time", "../gpu", "../metal", "core:sys/darwin/Foundation",
                                   "vendor:darwin/Metal"},
     "surface/consumer/import_test.odin": {"core:testing"},
     "surface/consumer/main.odin": {"base:intrinsics", "base:runtime", "core:fmt", "core:mem", "core:os",

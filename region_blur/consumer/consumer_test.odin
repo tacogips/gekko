@@ -40,17 +40,28 @@ recover_or_exit :: proc(t: ^testing.T, h: ^Host, loc := #caller_location) {
 	}
 }
 
-// A failure that was released completely.
-failed_clean :: proc(t: ^testing.T, faults: Faults, loc := #caller_location) -> Report {
+// Retention where the caller expects release: the failed expectation stands, and the host is
+// recovered or the process ends with it, so no report ever names a freed host.
+expect_released :: proc(t: ^testing.T, r: Report, loc := #caller_location) -> (released: bool) {
+	if !testing.expect(t, r.retained == nil, loc = loc) {
+		recover_or_exit(t, r.retained, loc)
+		return false
+	}
+	return true
+}
+
+// A failure that was released completely. Returns only the run's counts.
+failed_clean :: proc(t: ^testing.T, faults: Faults, loc := #caller_location) -> (counts: Counts) {
 	r := run(faults)
 	testing.expect(t, !r.ok, loc = loc)
 	testing.expect(t, exit_code(r) != 0, loc = loc)
-	if !testing.expect(t, r.retained == nil, loc = loc) {
-		recover_or_exit(t, r.retained, loc)
+	counts = r.counts
+	if !expect_released(t, r, loc) {
+		return
 	}
 	testing.expect_value(t, r.outstanding, 0, loc = loc)
-	balanced(t, r.counts, loc)
-	return r
+	balanced(t, counts, loc)
+	return
 }
 
 // A persistent failure keeps the owners live, also across a refused retry; once it clears, the
@@ -80,7 +91,9 @@ success_releases_everything_once :: proc(t: ^testing.T) {
 	r := run({})
 	testing.expect(t, r.ok)
 	testing.expect_value(t, exit_code(r), 0)
-	testing.expect(t, r.retained == nil)
+	if !expect_released(t, r) {
+		return
+	}
 	testing.expect_value(t, r.outstanding, 0)
 	testing.expect_value(t, r.counts.latches_made, 4)
 	testing.expect_value(t, r.counts.colors_made, 2)
@@ -91,16 +104,16 @@ success_releases_everything_once :: proc(t: ^testing.T) {
 
 @(test)
 second_latch_refusal_releases_the_first :: proc(t: ^testing.T) {
-	r := failed_clean(t, {second_latch = true})
-	testing.expect_value(t, r.counts.latches_made, 1)
+	c := failed_clean(t, {second_latch = true})
+	testing.expect_value(t, c.latches_made, 1)
 }
 
 @(test)
 destination_failure_settles_a_delayed_producer :: proc(t: ^testing.T) {
 	start := time.tick_now()
-	r := failed_clean(t, {producer_delay = 200 * time.Millisecond, destination = true})
+	c := failed_clean(t, {producer_delay = 200 * time.Millisecond, destination = true})
 	testing.expect(t, time.tick_since(start) >= 200 * time.Millisecond)
-	testing.expect_value(t, r.counts.latches_made, 2)
+	testing.expect_value(t, c.latches_made, 2)
 }
 
 @(test)
@@ -110,8 +123,8 @@ failed_presentation_completion_fails_the_run :: proc(t: ^testing.T) {
 
 @(test)
 color_failure_settles_the_producer :: proc(t: ^testing.T) {
-	r := failed_clean(t, {color = true})
-	testing.expect_value(t, r.counts.colors_made, 0)
+	c := failed_clean(t, {color = true})
+	testing.expect_value(t, c.colors_made, 0)
 }
 
 @(test)

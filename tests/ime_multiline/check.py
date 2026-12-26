@@ -26,6 +26,9 @@ def run(args, *, env=None, expected=0):
 
 def main():
     run([RAVEN, 'lean', 'prove', 'ime/Transaction.lean'])
+    receipts = run(['lean', '--run', 'ime/Transaction.lean'])
+    if receipts != Path('tests/ime_multiline/receipts.txt').read_text():
+        raise RuntimeError('tests/ime_multiline/receipts.txt differs from the Lean receipts')
     run([RAVEN, 'quint', 'check', MODEL])
     binary = OUT / 'ime-multiline-replay'
     run(['odin', 'build', 'ime/multiline_replay', '-out:' + str(binary)])

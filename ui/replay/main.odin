@@ -19,8 +19,9 @@ import "core:os"
 import q "../../vendor/raven/quint-odin"
 import ui ".."
 
-// Probe coordinates; every probe point is (c, c).
-COORD :: [7]f32{0, 1, 2, 3, 4, 5, 7}
+// Event points by argument. The model samples 0..6, all on the diagonal; 7 and 8 are
+// asymmetric and used only by check_asymmetric, so that swapped axes are visible.
+POINTS :: [9]ui.Point{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {7, 7}, {1, 2}, {5, 3}}
 VIEWPORT :: ui.Rect{0, 0, 6, 6}
 PROBE_DEFAULT :: ui.Point{3, 3}
 
@@ -138,21 +139,27 @@ begin_step :: proc(s: ^Sut, op: string, row: q.Row, lo, hi: i64) -> bool {
 }
 
 event_point :: proc(s: ^Sut) {
-	c := COORD
-	v := c[s.arg]
-	s.probe = ui.Point{v, v}
+	points := POINTS
+	s.probe = points[s.arg]
 }
 
-// A positional effect must carry exactly the event point.
+// Exactly Down, Move and Up are positional, whatever the effect claims, and each carries
+// both coordinates of the event point.
 check_points :: proc(s: ^Sut) -> bool {
+	ok := true
 	for i in 0 ..< s.fx.count {
 		e := s.fx.items[i]
-		if e.positional && e.point != s.probe {
-			fmt.eprintfln("effect %d carries point %v, event point %v", i, e.point, s.probe)
-			return false
+		positional := e.kind == .Down || e.kind == .Move || e.kind == .Up
+		if e.positional != positional {
+			fmt.eprintfln("  effect %d (%v) positional: expected %v, actual %v", i, e.kind, positional, e.positional)
+			ok = false
+		}
+		if positional && (e.point.x != s.probe.x || e.point.y != s.probe.y) {
+			fmt.eprintfln("  effect %d (%v) point: expected %v, actual %v", i, e.kind, s.probe, e.point)
+			ok = false
 		}
 	}
-	return true
+	return ok
 }
 
 destroy :: proc(s: ^Sut) {
@@ -176,24 +183,24 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 }
 
 act_down :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "down", row, 0, 6) {return false}
+	if !begin_step(s, "down", row, 0, 8) {return false}
 	event_point(s)
 	s.fx = ui.input_down(&s.w, s.probe)
-	return check_points(s)
+	return true
 }
 
 act_move :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "move", row, 0, 6) {return false}
+	if !begin_step(s, "move", row, 0, 8) {return false}
 	event_point(s)
 	s.fx = ui.input_move(&s.w, s.probe)
-	return check_points(s)
+	return true
 }
 
 act_up :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "up", row, 0, 6) {return false}
+	if !begin_step(s, "up", row, 0, 8) {return false}
 	event_point(s)
 	s.fx = ui.input_up(&s.w, s.probe)
-	return check_points(s)
+	return true
 }
 
 act_cancel :: proc(s: ^Sut, row: q.Row) -> bool {
@@ -291,12 +298,54 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	compare(&ok, row, "pcap", i64(s.pcap))
 	compare(&ok, row, "pfoc", i64(s.pfoc))
 	compare(&ok, row, "pvariant", i64(s.pkind))
+	if !check_points(s) {ok = false}
 	return ok
+}
+
+// ---- directed case --------------------------------------------------------
+
+// A alone, pressed at (1,2) and released at (5,3), outside A. The rows are written out in
+// the model's columns and go through the same actions and comparator as a trace.
+check_asymmetric :: proc(model: q.Model(Sut)) -> bool {
+	COLUMNS :: [?]string {
+		"arg", "frameKind", "cap", "foc", "hit", "n",
+		"k0", "i0", "k1", "i1", "k2", "i2", "pcap", "pfoc", "pvariant",
+	}
+	Step :: struct {
+		op:     string,
+		values: [15]i64,
+	}
+	steps := [?]Step {
+		{"init", {}},
+		{"commit", {3, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+		{"down", {7, 3, 1, 1, 1, 2, 5, 1, 1, 1, 0, 0, 0, 0, 3}},
+		{"up", {8, 3, 0, 1, 0, 1, 3, 1, 0, 0, 0, 0, 1, 1, 3}},
+	}
+	s: Sut
+	defer destroy(&s)
+	columns := COLUMNS
+	for step, i in steps {
+		row := make(q.Row, context.temp_allocator)
+		row["op"] = step.op
+		for name, j in columns {
+			row[name] = step.values[j]
+		}
+		if !model.actions[step.op](&s, row) || !model.matches(&s, row) {
+			fmt.eprintfln("FAILED asymmetric case at step %d (%s)", i, step.op)
+			return false
+		}
+	}
+	return true
 }
 
 // ---- driver ---------------------------------------------------------------
 
 replay_all :: proc(model: q.Model(Sut)) -> int {
+	passed := check_asymmetric(model)
+	free_all(context.temp_allocator)
+	if !passed {
+		return 1
+	}
 	for path in os.args[1:] {
 		s: Sut
 		ok := q.replay(model, &s, path)

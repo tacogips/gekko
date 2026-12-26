@@ -444,14 +444,44 @@ test_query_edit_settles_on_final_release :: proc(t: ^testing.T) {
  }
 }
 
+// One native acquisition of the range query fixture, refused on request.
+@(private = "file")
+Range_Setup :: enum {
+	None,
+	Class,
+	Install,
+	Instance,
+}
+
 // The two native queries convert only the range each was asked for, and stop at its end.
-@(test)
-test_native_range_queries_stop_at_their_range :: proc(t: ^testing.T) {
+// Each acquisition is checked before use; only an installed class is registered and only a
+// live view is attached. Returns the acquisition that failed.
+@(private = "file")
+range_queries :: proc(t: ^testing.T, refuse: Range_Setup, name: cstring) -> Range_Setup {
 	NS.scoped_autoreleasepool()
-	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "GekkoRangeWorkTestView", 0)
-	testing.expect_value(t, install_routed(cls), Install_Error.None)
+	cls: ObjC.Class
+	if refuse != .Class {
+		cls = ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), name, 0)
+	}
+	if cls == nil {
+		return .Class
+	}
+	installed := Install_Error.Method_Failed
+	if refuse != .Install {
+		installed = install_routed(cls)
+	}
+	if installed != .None {
+		ObjC.objc_disposeClassPair(cls)
+		return .Install
+	}
 	ObjC.objc_registerClassPair(cls)
-	view := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+	view: ^NS.Object
+	if refuse != .Instance {
+		view = intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+	}
+	if view == nil {
+		return .Instance
+	}
 	defer intrinsics.objc_send(nil, view, "release")
 
 	value := strings.repeat("a", 1 << 16, context.temp_allocator)
@@ -483,4 +513,18 @@ test_native_range_queries_stop_at_their_range :: proc(t: ^testing.T) {
 	document = View{text = "a😀b", sel_lo = 1, sel_hi = 5, has_mark = true, mark_lo = 2, mark_hi = 5}
 	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "selectedRange"), NS._NSRange{1, 2})
 	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "markedRange"), missing_ns())
+	return .None
+}
+
+@(test)
+test_native_range_queries_stop_at_their_range :: proc(t: ^testing.T) {
+	testing.expect_value(t, range_queries(t, .None, "GekkoRangeWorkTestView"), Range_Setup.None)
+}
+
+@(test)
+test_native_range_setup_refusals :: proc(t: ^testing.T) {
+	testing.expect_value(t, range_queries(t, .Class, "GekkoRangeRefusalView"), Range_Setup.Class)
+	testing.expect_value(t, range_queries(t, .Install, "GekkoRangeRefusalView"), Range_Setup.Install)
+	// The pair refused at install was disposed, so its name is free again.
+	testing.expect_value(t, range_queries(t, .Instance, "GekkoRangeRefusalView"), Range_Setup.Instance)
 }

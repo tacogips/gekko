@@ -280,7 +280,9 @@ emit_draws :: proc(
 	bound_texture: ^MTL.Texture
 	for i in 0 ..< len(draws) {
 		d := &draws[i]
-		plan, plan_err := check_draw(d, target, logical, &c)
+		// Preflight accepted every source, which the host keeps immutable, so only the pure
+		// plan is recomputed and no texture property is queried again.
+		plan, plan_err := plan_draw(d, logical, c.scale, c.pixels)
 		if plan_err != .None || !plan.hit {
 			continue
 		}

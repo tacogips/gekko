@@ -733,24 +733,49 @@ draw :: proc(
 		prepared[count] = p
 		count += 1
 	}
-	if count == 0 {
-		return {}, .None
-	}
-	#partial switch lifetime.admit(&b.ledger) {
+	// lifetime: `frame` borrows b, cmd, pass, the source texture and `prepared` for this call only;
+	// finish runs its callbacks synchronously and keeps nothing.
+	frame := Frame_Encode{b, cmd, pass, size, need, prepared[:count], view.texture}
+	owner, serial, res := lifetime.finish(&b.ledger, count > 0, &frame, frame_scratch, frame_encode)
+	switch res {
+	case .Issued, .Invisible:
+		return Ticket{owner = owner, serial = serial}, .None
+	case .Invalid_Use:
+		return {}, .Invalid_Use
 	case .Busy:
 		return {}, .Busy
-	case .Exhausted:
+	case .Exhausted, .Scratch_Failed:
 		return {}, .Allocation
+	case .Encode_Failed:
+		return {}, .Encoding
 	}
-	if need != {} && !grow_scratch(b, need) {
-		return {}, .Allocation
-	}
-	for &p in prepared[:count] {
-		if !encode_region(b, cmd, pass, size, &p, view.texture) {
-			return {}, .Encoding
+	return {}, .Invalid_Use
+}
+
+@(private)
+Frame_Encode :: struct {
+	b:        ^Blurrer,
+	cmd:      ^gpu.Command,
+	pass:     ^gpu.Pass,
+	size:     [2]int,
+	need:     [2]int,
+	prepared: []Prepared,
+	source:   ^MTL.Texture,
+}
+
+@(private)
+frame_scratch :: proc(user: rawptr) -> bool {
+	f := (^Frame_Encode)(user)
+	return f.need == {} || grow_scratch(f.b, f.need)
+}
+
+@(private)
+frame_encode :: proc(user: rawptr) -> bool {
+	f := (^Frame_Encode)(user)
+	for &p in f.prepared {
+		if !encode_region(f.b, f.cmd, f.pass, f.size, &p, f.source) {
+			return false
 		}
 	}
-	serial, res := lifetime.issue(&b.ledger)
-	assert(res == .Ok, "admitted frame must be issued")
-	return Ticket{owner = b.ledger.owner, serial = serial}, .None
+	return true
 }

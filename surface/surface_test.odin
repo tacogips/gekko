@@ -17,7 +17,6 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:testing"
-import "core:thread"
 import "core:time"
 import gpu "../gpu"
 import m "../metal"
@@ -206,10 +205,52 @@ when SURFACE_TEST_HOOKS {
 		return g.r.device->newTextureWithDescriptor(td)
 	}
 
-	// dest_pass is the borrowed window pass: clear to magenta, store, level zero.
-	dest_pass :: proc(dest: ^MTL.Texture) -> ^gpu.Pass {
+	// One acquisition inside dest_pass, refused on request.
+	Pass_Site :: enum {
+		None,
+		Descriptor,
+		Attachments,
+		Attachment,
+	}
+
+	Pass_Probe :: struct {
+		refuse:     Pass_Site,
+		reached:    bit_set[Pass_Site], // acquisitions that were requested
+		configured: int, // times the setters were entered
+	}
+
+	// dest_pass is the borrowed window pass: clear to magenta, store, level zero. Each
+	// acquisition is checked before it is used; nil on refusal.
+	// lifetime: the pass is autoreleased and borrowed by the caller; probe is used for this call only.
+	dest_pass :: proc(dest: ^MTL.Texture, probe: ^Pass_Probe = nil) -> ^gpu.Pass {
+		unobserved: Pass_Probe
+		seen := probe if probe != nil else &unobserved
+
 		pass := MTL.RenderPassDescriptor.renderPassDescriptor()
-		att := pass->colorAttachments()->object(0)
+		seen.reached += {.Descriptor}
+		if seen.refuse == .Descriptor {
+			pass = nil
+		}
+		if pass == nil {
+			return nil
+		}
+		attachments := pass->colorAttachments()
+		seen.reached += {.Attachments}
+		if seen.refuse == .Attachments {
+			attachments = nil
+		}
+		if attachments == nil {
+			return nil
+		}
+		att := attachments->object(0)
+		seen.reached += {.Attachment}
+		if seen.refuse == .Attachment {
+			att = nil
+		}
+		if att == nil {
+			return nil
+		}
+		seen.configured += 1
 		att->setTexture(dest)
 		att->setLoadAction(.Clear)
 		att->setClearColor(MTL.ClearColor{1, 0, 1, 1})
@@ -263,6 +304,10 @@ when SURFACE_TEST_HOOKS {
 	Frame :: struct {
 		prod, pres: Mailbox,
 		pcmd, wcmd: ^gpu.Command,
+		// Producer wait hook. lifetime: gate is owned by the test and outlives the frame.
+		gate:                             ^MTL.SharedEvent,
+		producer_waits, closed_entries:   int,
+		presentation_waits:               int,
 	}
 
 	// Every exit of a test reaches here, so a committed producer is settled even when a later
@@ -325,13 +370,27 @@ when SURFACE_TEST_HOOKS {
 		return true
 	}
 
+	// Entry of the producer wait. A held producer must still be closed here; only this opens it.
+	producer_wait_hook :: proc(f: ^Frame) {
+		f.producer_waits += 1
+		if f.gate == nil {
+			return
+		}
+		if f.gate->signaledValue() == 0 {
+			f.closed_entries += 1
+		}
+		f.gate->setSignaledValue(1)
+	}
+
 	drain :: proc(t: ^testing.T, f: ^Frame) {
 		if f.pcmd != nil {
+			producer_wait_hook(f)
 			f.pcmd->waitUntilCompleted()
 			testing.expect_value(t, f.pcmd->status(), MTL.CommandBufferStatus.Completed)
 			mailbox_once(t, &f.prod, "producer")
 		}
 		if f.wcmd != nil && f.wcmd->status() != .NotEnqueued {
+			f.presentation_waits += 1
 			f.wcmd->waitUntilCompleted()
 			testing.expect_value(t, f.wcmd->status(), MTL.CommandBufferStatus.Completed)
 			mailbox_once(t, &f.pres, "presentation")
@@ -668,16 +727,29 @@ when SURFACE_TEST_HOOKS {
 		}
 	}
 
-	// Signals a held producer from another thread, so only a settling release can observe it.
-	signal_later :: proc(event: ^MTL.SharedEvent) {
-		time.sleep(100 * time.Millisecond)
-		event->setSignaledValue(1)
+	// One acquisition of the failed-presentation fixture, refused on request.
+	Setup :: enum {
+		None,
+		Destination,
+		Event,
+		Blocker,
+		Presentation_Command,
+		Presentation_Pass,
+	}
+
+	Settlement :: struct {
+		refused:            Setup, // the acquisition that failed, .None when setup completed
+		producer_calls:     u32,
+		presentation_calls: u32,
+		presentation_waits: int,
+		composites:         int, // composite attempts
+		pass:               Pass_Probe,
 	}
 
 	// A presentation that fails after the producer was committed must still settle that producer
-	// before the frame's mailboxes are freed or reused.
-	@(test)
-	native_presentation_failure_settles_the_producer :: proc(t: ^testing.T) {
+	// before the frame's mailboxes are freed or reused. Every acquisition is checked before use;
+	// lifetime: all handles are owned and released by this procedure.
+	failed_presentation :: proc(t: ^testing.T, refuse: Setup, site := Pass_Site.None) -> (result: Settlement) {
 		NS.scoped_autoreleasepool()
 		g: Rig
 		defer rig_down(&g)
@@ -686,53 +758,149 @@ when SURFACE_TEST_HOOKS {
 		}
 		tgt: Target
 		defer release(&tgt)
-		testing.expect_value(t, ensure(&g.c, &tgt, {3, 5}), Error.None)
-		dest := new_texture(&g, 3, 5)
-		defer dest->release()
-		event := g.r.device->newSharedEvent()
-		if !testing.expect(t, event != nil, "shared event") {
+		if !testing.expect_value(t, ensure(&g.c, &tgt, {3, 5}), Error.None) {
 			return
 		}
+		dest: ^MTL.Texture
+		if refuse != .Destination {
+			dest = new_texture(&g, 3, 5)
+		}
+		if dest == nil {
+			return {refused = .Destination}
+		}
+		defer dest->release()
+		event: ^MTL.SharedEvent
+		if refuse != .Event {
+			event = g.r.device->newSharedEvent()
+		}
+		if event == nil {
+			return {refused = .Event}
+		}
 		defer event->release()
-		// Every exit releases the queue, also when the signalling thread never starts.
-		defer event->setSignaledValue(1)
 
 		// The blocker holds the queue, and so the producer committed after it.
-		blocker := g.r.queue->commandBuffer()
+		blocker: ^gpu.Command
+		if refuse != .Blocker {
+			blocker = g.r.queue->commandBuffer()
+		}
+		if blocker == nil {
+			return {refused = .Blocker}
+		}
 		blocker->encodeWaitForEvent(event, 1)
 		blocker->commit()
-		f: Frame
+
+		f := Frame{gate = event}
+		pcmd: ^gpu.Command
+		// Unblocks and settles before any release above, also when a broken release skipped the
+		// drain and left the producer held.
+		defer {
+			event->setSignaledValue(1)
+			if pcmd != nil {
+				pcmd->waitUntilCompleted()
+				mailbox_wait(t, &f.prod, "producer")
+			}
+		}
 		if !produce(t, &g, &tgt, CLEAR_COLOR, true, &f) {
 			frame_free(t, &f)
 			return
 		}
-		time.sleep(20 * time.Millisecond)
-		testing.expect_value(t, intrinsics.atomic_load(&f.prod.calls), u32(0)) // really held
+		pcmd = f.pcmd
+		// Really held: nothing has opened the event.
+		testing.expect_value(t, event->signaledValue(), u64(0))
+		testing.expect_value(t, intrinsics.atomic_load(&f.prod.calls), u32(0))
+
+		cmd: ^gpu.Command
+		if refuse != .Presentation_Command {
+			cmd = g.r.queue->commandBuffer()
+		}
+		if cmd == nil {
+			frame_free(t, &f)
+			result.refused = .Presentation_Command
+			result.producer_calls = intrinsics.atomic_load(&f.prod.calls)
+			result.presentation_waits = f.presentation_waits
+			return
+		}
+		result.pass.refuse = site
+		pass := dest_pass(dest, &result.pass)
+		if pass == nil || !mailbox_make(t, &f.pres) {
+			frame_free(t, &f)
+			result.refused = .Presentation_Pass
+			result.producer_calls = intrinsics.atomic_load(&f.prod.calls)
+			result.presentation_waits = f.presentation_waits
+			result.presentation_calls = intrinsics.atomic_load(&f.pres.calls)
+			return
+		}
 
 		// Presentation fails: no encoder, no attached handler, nothing to wait for.
-		if !mailbox_make(t, &f.pres) {
-			event->setSignaledValue(1)
-			frame_free(t, &f)
-			return
-		}
 		hooks_arm(.Encoder)
-		cmd := g.r.queue->commandBuffer()
-		testing.expect_value(t, composite(&g.c, &tgt, cmd, dest_pass(dest), {3, 5}, f.pres.block), Error.Encoding)
+		result.composites += 1
+		testing.expect_value(t, composite(&g.c, &tgt, cmd, pass, {3, 5}, f.pres.block), Error.Encoding)
 
-		// lifetime: event outlives the thread, which is joined below before the release.
-		signaller := thread.create_and_start_with_poly_data(event, signal_later)
-		if !testing.expect(t, signaller != nil, "signal thread") {
-			event->setSignaledValue(1)
-			frame_free(t, &f)
-			return
-		}
-		defer thread.destroy(signaller)
 		frame_free(t, &f)
+		testing.expect_value(t, f.producer_waits, 1)
+		testing.expect_value(t, f.closed_entries, 1)
+		testing.expect_value(t, f.presentation_waits, 0)
 		testing.expect_value(t, intrinsics.atomic_load(&f.prod.calls), u32(1))
 		testing.expect_value(t, intrinsics.atomic_load(&f.prod.state), u32(1))
 		testing.expect_value(t, intrinsics.atomic_load(&f.pres.calls), u32(0))
+		result.producer_calls = intrinsics.atomic_load(&f.prod.calls)
+
+		// The published target is reused afterwards. A broken release must not leave this work
+		// queued behind a closed gate.
+		event->setSignaledValue(1)
+		f2: Frame
+		defer frame_free(t, &f2)
+		if produce(t, &g, &tgt, CLEAR_COLOR, true, &f2) && present(t, &g, &tgt, dest, &f2) {
+			drain(t, &f2)
+			px := read_pixels(dest)
+			verify_pattern(t, "after failed presentation", px, 3, 5)
+			delete(px)
+		}
 		// Whatever the release did, no handler may outlive the stack-owned mailboxes.
 		fence(&g)
+		return
+	}
+
+	@(test)
+	native_presentation_failure_settles_the_producer :: proc(t: ^testing.T) {
+		got := failed_presentation(t, .None)
+		testing.expect_value(t, got.refused, Setup.None)
+		testing.expect_value(t, got.producer_calls, u32(1))
+		testing.expect_value(t, got.composites, 1)
+		testing.expect_value(t, got.pass.configured, 1)
+		testing.expect_value(t, got.pass.reached, bit_set[Pass_Site]{.Descriptor, .Attachments, .Attachment})
+	}
+
+	@(test)
+	native_presentation_setup_refusals :: proc(t: ^testing.T) {
+		for refuse in Setup {
+			if refuse == .None || refuse == .Presentation_Pass {
+				continue
+			}
+			expect_setup_refusal(t, refuse, .None, {})
+		}
+		// The pass is refused at each acquisition inside dest_pass in turn.
+		expect_setup_refusal(t, .Presentation_Pass, .Descriptor, {.Descriptor})
+		expect_setup_refusal(t, .Presentation_Pass, .Attachments, {.Descriptor, .Attachments})
+		expect_setup_refusal(t, .Presentation_Pass, .Attachment, {.Descriptor, .Attachments, .Attachment})
+	}
+
+	expect_setup_refusal :: proc(t: ^testing.T, refuse: Setup, site: Pass_Site, reached: bit_set[Pass_Site]) {
+		got := failed_presentation(t, refuse, site)
+		testing.expectf(t, got.refused == refuse, "refused %v/%v: fixture reported %v", refuse, site, got.refused)
+		// Only a fixture that got as far as the producer has one to settle.
+		committed := refuse == .Presentation_Command || refuse == .Presentation_Pass
+		testing.expectf(t, got.producer_calls == (1 if committed else 0), "%v/%v: %d producer callbacks", refuse, site, got.producer_calls)
+		testing.expectf(t, got.pass.reached == reached, "%v/%v: reached %v", refuse, site, got.pass.reached)
+		testing.expectf(t, got.pass.configured == 0, "%v/%v: %d pass configurations", refuse, site, got.pass.configured)
+		testing.expectf(t, got.composites == 0, "%v/%v: %d composite attempts", refuse, site, got.composites)
+		testing.expectf(t, got.presentation_waits == 0 && got.presentation_calls == 0, "%v/%v: presentation settled", refuse, site)
+		counts := hooks_counts()
+		testing.expectf(t, counts[.Commit] == (1 if committed else 0), "%v/%v: %d commits", refuse, site, counts[.Commit])
+		testing.expectf(t, counts[.Composite_End] == 0 && counts[.Composite_Attach] == 0, "%v/%v: composite effects", refuse, site)
+		testing.expectf(t, counts[.Retain] == counts[.Release], "%v/%v: retain %d release %d", refuse, site, counts[.Retain], counts[.Release])
+		testing.expectf(t, counts[.Texture_New] == counts[.Texture_Free], "%v/%v: textures unbalanced", refuse, site)
+		testing.expectf(t, counts[.Pipeline_New] == counts[.Pipeline_Free], "%v/%v: pipelines unbalanced", refuse, site)
 	}
 
 	@(test)

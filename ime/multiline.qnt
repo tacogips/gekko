@@ -5,6 +5,9 @@
 module multiline {
   type Snapshot = { text: str, start: int, end: int, markStart: int, markEnd: int }
   type State = { live: Snapshot, saved: Snapshot, hasSaved: bool }
+  // One callback: the views it was given (accept: old and proposal; changed: old and
+  // published) and the session as read while it ran.
+  type Event = { name: str, kind: str, old: Snapshot, view: Snapshot, session: State }
   var op: str
   var payload: int
   var veto: bool
@@ -15,7 +18,7 @@ module multiline {
   var result: str
   // Ordered callbacks for this operation: approval observes old state; changed
   // observes the published state. A veto emits approval only.
-  var events: List[str]
+  var events: List[Event]
 
   pure val texts: List[str] = ["a😀b", "aに\n本b", "a日\n本b"]
   pure val widths: List[int] = [2, 3, 3]
@@ -36,6 +39,16 @@ module multiline {
       live: s.saved, saved: emptySnapshot, hasSaved: false
     } else s
   }
+  pure def kindName(actionName: str): str =
+    if (actionName == "mark") "Mark" else if (actionName == "commit") "Commit" else "Cancel"
+  pure def callbacks(actionName: str, old: State, p: int, deny: bool): List[Event] = {
+    val proposed = proposal(old, actionName, p)
+    val kind = kindName(actionName)
+    val approval = { name: "accept", kind: kind, old: old.live, view: proposed.live, session: old }
+    if (deny) [approval]
+    else [approval, { name: "changed", kind: kind, old: old.live, view: proposed.live, session: proposed }]
+  }
+  pure def names(es: List[Event]): List[str] = es.foldl([], (acc, e) => acc.append(e.name))
   action apply(actionName: str, p: int, deny: bool): bool = {
     val effective = actionName != "cancel" or hasSaved
     val staged = if (deny or not(effective)) current else proposal(current, actionName, p)
@@ -44,7 +57,7 @@ module multiline {
       before' = current,
       live' = staged.live, saved' = staged.saved, hasSaved' = staged.hasSaved,
       result' = if (not(effective)) "ok" else if (deny) "veto" else "ok",
-      events' = if (not(effective)) [] else if (deny) ["accept"] else ["accept", "changed"]
+      events' = if (not(effective)) [] else callbacks(actionName, current, p, deny)
     }
   }
   action init = all {
@@ -71,7 +84,9 @@ module multiline {
   // composition, successful cancel, and a successful retry of the edit.
   run requiredTrace = init.expect(live == initial)
     .then(apply("mark", 1, false)).expect(live.text == "aに\n本b" and hasSaved)
-    .then(apply("commit", 2, true)).expect(result == "veto" and live.text == "aに\n本b" and saved == initial)
+    .then(apply("mark", 2, false)).expect(live.text == "a日\n本b" and saved == initial and
+      events.nth(0).old.text == "aに\n本b" and events.nth(0).view.text == "a日\n本b")
+    .then(apply("commit", 1, true)).expect(result == "veto" and live.text == "a日\n本b" and saved == initial)
     .then(apply("cancel", 0, false)).expect(live == initial and not(hasSaved))
     .then(apply("mark", 1, false)).expect(hasSaved)
     .then(apply("commit", 2, false)).expect(live.text == "a日\n本b" and not(hasSaved))
@@ -81,11 +96,11 @@ module multiline {
     hasSaved == marked(live),
     hasSaved implies and { live.markStart == 1, live.markEnd > live.markStart, live.start >= live.markStart, live.end <= live.markEnd },
     not(hasSaved) implies saved == emptySnapshot,
-    result == "veto" implies and { live == before.live, saved == before.saved, hasSaved == before.hasSaved, events == ["accept"] },
+    result == "veto" implies and { live == before.live, saved == before.saved, hasSaved == before.hasSaved, names(events) == ["accept"] },
     (op == "mark" and result == "ok" and before.hasSaved) implies saved == before.saved,
     (op == "mark" and result == "ok" and not(before.hasSaved)) implies saved == before.live,
-    (op == "cancel" and result == "ok" and before.hasSaved) implies and { live == before.saved, not(hasSaved), events == ["accept", "changed"] },
-    (op == "cancel" and not(before.hasSaved)) implies and { live == before.live, events == [] },
-    (op == "commit" and result == "ok") implies and { live.text == texts.nth(payload), not(hasSaved), events == ["accept", "changed"] }
+    (op == "cancel" and result == "ok" and before.hasSaved) implies and { live == before.saved, not(hasSaved), names(events) == ["accept", "changed"] },
+    (op == "cancel" and not(before.hasSaved)) implies and { live == before.live, events.length() == 0 },
+    (op == "commit" and result == "ok") implies and { live.text == texts.nth(payload), not(hasSaved), names(events) == ["accept", "changed"] }
   }
 }

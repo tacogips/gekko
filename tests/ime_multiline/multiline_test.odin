@@ -1,6 +1,9 @@
 #+test
 package ime_multiline_test
 
+import "base:runtime"
+import "core:strconv"
+import "core:strings"
 import "core:testing"
 import ime "../../ime"
 import text "../../text"
@@ -190,4 +193,58 @@ public_idle_sync_and_identical_commit :: proc(t: ^testing.T) {
  check_view(t, ime.session_read(&s), {text = "b\n", sel_lo = 0, sel_hi = 0})
  testing.expect_value(t, r.accepts, 1)
  testing.expect_value(t, r.changes, 1)
+}
+
+// Lean's concrete receipts (ime/Transaction.lean, `lean --run`), kept in step by check.py.
+// Columns: observer installed, decision, live text, saved text or -, delivered calls.
+RECEIPTS :: #load("receipts.txt", string)
+
+Receipt_Probe :: struct {
+ deny: bool,
+ calls: int,
+}
+
+@(test)
+public_receipts_match_lean :: proc(t: ^testing.T) {
+ rows := 0
+ it := RECEIPTS
+ for row in strings.split_lines_iterator(&it) {
+  field := strings.split(row, " ", context.temp_allocator)
+  if !testing.expect_value(t, len(field), 5) {return}
+  installed, decision := field[0] == "1", field[1]
+  calls, ok := strconv.parse_int(field[4])
+  if !testing.expect(t, ok, row) {return}
+  rows += 1
+
+  f := Fail_Alloc{inner = context.allocator, remaining = -1}
+  probe := Receipt_Probe{deny = decision == "denied"}
+  hooks: ime.Hooks
+  if installed {
+   hooks.changed = proc(user: rawptr, kind: ime.Change_Kind, old, new: ime.View) {(^Receipt_Probe)(user).calls += 1}
+  }
+  options := ime.Options{multiline = true, accept = proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> bool {
+   return !(^Receipt_Probe)(user).deny
+  }}
+  s: ime.Session
+  allocator := runtime.Allocator{procedure = fail_allocator_proc, data = &f}
+  if !testing.expect_value(t, ime.session_init_with_options(&s, "a", 1, 1, hooks, &probe, options, allocator), ime.Error.None) {return}
+  if decision == "staging" {f.remaining = 0}
+  err := ime.mark_text(&s, "x", ime.MISSING, ime.MISSING)
+  f.remaining = -1
+  want := ime.Error.None
+  switch decision {
+  case "approved":
+  case "denied": want = .Rejected
+  case "staging": want = .Allocation
+  case: testing.expectf(t, false, "unknown decision %q", row)
+  }
+  testing.expectf(t, err == want, "%s: got %v want %v", row, err, want)
+  testing.expectf(t, ime.session_read(&s).text == field[2], "%s: live %q", row, ime.session_read(&s).text)
+  saved, has_saved := ime.session_saved(&s)
+  testing.expectf(t, has_saved == (field[3] != "-"), "%s: saved present %v", row, has_saved)
+  if has_saved {testing.expectf(t, saved.text == field[3], "%s: saved %q", row, saved.text)}
+  testing.expectf(t, probe.calls == calls, "%s: %d calls", row, probe.calls)
+  testing.expect_value(t, ime.session_destroy(&s), ime.Error.None)
+ }
+ testing.expect_value(t, rows, 6)
 }

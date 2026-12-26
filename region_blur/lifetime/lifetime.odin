@@ -45,6 +45,53 @@ admit :: proc(l: ^Ledger) -> Result {
 	return .Ok
 }
 
+// How one admitted-or-refused frame ends. Only Issued records a ticket.
+Finish :: enum {
+	Invalid_Use, // closed
+	Invisible, // nothing to encode
+	Busy,
+	Exhausted,
+	Scratch_Failed,
+	Encode_Failed,
+	Issued,
+}
+
+// The one decision of how a frame ends, shared by production and the Quint replay. Order:
+// liveness, visibility, admission, scratch, every encode, and only then issuance, so a
+// refusal or a failure at any step leaves the ledger unchanged. `owner` and `serial` are
+// zero unless Issued. The callbacks run at most once each and must not touch the ledger.
+finish :: proc(
+	l: ^Ledger,
+	visible: bool,
+	user: rawptr,
+	scratch, encode: proc(user: rawptr) -> bool,
+) -> (
+	owner, serial: u64,
+	res: Finish,
+) {
+	if !l.live {
+		return 0, 0, .Invalid_Use
+	}
+	if !visible {
+		return 0, 0, .Invisible
+	}
+	#partial switch admit(l) {
+	case .Busy:
+		return 0, 0, .Busy
+	case .Exhausted:
+		return 0, 0, .Exhausted
+	}
+	if !scratch(user) {
+		return 0, 0, .Scratch_Failed
+	}
+	if !encode(user) {
+		return 0, 0, .Encode_Failed
+	}
+	issued, issue_res := issue(l)
+	assert(issue_res == .Ok, "admitted frame must be issued")
+	return l.owner, issued, .Issued
+}
+
 // Issue the next serial. A refusal returns 0 and changes nothing.
 issue :: proc(l: ^Ledger) -> (serial: u64, res: Result) {
 	if res = admit(l); res != .Ok {

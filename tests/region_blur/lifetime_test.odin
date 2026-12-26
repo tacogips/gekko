@@ -257,6 +257,53 @@ when rb.REGION_BLUR_TEST_HOOKS {
 		testing.expect_value(t, c[.Texture_New], c[.Texture_Free])
 	}
 
+	// A failure on the second region, after the first is fully encoded, issues nothing.
+	@(test)
+	partial_encode_issues_nothing :: proc(t: ^testing.T) {
+		rig: Rig
+		size := [2]int{96, 72}
+		if !rig_init(t, &rig, size) {return}
+		defer rig_destroy(t, &rig)
+		src := image(size, scene_pixel)
+		dst := image(size, backdrop_pixel)
+		defer delete(src)
+		defer delete(dst)
+		rig_fill_source(t, &rig, src)
+		sharp := rb.Region{bounds = {2, 2, 20, 20}, clip = {0, 0, 96, 72}, radius = 0, opacity = 1}
+		blurred := rb.Region{bounds = {8, 8, 60, 50}, clip = {0, 0, 96, 72}, radius = 12, opacity = 1}
+		regions := []rb.Region{sharp, blurred}
+
+		// Grow the scratch textures first, so only the encoder fault remains.
+		warm := render(t, &rig, dst, regions)
+		delete(warm)
+		before := rig.blur.ledger
+
+		rb.hooks_reset()
+		NS.scoped_autoreleasepool()
+		f: Frame
+		if !frame_begin(t, &rig, &f, size, dst) {return}
+		rb.hooks_arm(.Scratch_Encoder)
+		ticket, err := rb.draw(&rig.blur, rig.source, gputest.handle(&f.cmd), frame_pass(t, &f), size, regions)
+		testing.expect_value(t, rb.hooks_armed(), rb.Hook.None)
+		testing.expect_value(t, err, rb.Error.Encoding)
+		testing.expect_value(t, ticket, rb.Ticket{})
+		counts := rb.hooks_counts()
+		testing.expect(t, counts[.Encoder_Begin] > 0, "the first region was not encoded")
+		testing.expect_value(t, counts[.Encoder_End], counts[.Encoder_Begin])
+		testing.expect_value(t, rig.blur.ledger, before)
+		balance(t, "partial encode")
+		frame_discard(t, &f)
+
+		g: Frame
+		if !frame_begin(t, &rig, &g, size, dst) {return}
+		retry, retry_err := rb.draw(&rig.blur, rig.source, gputest.handle(&g.cmd), frame_pass(t, &g), size, regions)
+		testing.expect_value(t, retry_err, rb.Error.None)
+		testing.expect_value(t, retry, rb.Ticket{owner = before.owner, serial = before.next})
+		got := frame_finish(t, &g)
+		delete(got)
+		testing.expect_value(t, rb.retire(&rig.blur, retry), rb.Error.None)
+	}
+
 	@(test)
 	fault_rollback :: proc(t: ^testing.T) {
 		rig: Rig

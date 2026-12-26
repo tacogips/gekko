@@ -10,7 +10,9 @@ import ime ".."
 
 Snap :: struct { text: string, start, end, markStart, markEnd: int }
 State :: struct { live, saved: Snap, hasSaved: bool }
-Sut :: struct { session: ime.Session, ready, veto: bool, before: State, events: [dynamic]string, result: string }
+// Snapshots are copied while the borrowed views are still valid.
+Event :: struct { name, kind: string, old, view: Snap, session: State }
+Sut :: struct { session: ime.Session, ready, veto: bool, before: State, events: [dynamic]Event, result: string }
 
 units :: proc(s: string, end: int) -> int {
  n := 0
@@ -29,17 +31,33 @@ observe :: proc(s: ^Sut) -> State {
  return st
 }
 free_state :: proc(s: ^State) { delete(s.live.text); if s.hasSaved { delete(s.saved.text) } }
+kind_name :: proc(kind: ime.Change_Kind) -> string {
+ switch kind {
+ case .Mark: return "Mark"
+ case .Commit: return "Commit"
+ case .Unmark: return "Unmark"
+ case .Cancel: return "Cancel"
+ }
+ return "?"
+}
+record :: proc(s: ^Sut, name: string, kind: ime.Change_Kind, old, view: ime.View) {
+ append(&s.events, Event{name, kind_name(kind), snapshot(old), snapshot(view), observe(s)})
+}
+clear_events :: proc(s: ^Sut) {
+ for &e in s.events { delete(e.old.text); delete(e.view.text); free_state(&e.session) }
+ clear(&s.events)
+}
 accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> bool {
- s := (^Sut)(user); append(&s.events, "accept"); return !s.veto
+ s := (^Sut)(user); record(s, "accept", kind, old, proposed); return !s.veto
 }
 changed :: proc(user: rawptr, kind: ime.Change_Kind, old, new: ime.View) {
- s := (^Sut)(user); append(&s.events, "changed")
+ record((^Sut)(user), "changed", kind, old, new)
 }
 init :: proc(s: ^Sut, row: q.Row) -> bool {
  if s.ready { return false }
  p, ok := q.integer(row["payload"]); v, vok := row["veto"].(bool)
  if !ok || p != 0 || !vok || v { return false }
- s.veto = false; clear(&s.events)
+ s.veto = false; clear_events(s)
  if ime.session_init_with_options(&s.session, "a😀b", 1, 5, ime.Hooks{changed = changed}, s, ime.Options{multiline = true, accept = accept}) != .None { return false }
  s.ready = true; s.before = observe(s); s.result = "ok"; return true
 }
@@ -47,7 +65,7 @@ reset :: proc(s: ^Sut, row: q.Row) -> bool {
  if !s.ready { return false }
  p, ok := q.integer(row["payload"]); v, vok := row["veto"].(bool)
  if !ok || p != 0 || !vok || v { return false }
- free_state(&s.before); s.before = observe(s); s.veto = false; clear(&s.events)
+ free_state(&s.before); s.before = observe(s); s.veto = false; clear_events(s)
  if ime.session_reset(&s.session, "a😀b", 1, 5) != .None { return false }
  s.result = "ok"; return true
 }
@@ -56,7 +74,7 @@ apply :: proc(s: ^Sut, row: q.Row) -> bool {
  op, ok := row["op"].(string); if !ok { return false }
  p, pok := q.integer(row["payload"]); veto, vok := row["veto"].(bool)
  if !pok || !vok || (op == "cancel" && p != 0) || (op != "cancel" && (p < 1 || p > 2)) { return false }
- free_state(&s.before); s.before = observe(s); s.veto = veto; clear(&s.events)
+ free_state(&s.before); s.before = observe(s); s.veto = veto; clear_events(s)
  payloads := [3]string{"", "に\n本", "日\n本"}
  err: ime.Error
  switch op {
@@ -88,11 +106,33 @@ check_snap :: proc(v: json.Value, s: Snap, name: string) -> bool {
 }
 check_state :: proc(v: json.Value, s: State, name: string) -> bool {
  obj, ok := v.(q.Row); if !ok { fmt.eprintln("invalid state", name); return false }
- a := check_snap(obj["live"], s.live, "before.live")
- b := check_snap(obj["saved"], s.saved, "before.saved")
+ a := check_snap(obj["live"], s.live, fmt.tprintf("%s.live", name))
+ b := check_snap(obj["saved"], s.saved, fmt.tprintf("%s.saved", name))
  saved, valid := obj["hasSaved"].(bool)
  if !valid || saved != s.hasSaved { fmt.eprintfln("%s.hasSaved mismatch", name); return false }
  return a && b
+}
+check_events :: proc(v: json.Value, events: []Event) -> bool {
+ expected, ok := v.(json.Array)
+ if !ok || len(expected) != len(events) { fmt.eprintfln("events: expected %v, actual %d callbacks", v, len(events)); return false }
+ good := true
+ for e, i in expected {
+  obj, valid := e.(q.Row)
+  if !valid { fmt.eprintln("invalid event"); return false }
+  actual := events[i]
+  name, nok := obj["name"].(string)
+  kind, kok := obj["kind"].(string)
+  if !nok || name != actual.name || !kok || kind != actual.kind {
+   fmt.eprintfln("events[%d] expected %v %v, actual %s %s", i, obj["name"], obj["kind"], actual.name, actual.kind)
+   good = false
+  }
+  prefix := fmt.tprintf("events[%d].%s", i, actual.name)
+  old_ok := check_snap(obj["old"], actual.old, fmt.tprintf("%s.old", prefix))
+  view_ok := check_snap(obj["view"], actual.view, fmt.tprintf("%s.view", prefix))
+  session_ok := check_state(obj["session"], actual.session, fmt.tprintf("%s.session", prefix))
+  good = good && old_ok && view_ok && session_ok
+ }
+ return good
 }
 matches :: proc(s: ^Sut, row: q.Row) -> bool {
  cur := observe(s); defer free_state(&cur)
@@ -101,11 +141,10 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
  c := check_state(row["before"], s.before, "before")
  saved, valid := row["hasSaved"].(bool)
  result, rv := row["result"].(string)
- events, ev := row["events"].(json.Array)
- good := valid && saved == cur.hasSaved && rv && result == s.result && ev && len(events) == len(s.events)
- if ev && len(events) == len(s.events) { for e, i in events { x, ok := e.(string); if !ok || x != s.events[i] { good = false } } }
- if !good { fmt.eprintfln("result, events or hasSaved mismatch: expected %v %v %v; actual %s %v %v", row["result"], row["events"], row["hasSaved"], s.result, s.events, cur.hasSaved) }
- return a && b && c && good
+ good := valid && saved == cur.hasSaved && rv && result == s.result
+ if !good { fmt.eprintfln("result or hasSaved mismatch: expected %v %v; actual %s %v", row["result"], row["hasSaved"], s.result, cur.hasSaved) }
+ e := check_events(row["events"], s.events[:])
+ return a && b && c && good && e
 }
 main :: proc() {
  if len(os.args) < 2 { fmt.eprintln("usage: multiline_replay TRACE..."); os.exit(2) }
@@ -115,6 +154,7 @@ main :: proc() {
   s: Sut
   ok := q.replay(model, &s, path)
   if s.ready { free_state(&s.before); _ = ime.session_destroy(&s.session) }
+  clear_events(&s)
   delete(s.events)
   if !ok { code = 1; break }
  }
