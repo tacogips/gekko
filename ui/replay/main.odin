@@ -19,8 +19,9 @@ import "core:os"
 import q "../../vendor/raven/quint-odin"
 import ui ".."
 
-// Event points by argument. The model samples 0..6, all on the diagonal; 7 and 8 are
-// asymmetric and used only by check_asymmetric, so that swapped axes are visible.
+// Event points by argument. The model samples 0..6, all on the diagonal, and a trace may carry
+// no other. 7 and 8 are asymmetric and reachable only by check_asymmetric, so that swapped
+// axes are visible.
 POINTS :: [9]ui.Point{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {7, 7}, {1, 2}, {5, 3}}
 VIEWPORT :: ui.Rect{0, 0, 6, 6}
 PROBE_DEFAULT :: ui.Point{3, 3}
@@ -32,6 +33,7 @@ Sut :: struct {
 	arg:      i64,
 	probe:    ui.Point,
 	fx:       ui.Effects,
+	fixture:  bool, // check_asymmetric alone: the arguments 7 and 8 are accepted
 	// history, captured from the observed pre-state of every step
 	pcap:     ui.ID,
 	pfoc:     ui.ID,
@@ -138,6 +140,10 @@ begin_step :: proc(s: ^Sut, op: string, row: q.Row, lo, hi: i64) -> bool {
 	return true
 }
 
+pointer_max :: proc(s: ^Sut) -> i64 {
+	return 8 if s.fixture else 6
+}
+
 event_point :: proc(s: ^Sut) {
 	points := POINTS
 	s.probe = points[s.arg]
@@ -183,21 +189,21 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 }
 
 act_down :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "down", row, 0, 8) {return false}
+	if !begin_step(s, "down", row, 0, pointer_max(s)) {return false}
 	event_point(s)
 	s.fx = ui.input_down(&s.w, s.probe)
 	return true
 }
 
 act_move :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "move", row, 0, 8) {return false}
+	if !begin_step(s, "move", row, 0, pointer_max(s)) {return false}
 	event_point(s)
 	s.fx = ui.input_move(&s.w, s.probe)
 	return true
 }
 
 act_up :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "up", row, 0, 8) {return false}
+	if !begin_step(s, "up", row, 0, pointer_max(s)) {return false}
 	event_point(s)
 	s.fx = ui.input_up(&s.w, s.probe)
 	return true
@@ -321,7 +327,7 @@ check_asymmetric :: proc(model: q.Model(Sut)) -> bool {
 		{"down", {7, 3, 1, 1, 1, 2, 5, 1, 1, 1, 0, 0, 0, 0, 3}},
 		{"up", {8, 3, 0, 1, 0, 1, 3, 1, 0, 0, 0, 0, 1, 1, 3}},
 	}
-	s: Sut
+	s := Sut{fixture = true}
 	defer destroy(&s)
 	columns := COLUMNS
 	for step, i in steps {
@@ -338,10 +344,33 @@ check_asymmetric :: proc(model: q.Model(Sut)) -> bool {
 	return true
 }
 
+// External pointer rows carry 0..6 as ui/scene.qnt samples them: 7 and 8 name the fixture
+// points of check_asymmetric and must be refused in a trace, whatever effects the row expects.
+check_domain :: proc(model: q.Model(Sut)) -> bool {
+	OPS :: [?]string{"down", "move", "up"}
+	fmt.eprintln("argument domain: the refusals of 7 and 8 below are expected")
+	for op in OPS {
+		for arg := i64(6); arg <= 8; arg += 1 {
+			s: Sut
+			defer destroy(&s)
+			row := make(q.Row, context.temp_allocator)
+			row["arg"] = i64(0)
+			if !model.actions["init"](&s, row) {return false}
+			row["op"] = op
+			row["arg"] = arg
+			if model.actions[op](&s, row) != (arg <= 6) {
+				fmt.eprintfln("FAILED argument domain: %s arg %d", op, arg)
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ---- driver ---------------------------------------------------------------
 
 replay_all :: proc(model: q.Model(Sut)) -> int {
-	passed := check_asymmetric(model)
+	passed := check_domain(model) && check_asymmetric(model)
 	free_all(context.temp_allocator)
 	if !passed {
 		return 1

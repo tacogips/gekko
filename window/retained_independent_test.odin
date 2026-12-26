@@ -96,6 +96,9 @@ Ind_Probe :: struct {
 	worker_payload:   i64,
 	worker_seen_at_recon: i64,
 	worker_seen_at_release: i64,
+	// Written after `worker_allow` and read only by release: `finished` alone publishes it.
+	worker_late:      i64,
+	late_seen_at_release: i64,
 	worker_started:   i64,
 	worker_allow:     i64,
 }
@@ -225,6 +228,7 @@ ind_p_release :: proc(user: rawptr, renderer: ^gm.Renderer) {
 	p.owner_at_rel = g_ret_owner
 	p.alloc_data_rel = context.allocator.data
 	p.worker_seen_at_release = p.worker_payload
+	p.late_seen_at_release = p.worker_late
 	if p.ledger_fk != nil {
 		p.fk_close_native_at_release = p.ledger_fk.counts[.Close_Native]
 		p.fk_releases_at_release = p.ledger_fk.counts[.Release]
@@ -901,6 +905,7 @@ ind_worker_main :: proc(p: ^Ind_Probe) {
 	for sync.atomic_load(&p.worker_allow) == 0 {
 		time.sleep(time.Millisecond)
 	}
+	p.worker_late = 420
 	gpu_record(&p.win.gpu, true, "")
 }
 
@@ -939,9 +944,23 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 	testing.expect_value(t, fk.counts[.Release], 0)
 	testing.expect_value(t, p.worker_seen_at_recon, i64(42))
 	sync.atomic_store(&p.worker_allow, i64(1))
-	thread.join(th)
-	thread.destroy(th)
+	// Progress until Done before joining: a join would publish the late payload by itself.
+	// Release is the only reader of it, so nothing reads it while the turn is Pending.
 	done := retirement_progress(rep.owner)
+	for _ in 0 ..< 10000 {
+		if done.status != .Pending {
+			break
+		}
+		time.sleep(time.Millisecond)
+		done = retirement_progress(rep.owner)
+	}
+	discharged := done.status != .Pending
+	thread.join(th) // the owner stays alive until the worker has returned
+	thread.destroy(th)
+	testing.expect(t, discharged, "progress must discharge without the join")
+	if !discharged {
+		done = retirement_progress(rep.owner)
+	}
 	testing.expect_value(t, done.status, Retirement_Status.Done)
 	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout)
 	testing.expect_value(t, done.result.gpu.finished, u32(1))
@@ -949,6 +968,7 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 	// After Done the worker's pre-`finished` writes are observed safely.
 	testing.expect_value(t, p.worker_seen_at_recon, i64(42))
 	testing.expect_value(t, p.worker_seen_at_release, i64(42))
+	testing.expect_value(t, p.late_seen_at_release, i64(420))
 	testing.expect_value(t, p.releases, 1)
 	testing.expect_value(t, fk.counts[.Release], 5)
 }
@@ -1411,6 +1431,7 @@ ind_worker_error_main :: proc(p: ^Ind_Probe) {
 	for sync.atomic_load(&p.worker_allow) == 0 {
 		time.sleep(time.Millisecond)
 	}
+	p.worker_late = 430
 	gpu_record(&p.win.gpu, false, "ind worker gpu boom")
 }
 
@@ -1453,9 +1474,23 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 	testing.expect_value(t, fk.counts[.Release], 0)
 	testing.expect_value(t, p.worker_seen_at_recon, i64(43))
 	sync.atomic_store(&p.worker_allow, i64(1))
-	thread.join(th)
-	thread.destroy(th)
+	// Progress until Done before joining: a join would publish the late payload by itself.
+	// Release is the only reader of it, so nothing reads it while the turn is Pending.
 	done := retirement_progress(rep.owner)
+	for _ in 0 ..< 10000 {
+		if done.status != .Pending {
+			break
+		}
+		time.sleep(time.Millisecond)
+		done = retirement_progress(rep.owner)
+	}
+	discharged := done.status != .Pending
+	thread.join(th) // the owner stays alive until the worker has returned
+	thread.destroy(th)
+	testing.expect(t, discharged, "progress must discharge without the join")
+	if !discharged {
+		done = retirement_progress(rep.owner)
+	}
 	testing.expect_value(t, done.status, Retirement_Status.Done)
 	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout)
 	testing.expect(t, done.timed_out)
@@ -1463,6 +1498,7 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 	testing.expect_value(t, done.result.gpu.completed, u32(0))
 	testing.expect_value(t, done.result.gpu.failed, u32(1))
 	testing.expect_value(t, p.worker_seen_at_release, i64(43))
+	testing.expect_value(t, p.late_seen_at_release, i64(430))
 	testing.expect_value(t, p.releases, 1)
 	testing.expect_value(t, fk.counts[.Release], 5)
 }

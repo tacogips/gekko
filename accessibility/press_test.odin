@@ -13,6 +13,15 @@ press_decisions :: proc(t: ^testing.T) {
 	testing.expect(t, !press_allowed(true, true, true, 2, 2, 16))
 	testing.expect(t, press_allowed(true, true, true, 2, 2, 15))
 	testing.expect(t, !press_allowed(true, true, true, 2, 2, -1))
+	// An impostor of the current generation: only identity tells it apart, and the queue
+	// is left as it was.
+	testing.expect(t, !press_allowed(true, false, true, 2, 2, 0))
+	queue: Press_Queue
+	testing.expect(t, submit_press(&queue, true, true, true, 41, 2, 2))
+	testing.expect(t, !submit_press(&queue, true, false, true, 42, 2, 2))
+	testing.expect_value(t, queue.count, 1)
+	event, present := dequeue_press(&queue)
+	testing.expect(t, present && event.id == 41 && event.generation == 2)
 }
 
 @(test)

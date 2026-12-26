@@ -23,8 +23,9 @@ Gates, in order (missing evidence is a failure, never a skip):
                 the production state procedures in each selected mode
   fixtures      the production host on the main thread against a controlled presenter, real block ABI,
                 one process each, each selected mode, with a private HOME and TMPDIR
-  controls      a false Lean theorem, a mutated production decision seen by the Lean comparison, a
-                changed expected decision and a corrupted ITF trace must each fail for their reason
+  controls      one changed Lean conclusion, a mutated production decision seen by the Lean comparison,
+                a changed expected decision and a corrupted ITF trace must each fail for their reason
+  shared        scripts/test_gate_verdicts.py and the headless dialogs driver, with its own result
 
 Not automated (disclosed boundary): the real NSOpenPanel sheet presentation, visual filtering by
 extension and the timing of a system dismissal. Nothing here shows a window, starts an
@@ -53,6 +54,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
 TESTS = REPO / "tests" / "file_sheet"
 PKG = "dialogs/file_sheet"
 STATE = "dialogs/file_sheet/state"
@@ -192,6 +194,7 @@ class Harness:
         if stdout_to is not None:
             Path(stdout_to).write_bytes(so)
         rel = rel_to_repo(log)
+        self.last_exit = status
         self.note(f"{'ok  ' if (status == 0) != expect_fail else 'FAIL'} {name} exit={status} "
                   f"{time.time() - start:.1f}s log={rel}")
         if timed_out:
@@ -324,7 +327,9 @@ def gate_production(h):
                 raise Gate(f"production consumer ({mode}) links a non-system library: {lib}")
         h.run(f"consumer-smoke-{mode}", [str(out), "--smoke"], env=h.fixture_env, timeout=60)
     h.run("hooks-compile-with-define", ["odin", "check", "tests/file_sheet/negative", "-vet", HOOKS])
-    h.run("hooks-absent-without-define", ["odin", "check", "tests/file_sheet/negative", "-vet"], expect_fail=True)
+    out, err = h.run("hooks-absent-without-define", ["odin", "check", "tests/file_sheet/negative", "-vet"], expect_fail=True)
+    gate_verdicts.hooks_absent(h.last_exit, out + err, "tests/file_sheet/negative/main.odin", 11, "fs",
+                               ["test_install", "test_production"])
 
 
 # ---- corpus ----------------------------------------------------------------------------------
@@ -521,9 +526,7 @@ def gate_quint(h, replay):
     files += rand
     for mode, binary in replay.items():
         o, _ = h.run(f"replay-itf-{mode}", [str(binary), "itf", *map(str, files)])
-        m = re.search(r"REPLAY traces=(\d+) steps=(\d+)", o)
-        if not m or int(m.group(1)) != len(files) or int(m.group(2)) < len(files):
-            raise Gate(f"replay-itf ({mode}): empty or incomplete coverage: {o[-200:]!r}")
+        gate_verdicts.replay_complete(o, {str(f): len(load_trace(f)) - 1 for f in files})
     return rand[0]
 
 
@@ -546,12 +549,13 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     (ctl / "lean").mkdir(parents=True)
     # 1. a false theorem must be rejected by the prover
     bad = ctl / "lean" / "Contract.lean"
-    bad.write_text((TESTS / "Contract.lean").read_text().replace(
-        "end Gekko.FileSheet", "theorem control_false : (1 : Nat) = 2 := by decide\n\nend Gekko.FileSheet"))
+    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "busy_rejected",
+                                                 "admit t true true o = 3",
+                                                 "admit t true true o = 4")
+    bad.write_text(mutated_lean)
     out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
                      expect_fail=True)
-    if "1 = 2" not in out + err and "control_false" not in out + err and "decide" not in out + err:
-        raise Gate("control: the prover failed, but not on the false theorem")
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "busy_rejected")
     # 2. a mutated production decision (the parent reservation is ignored)
     mutated = ctl / "odin"
     (mutated / "dialogs" / "file_sheet" / "state").mkdir(parents=True)
@@ -570,8 +574,7 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     h.run("control-mutated-build", ["odin", "build", str(rdir), "-o:none", f"-out:{binary}"])
     o, _ = h.run("control-mutated-vectors", [str(binary), "vectors", str(corpus)])
     got = [ln for ln in o.splitlines() if ln.startswith("V ")]
-    if got == lean_lines:
-        raise Gate("control: the mutated production decision was not detected by the Lean comparison")
+    gate_verdicts.mutant_vectors(got, lean_lines, parse_rows, "admission_order", 5, 3, 0)
     h.note("ok   control-mutated-decision detected by the Lean comparison")
     # 3. a changed expected decision in an independent expectation
     name, (budget, codes) = next(iter(DIRECTED.items()))
@@ -585,12 +588,22 @@ def gate_controls(h, corpus, lean_lines, itf_file):
         raise Gate("control: a changed expected decision was not detected")
     # 4. a corrupted ITF post-state
     data = json.loads(Path(itf_file).read_text())
+    original = itf_int(data["states"][-1]["accS"])
     data["states"][-1]["accS"] = {"#bigint": "99"}
     corrupt = ctl / "corrupt.itf.json"
     corrupt.write_text(json.dumps(data))
-    _, err = h.run("control-corrupted-itf", [str(h.scratch / "replay-debug"), "itf", str(corrupt)], expect_fail=True)
-    if "field accS" not in err:
-        raise Gate("control: the corrupted trace failed, but not on the corrupted field")
+    out, err = h.run("control-corrupted-itf", [str(h.scratch / "replay-debug"), "itf", str(corrupt)], expect_fail=True)
+    gate_verdicts.corrupt_replay(h.last_exit, out + err, corrupt, len(data["states"]) - 1, "accS", 99, original)
+
+
+def gate_shared(h):
+    """The shared verdicts refuse their faults, and the dialogs contract, replay and controls pass
+    headless. The dialogs driver keeps its own evidence and result."""
+    h.run("gate-verdicts", [sys.executable, "-B", "scripts/test_gate_verdicts.py"])
+    out, _ = h.run("dialogs-headless", [sys.executable, "-B", "tests/dialogs/check.py", "--headless"],
+                   timeout=1800)
+    if not re.search(r"^PASS evidence=\S+ log=\.raven/dialogs-headless-check\.log$", out, re.M):
+        raise Gate("the headless dialogs driver reported no PASS result")
 
 
 def finish(h, status, error=None):
@@ -615,7 +628,8 @@ def main():
         itf_file = gate_quint(h, replay)
         gate_fixtures(h)
         gate_controls(h, corpus, lean_lines, itf_file)
-    except (Gate, subprocess.CalledProcessError, OSError) as e:
+        gate_shared(h)
+    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

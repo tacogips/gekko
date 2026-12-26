@@ -46,6 +46,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
 TESTS = REPO / "tests" / "resident_unattended"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
@@ -753,9 +754,13 @@ def gate_controls(h, files, named, outputs):
     ctl = h.evidence / "controls" / "lean"
     ctl.mkdir(parents=True)
     badlean = ctl / "Contract.lean"
-    badlean.write_text((TESTS / "Contract.lean").read_text().replace(
-        "end Gekko.ResidentUnattended", "theorem control_false : (1 : Nat) = 2 := by decide\n\nend Gekko.ResidentUnattended"))
-    h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(badlean))], expect_fail=True)
+    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "expired_at_ns_limit",
+                                                 "expired 30000000000 turns = true",
+                                                 "expired 30000000000 turns = false")
+    badlean.write_text(mutated_lean)
+    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(badlean))],
+                     expect_fail=True)
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(badlean), mutated_lean, "expired_at_ns_limit")
     # one flipped ITF column must fail at its row and field
     exe = h.bin / "replay-checked"
     src = files["lateFinish"]
@@ -817,7 +822,7 @@ def main():
         gate_replay(h, named)
         outputs = gate_native(h)
         gate_controls(h, files, named, outputs)
-    except (Gate, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

@@ -5,6 +5,8 @@ Run from the repository root, in the foreground, through mise so the pinned tool
 
     mise run --jobs 1 verify:dialogs
 
+`check.py --headless` (run by verify:file-sheet) omits the demo smoke and the AppKit fixtures.
+
 Gates, in order (missing evidence is a failure, never a skip):
 
   tools         odin dev-2026-12, quint, lean and the local .raven/raven
@@ -21,8 +23,8 @@ Gates, in order (missing evidence is a failure, never a skip):
                 replayed against the production transitions in each selected mode
   fixtures      the isolated main-thread AppKit scenarios, one process each, each selected mode, with a
                 private HOME and TMPDIR (no preferences, no user input)
-  controls      a false Lean theorem, a mutated production decision seen by the Lean comparison and a
-                corrupted ITF trace seen by the replay must each fail
+  controls      one changed Lean conclusion, a mutated production decision and a corrupted ITF trace
+                must each fail for the intended reason alone (scripts/gate_verdicts.py)
 
 Evidence (argv, exit status, timeout and complete log of every child) lives in a unique
 `.raven/dialogs.XXXXXXXX` directory; `summary.log` there is published as `.raven/dialogs-check.log`
@@ -46,6 +48,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
 TESTS = REPO / "tests" / "dialogs"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -171,6 +174,7 @@ class Harness:
         if stdout_to is not None:
             Path(stdout_to).write_bytes(so)
         rel = rel_to_repo(log)
+        self.last_exit = status
         self.note(f"{'ok  ' if (status == 0) != expect_fail else 'FAIL'} {name} exit={status} "
                   f"{time.time() - start:.1f}s log={rel}")
         if timed_out:
@@ -256,7 +260,7 @@ def gate_state_tests(h):
                                       f"-out:{h.scratch}/state-{mode}"])
 
 
-def gate_production(h):
+def gate_production(h, smoke=True):
     for mode in MODES:
         out = h.scratch / f"demo-{mode}"
         h.build("demo", "tests/dialogs/demo", out, mode)
@@ -264,9 +268,13 @@ def gate_production(h):
         for sym in HOOK_SYMBOLS:
             if sym in data:
                 raise Gate(f"production demo ({mode}) contains test hook symbol {sym!r}")
-        h.run(f"demo-smoke-{mode}", [str(out), "--smoke"], env=h.fixture_env, timeout=60)
+        if smoke:
+            h.run(f"demo-smoke-{mode}", [str(out), "--smoke"], env=h.fixture_env, timeout=60)
     h.run("hooks-compile-with-define", ["odin", "check", "tests/dialogs/negative", "-vet", HOOKS])
-    h.run("hooks-absent-without-define", ["odin", "check", "tests/dialogs/negative", "-vet"], expect_fail=True)
+    out, err = h.run("hooks-absent-without-define", ["odin", "check", "tests/dialogs/negative", "-vet"], expect_fail=True)
+    gate_verdicts.hooks_absent(h.last_exit, out + err, "tests/dialogs/negative/main.odin", 11, "dlg",
+                               ["test_arm"],
+                               ["Error: Cannot determine type for implicit selector expression '.None'"])
 
 
 # ---- corpus ----------------------------------------------------------------------------------
@@ -412,9 +420,7 @@ def gate_quint(h, replay):
     files += rand
     for mode, binary in replay.items():
         o, _ = h.run(f"replay-itf-{mode}", [str(binary), "itf", *map(str, files)])
-        m = re.search(r"REPLAY traces=(\d+) steps=(\d+)", o)
-        if not m or int(m.group(1)) != len(files) or int(m.group(2)) < len(files):
-            raise Gate(f"replay-itf ({mode}): empty or incomplete coverage: {o[-200:]!r}")
+        gate_verdicts.replay_complete(o, {str(f): len(load_trace(f)) - 1 for f in files})
     return rand[0]
 
 
@@ -436,10 +442,13 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     bad = ctl / "lean" / "Contract.lean"
-    bad.write_text((TESTS / "Contract.lean").read_text().replace(
-        "end Gekko.Dialogs", "theorem control_false : (1 : Nat) = 2 := by decide\n\nend Gekko.Dialogs"))
-    rel = rel_to_repo(bad)
-    h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel)], expect_fail=True)
+    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "nested_rejected",
+                                                 "enter m true v k c = (m, 2)",
+                                                 "enter m true v k c = (m, 3)")
+    bad.write_text(mutated_lean)
+    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
+                     expect_fail=True)
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "nested_rejected")
     # a mutated production decision: nested entry no longer refused
     mutated = ctl / "odin"
     (mutated / "dialogs" / "state").mkdir(parents=True)
@@ -458,45 +467,53 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     h.run("control-mutated-build", ["odin", "build", str(rdir), "-o:none", f"-out:{binary}"])
     o, _ = h.run("control-mutated-vectors", [str(binary), "vectors", str(corpus)], expect_fail=False)
     got = [ln for ln in o.splitlines() if ln.startswith("V ")]
-    if got == lean_lines:
-        raise Gate("control: the mutated production decision was not detected by the Lean comparison")
+    gate_verdicts.mutant_vectors(got, lean_lines, parse_rows, "nested_rejection", 4, 2, 0)
     h.note("ok   control-mutated-decision detected by the Lean comparison")
     # a corrupted ITF post-state
     data = json.loads(Path(itf_file).read_text())
+    original = itf_int(data["states"][-1]["adm"])
     data["states"][-1]["adm"] = {"#bigint": "99"}
     corrupt = ctl / "corrupt.itf.json"
     corrupt.write_text(json.dumps(data))
-    h.run("control-corrupted-itf", [str(h.scratch / "replay-debug"), "itf", str(corrupt)], expect_fail=True)
+    out, err = h.run("control-corrupted-itf", [str(h.scratch / "replay-debug"), "itf", str(corrupt)], expect_fail=True)
+    gate_verdicts.corrupt_replay(h.last_exit, out + err, corrupt, len(data["states"]) - 1, "adm", 99, original)
 
 
-def finish(h, status, error=None):
+def finish(h, status, error=None, name="dialogs-check"):
     h.summary.append(f"RESULT {status}" + (f": {error}" if error else ""))
     h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
     text = "\n".join(h.summary) + "\n"
     (h.evidence / "summary.log").write_text(text)
-    tmp = REPO / ".raven" / "dialogs-check.log.tmp"
+    tmp = REPO / ".raven" / f"{name}.log.tmp"
     tmp.write_text(text)
-    os.replace(tmp, REPO / ".raven" / "dialogs-check.log")
-    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/dialogs-check.log")
+    os.replace(tmp, REPO / ".raven" / f"{name}.log")
+    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/{name}.log")
 
 
-def main():
+def main(argv=()):
+    # --headless: everything except the demo smoke and the AppKit fixtures (verify:file-sheet runs it).
+    if argv not in ((), ["--headless"]):
+        print("usage: check.py [--headless]", file=sys.stderr)
+        return 2
+    headless = bool(argv)
+    name = "dialogs-headless-check" if headless else "dialogs-check"
     h = Harness()
     try:
         gate_tools(h)
         gate_hygiene(h)
         gate_state_tests(h)
-        gate_production(h)
+        gate_production(h, smoke=not headless)
         corpus, lean_lines, replay, _ = gate_lean_and_replay(h)
         itf_file = gate_quint(h, replay)
-        gate_fixtures(h)
+        if not headless:
+            gate_fixtures(h)
         gate_controls(h, corpus, lean_lines, itf_file)
-    except (Gate, subprocess.CalledProcessError, OSError) as e:
-        finish(h, "FAIL", str(e))
+    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
+        finish(h, "FAIL", str(e), name)
         return 1
-    finish(h, "PASS")
+    finish(h, "PASS", name=name)
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:] or ()))

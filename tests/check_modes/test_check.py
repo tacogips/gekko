@@ -5,6 +5,7 @@ with ODIN_CHECK_RELEASE=1, an error for anything else.
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -157,6 +158,20 @@ class Controls(unittest.TestCase):
         self.rejects("R5", "mise.toml", '[tasks."verify:check-modes"]',
                      '[tasks."verify:only-extra"]\nrun = "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; '
                      'for mode in $extra; do odin test metal -o:$mode; done"\n\n[tasks."verify:check-modes"]')
+
+    def test_each_test_command_needs_fatal_bad_memory(self):
+        path = self.tree / "mise.toml"
+        original = path.read_text()
+        starts = [m.start() for m in re.finditer(re.escape(check.BAD_MEMORY), original)]
+        self.assertGreaterEqual(len(starts), 19)  # nine repaired and ten that already had it
+        for start in starts:
+            path.write_text(original[:start] + original[start + len(check.BAD_MEMORY):])
+            try:
+                failures, _ = check.check(self.tree)
+            finally:
+                path.write_text(original)
+            line = original.count("\n", 0, start) + 1
+            self.assertTrue(any(f.startswith("R12 ") for f in failures), (line, failures))
 
     def test_empty_scan(self):
         with tempfile.TemporaryDirectory() as temporary:

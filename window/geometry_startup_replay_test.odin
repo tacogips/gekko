@@ -5,7 +5,7 @@ package window
 // stoppedSampleTest, stoppedInitialResizeTest) through production `window_go_live` on the
 // fake backend. tests/geometry_startup/check.py exports the ITF traces, writes them as a
 // flat row file and names it in GEKKO_GEOMETRY_TRACES. Without that variable the test
-// does nothing, so ordinary `test:window` is unaffected.
+// replays GR_BUILTIN, so an ordinary run still observes real rows.
 //
 // Model phases 0..2 are the `front`, `sample` and initial `resize` callouts of one
 // `window_go_live`; 3 is after it returns. Rows between two return rows run inside the
@@ -252,16 +252,35 @@ gr_parse :: proc(text: string) -> (traces: [dynamic]Gr_Trace, ok: bool) {
 	return traces, len(traces) > 0
 }
 
+// The frozen model's startupTest, in the column order above. These are the model's values,
+// exported from window/geometry/geometry.qnt, not values observed from production.
+GR_BUILTIN :: `trace startupTest 9
+row init 0 0 0 0 0 0 0 1 1 1 0 0 0 0 0 0 0 0 0
+row request 0 0 0 1 0 0 0 1 1 1 0 0 0 0 0 0 0 0 0
+row frame 0 0 0 1 0 0 0 1 1 1 0 0 0 0 0 0 0 0 0
+row front 0 1 1 1 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0
+row frame 0 1 1 1 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0
+row sample 1 2 0 1 0 1 0 1 1 1 1 1 0 0 0 0 0 0 0
+row notify 0 2 0 1 0 1 1 1 2 1 1 1 0 0 0 0 0 0 0
+row frame 0 2 0 1 0 1 1 1 2 1 1 1 0 0 0 0 0 0 0
+row resize_return 0 3 0 1 0 1 1 1 2 1 1 1 0 0 0 0 0 0 0
+`
+
 @(test)
 geometry_startup_replay :: proc(t: ^testing.T) {
-	path := os.get_env_alloc("GEKKO_GEOMETRY_TRACES", context.temp_allocator)
-	if path == "" {
-		return // only tests/geometry_startup/check.py supplies traces
+	text := GR_BUILTIN
+	// A variable that is set names the input, even an empty one: it never falls back.
+	if path, external := os.lookup_env("GEKKO_GEOMETRY_TRACES", context.temp_allocator); external {
+		data, err := os.read_entire_file(path, context.temp_allocator)
+		if !testing.expect(t, err == nil, "trace file must be readable") {
+			return
+		}
+		text = string(data)
 	}
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	testing.expect(t, err == nil, "trace file must be readable")
-	traces, ok := gr_parse(string(data))
-	testing.expect(t, ok, "trace file must parse")
+	traces, ok := gr_parse(text)
+	if !testing.expect(t, ok, "trace file must parse") {
+		return
+	}
 	for tr in traces {
 		passed := gr_run(t, tr)
 		fmt.printfln("GEOMETRY_REPLAY %s rows=%d %s", tr.name, len(tr.rows), "PASS" if passed else "FAIL")

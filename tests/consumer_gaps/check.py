@@ -4,9 +4,11 @@
 Gates in order, stopping at the first failure: tools, the public package list and the
 runner import rule; the consumer beside a second quint-odin and the new accessibility,
 text and image_codec tests (each selected mode (-o:none; -o:speed only in the release check), -vet, bad memory fails, one test
-thread, exact counts) plus the whole text package; mutation controls on private
+thread, exact counts) plus the whole text package. The two accessibility groups share one test
+binary per mode and select their tests at run time. Mutation controls on private
 copies; unchanged pinned sources. A failed step is never retried. The popup work is
-covered by verify:popup and the press replay by verify:accessibility.
+covered by verify:popup. The press decision and FIFO tests, the press model (TLC, traces and
+witnesses) with its replay and two replay mutants run here as well.
 
 Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
 .raven/consumer-gaps-check.* directory. Nothing here writes to git or edits sources.
@@ -30,6 +32,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
 CONSUMER = "tests/consumer_gaps/consumer"
 RUNNER = "vendor/raven/quint-odin"
 MODES = check_modes.modes()
@@ -39,14 +42,23 @@ MEMORY = ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREAD
 INLINE = "-define:ODIN_TEST_INLINE=true"  # AppKit objects need the main thread
 HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 COUNT_WORK = "-define:TEXT_COUNT_WORK=true"
-# label: package directory, test package name, test file, extra flags, number of tests
+# label: package directory, test package name, test files, extra flags, number of tests
 NEW_TESTS = {
     "accessibility": ("accessibility", "accessibility", "accessibility/tree_test.odin", [INLINE], 5),
     "text": ("text", "gekko_text", "text/fit_test.odin", [COUNT_WORK], 7),
     "image_codec": ("tests/image_codec", "image_codec_tests", None, [HOOKS], 2),
+    "press": ("accessibility", "accessibility", ("accessibility/press_test.odin", "accessibility/press_model_test.odin"),
+              [INLINE], 4),
 }
 IMAGE_TESTS = ("orientation_given", "orientation_given_refused")
-CONTROLS = 8
+CONTROLS = 9
+# Mutations of the press package that the model replay must refuse: name, old, new, evidence.
+PRESS_MUTATIONS = (
+    ("identity-ignored", "attached && current_identity && enabled", "attached && enabled", " action press expected "),
+    ("older-entry-overwritten", "\treturn enqueue(queue, {id, element_generation})",
+     "\tif queue.count > 0 {queue.items[queue.head] = {}}\n\treturn enqueue(queue, {id, element_generation})",
+     "press replay: queue position 0:"),
+)
 
 
 class Gate(Exception):
@@ -182,15 +194,45 @@ def consumer_command(h, root, mode, label):
             f"-collection:raven={runner}", *MEMORY, f"-out:{h.evidence / 'bin' / label}"]
 
 
+def new_names(key):
+    """The tests a configuration adds, read from their files and held to the expected count."""
+    _, _, test_file, _, count = NEW_TESTS[key]
+    if test_file is None:
+        names = list(IMAGE_TESTS)
+    else:
+        files = (test_file,) if isinstance(test_file, str) else test_file
+        names = [name for f in files
+                 for name in re.findall(r"(?m)^[ \t]*@\(test\)\s*\n[ \t]*(\w+) ::", (REPO / f).read_text())]
+    if len(names) != count:
+        raise Gate(f"{key}: expected {count} new tests, found {names}")
+    return names
+
+
+def shared_builds():
+    """Keys that compile the same package with the same flags, built once and selected at run time."""
+    groups = {}
+    for key, (directory, _, _, extra, _) in NEW_TESTS.items():
+        if extra == [INLINE]:
+            groups.setdefault((directory, tuple(extra)), []).append(key)
+    return groups
+
+
+def build_command(root, directory, extra, mode, binary):
+    return ["odin", "build", root / directory, "-build-mode:test", "-vet", f"-o:{mode}", *MEMORY, *extra,
+            f"-out:{binary}"]
+
+
+def run_selected(h, label, binary, key, names, expect_fail=False):
+    package = NEW_TESTS[key][1]
+    log = h.run(label, gate_verdicts.selection_argv(binary, package, names), expect_fail=expect_fail)
+    gate_verdicts.tests_ran(log, names)
+    return log
+
+
 def test_command(h, root, key, mode, label, names=None):
-    directory, package, test_file, extra, count = NEW_TESTS[key]
+    directory, package, _, extra, _ = NEW_TESTS[key]
     if names is None:
-        if test_file is None:
-            names = list(IMAGE_TESTS)
-        else:
-            names = re.findall(r"(?m)^[ \t]*@\(test\)\s*\n[ \t]*(\w+) ::", (REPO / test_file).read_text())
-        if len(names) != count:
-            raise Gate(f"{key}: expected {count} new tests, found {names}")
+        names = new_names(key)
     selected = ",".join(f"{package}.{name}" for name in names)
     return ["odin", "test", root / directory, "-vet", f"-o:{mode}", *MEMORY, *extra,
             f"-define:ODIN_TEST_NAMES={selected}", f"-out:{h.evidence / 'bin' / label}"], len(names)
@@ -208,15 +250,53 @@ def gate_tests(h):
         check_tests(h.run(label, argv), count, label)
         h.coverage[label] = count
 
+    def shared(directory, extra, keys, mode):
+        binary = h.evidence / "bin" / f"test-{'-'.join(keys)}-{mode}"
+        h.run(f"build-{'-'.join(keys)}-{mode}", build_command(REPO, directory, extra, mode, binary))
+        for key in keys:
+            label = f"test-{key}-{mode}"
+            names = new_names(key)
+            check_tests(run_selected(h, label, binary, key, names), len(names), label)
+            h.coverage[label] = len(names)
+
     def whole_text():
         label = "test-text-all"
         log = h.run(label, ["odin", "test", "text", "-vet", "-o:none", *MEMORY, f"-out:{h.evidence / 'bin' / label}"])
         check_tests(log, None, label)
 
     jobs = [lambda mode=mode: consumer(mode) for mode in MODES]
-    jobs += [lambda key=key, mode=mode: new(key, mode) for key in NEW_TESTS for mode in MODES]
+    groups = shared_builds()
+    grouped = [key for keys in groups.values() for key in keys]
+    jobs += [lambda group=group, keys=keys, mode=mode: shared(*group, keys, mode)
+             for group, keys in groups.items() for mode in MODES]
+    jobs += [lambda key=key, mode=mode: new(key, mode) for key in NEW_TESTS if key not in grouped
+             for mode in MODES]
     jobs.append(whole_text)
     parallel(jobs)
+
+
+def gate_press(h):
+    """The press model (TLC, seeded traces and directed witnesses) against production, then the
+    same traces against mutated copies of the press package."""
+    run = h.evidence / "press-run"
+    run.mkdir()
+    out = h.run("press-model", ["env", f"RAVEN_RUN_DIR={run}", "sh", "tests/accessibility/verify_press.sh"],
+                timeout=1800)
+    if "press replay succeeded: 256 traces, 3 witnesses and all coverage cases" not in out:
+        raise Gate("the press replay reported no success")
+    for name, old, new, evidence in PRESS_MUTATIONS:
+        root = h.evidence / "mut" / f"press-{name}"
+        for rel in ("accessibility/press", "accessibility/replay"):
+            shutil.copytree(REPO / rel, root / rel)
+        main = root / "accessibility/replay/main.odin"
+        apply_once(main, '"../../vendor/raven/quint-odin"', f'"{os.path.relpath(REPO / RUNNER, main.parent)}"')
+        apply_once(root / "accessibility/press/press.odin", old, new)
+        binary = h.evidence / "bin" / f"press-{name}"
+        h.run(f"press-{name}-build", ["odin", "build", root / "accessibility/replay", "-o:none", f"-out:{binary}"])
+        log = h.run(f"press-{name}-replay", [binary, run / "press-traces", run / "press-directed"], expect_fail=True)
+        if evidence not in log:
+            raise Gate(f"press mutant {name}: not refused for its reason")
+    h.coverage["press_mutants"] = len(PRESS_MUTATIONS)
 
 
 def mutation_copy(h, case):
@@ -235,7 +315,25 @@ def apply_once(path, old, new):
     path.write_text(text.replace(old, new))
 
 
+def shared_control(h, case, key, test, rel, old, new):
+    """A mutant of a shared build. Its clean control is the pristine run of `test`, which passed
+    from the same sources and flags, so only the changed copy is compiled."""
+    if f"test-{key}-none" not in h.coverage or test not in new_names(key):
+        raise Gate(f"control {case}: no passed pristine run of {test}")
+    root = mutation_copy(h, case)
+    apply_once(root / rel, old, new)
+    directory, _, _, extra, _ = NEW_TESTS[key]
+    binary = h.evidence / "bin" / f"control-{case}-mutant"
+    h.run(f"control-{case}-build", build_command(root, directory, extra, "none", binary))
+    log = run_selected(h, f"control-{case}-mutant", binary, key, [test], expect_fail=True)
+    if f"{test}()" not in log:
+        raise Gate(f"control {case}: no assertion failure in {test} (crash)")
+    h.coverage.setdefault("controls", []).append(case)
+
+
 def control(h, case, key, test, rel, old, new):
+    if any(key in keys for keys in shared_builds().values()):
+        return shared_control(h, case, key, test, rel, old, new)
     root = mutation_copy(h, case)
     if key is None:  # the consumer build
         base = consumer_command(h, root, "none", f"control-{case}-baseline")
@@ -273,6 +371,8 @@ def gate_controls(h):
          "work_probes += 1\n\t}\n", 'work_probes += 1\n\t}\n\trelease(rawptr(create_font("", font.size)))\n'),
         ("given-ignored", "image_codec", "orientation_given", "image_codec/decode_darwin.odin",
          "return options.given_orientation", "return file"),
+        ("identity-unchecked", "press", "press_decisions", "accessibility/press/press.odin",
+         "attached && current_identity && enabled", "attached && enabled"),
     ]
     parallel([lambda c=c: control(h, *c) for c in cases])
     h.coverage["controls"].sort()
@@ -296,6 +396,7 @@ def main():
         gate_static(h)
         (h.evidence / "runner").mkdir()
         gate_tests(h)
+        gate_press(h)
         gate_controls(h)
         if pinned_sources() != pinned:
             raise Gate("sources changed while the gate ran")

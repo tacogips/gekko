@@ -48,6 +48,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
 TESTS = REPO / "tests" / "unattended_window"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
@@ -66,6 +67,9 @@ UNIT_TESTS = [
     "unattended_model_stop_with_debt_blocks_cleanup", "unattended_model_stall_fails_never_closes_cleanly",
     "unattended_service_eligibility_exclusions", "unattended_service_model_polls_make_no_progress",
     "unattended_service_polling_then_stall",
+    "geometry_startup_replay",
+    "retained_independent_concurrent_worker_last_access",
+    "retained_independent_concurrent_worker_gpu_error_discharge",
     "unattended_facts_truth_table", "unattended_facts_singleton_stays_strict",
     "unattended_facts_come_from_one_reading",
 ]
@@ -184,6 +188,7 @@ class Harness:
         if stdout_to is not None:
             Path(stdout_to).write_bytes(so)
         rel = rel_to_repo(log)
+        self.last_exit = status
         self.note(f"{'ok  ' if (status == 0) != expect_fail else 'FAIL'} {name} exit={status} "
                   f"{time.time() - start:.1f}s log={rel}")
         if timed_out:
@@ -240,18 +245,20 @@ def gate_hygiene(h):
     for thm in REQUIRED_THEOREMS:
         if not re.search(rf"^theorem {thm}\b", lean, re.M):
             raise Gate(f"required theorem missing: {thm}")
+    gate_verdicts.publication_audit((REPO / "window" / "frame.odin").read_text(),
+                                    (REPO / "window" / "retained_independent_test.odin").read_text(),
+                                    gate_verdicts.RETAINED_WORKERS)
     h.note("ok   hygiene")
 
 
 def gate_unit(h):
-    names = ",".join(f"window.{n}" for n in UNIT_TESTS)
     for mode in MODES:
-        o, e = h.run(f"unit-{mode}", ["odin", "test", "window", "-vet", *MODES[mode], *MEM,
-                                      "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-                                      f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/unit-{mode}"])
-        m = re.search(r"Finished (\d+) tests?", o + e)
-        if not m or int(m.group(1)) != len(UNIT_TESTS):
-            raise Gate(f"unit ({mode}): expected {len(UNIT_TESTS)} tests, saw {m.group(1) if m else 'none'}")
+        binary = f"{h.bin}/unit-{mode}"
+        h.run(f"unit-build-{mode}", ["odin", "build", "window", "-build-mode:test", "-vet", *MODES[mode], *MEM,
+                                     "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+                                     f"-out:{binary}"])
+        o, e = h.run(f"unit-{mode}", gate_verdicts.selection_argv(binary, "window", UNIT_TESTS))
+        gate_verdicts.tests_ran(o + e, UNIT_TESTS)
         if "All tests were successful" not in o + e:
             raise Gate(f"unit ({mode}): not all tests were successful")
 
@@ -428,9 +435,13 @@ def gate_controls(h, files, binaries):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     bad = ctl / "lean" / "Contract.lean"
-    bad.write_text((TESTS / "Contract.lean").read_text().replace(
-        "end Gekko.Unattended", "theorem control_false : (1 : Nat) = 2 := by decide\n\nend Gekko.Unattended"))
-    h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))], expect_fail=True)
+    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "debt_blocks_release",
+                                                 "allowed draining active true = false",
+                                                 "allowed draining active true = true")
+    bad.write_text(mutated_lean)
+    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
+                     expect_fail=True)
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "debt_blocks_release")
     replay = str(binaries["checked"])
     src = files["stopDebt"]
     h.run("control-baseline-trace", [replay, "itf", str(src)])
@@ -526,7 +537,7 @@ def main():
         gate_native(h)
         gate_controls(h, files, binaries)
         gate_fact_controls(h)
-    except (Gate, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

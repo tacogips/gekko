@@ -3,8 +3,9 @@
 Usage: check.py [--root DIR] [--list]
 
 Reads mise.toml, the shell files and every Python file outside vendor, .agents and
-tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R11) and a task or
-file:line. ALLOWED lists the literals that stay, with their exact number per file.
+tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R12) and a task or
+file:line. R12 requires the fatal bad-memory define on every `odin test` in mise.toml.
+ALLOWED lists the literals that stay, with their exact number per file.
 
 R6 finds literal text only: a flag assembled from pieces gets past it, and review has to
 catch that.
@@ -65,6 +66,9 @@ SELECT_SHELL = re.compile(r"check_modes\.py select [\w.-]+ [\w.-]+")
 ASSIGNMENT = re.compile(
     r"(\w+)=\$\(python3 -B scripts/check_modes\.py (modes|extra|binary|describe|select [\w.-]+ [\w.-]+)\) \|\| exit 2")
 LOOP = re.compile(r"\bfor (\w+) in ([^;\n]*?)\s*(?:;|$)", re.MULTILINE)
+# One `odin test` command up to the end of its shell statement.
+ODIN_TEST = re.compile(r"(?:^|[\s;&|(])odin test [^;&|\n]*")
+BAD_MEMORY = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 ODIN = re.compile(r"(?:^|[\s;&|(])odin (build|test|run|check) +(\"[^\"]*\"|\S+)")
 
 
@@ -165,6 +169,11 @@ def tasks(report, root):
                 for line in optimized_lines(script):
                     report.fail("R1", name, f"optimized build outside the helper: {line[:100]}")
                 shell(report, name, script)
+        for script in scripts:
+            for _, line in code_lines(script):
+                for command in ODIN_TEST.findall(line):
+                    if BAD_MEMORY not in command.split():
+                        report.fail("R12", name, f"test without {BAD_MEMORY}: {command.strip()[:100]}")
         uses_extra = any(m.group(2) == "extra" for s in scripts for m in ASSIGNMENT.finditer(s))
         if uses_extra and not any(unconditional_odin(s) for s in scripts):
             report.fail("R5", name, "uses extra but has no unconditional odin command")

@@ -39,7 +39,7 @@ run = [
 [tasks."test:metal"]
 depends = ["build:raven"]
 run = [
-  "odin test metal -out:.raven/metal-test",
+  "odin test metal -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/metal-test",
   "MTL_DEBUG_LAYER=1 odin test gpu -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-test",
   "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do MTL_DEBUG_LAYER=1 odin test gpu -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-$mode; done",
   "odin build metal/demo -out:.raven/metal-demo",
@@ -176,7 +176,7 @@ run = [
 [tasks."test:ui"]
 depends = ["build:raven"]
 run = [
-  "odin test ui -out:.raven/ui-test",
+  "odin test ui -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/ui-test",
   ".raven/raven quint check ui/scene.qnt",
   "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
   ".raven/raven lean prove ui/Geometry.lean",
@@ -191,7 +191,7 @@ run = ".raven/raven quint verify ui/scene.qnt --backend tlc --max-steps 4 --inva
 [tasks."test:bridge"]
 depends = ["build:raven"]
 run = [
-  "odin test bridge -out:.raven/bridge-test",
+  "odin test bridge -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/bridge-test",
   "odin build bridge/demo -out:.raven/bridge-demo",
   ".raven/raven lean prove bridge/Bridge.lean",
 ]
@@ -209,7 +209,7 @@ run = ".raven/bridge-demo --smoke"
 [tasks."test:text"]
 depends = ["build:raven"]
 run = [
-  "odin test text -out:.raven/text-test",
+  "odin test text -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/text-test",
   ".raven/raven lean prove text/Index.lean",
   ".raven/raven lean prove text/Composite.lean",
   ".raven/raven lean prove text/Placement.lean",
@@ -225,7 +225,7 @@ run = "sh bench/quads/compare.sh"
 [tasks."test:ime"]
 depends = ["build:raven"]
 run = [
-  "odin test ime -vet -define:ODIN_TEST_THREADS=1 -out:.raven/ime-test",
+  "odin test ime -vet -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/ime-test",
   ".raven/raven lean prove ime/Range.lean",
   ".raven/raven quint check ime/composition.qnt",
   "odin build ime/replay -out:.raven/ime-replay",
@@ -240,7 +240,7 @@ run = ".raven/raven builds run -- python -B tests/ime_multiline/check.py"
 [tasks."test:window"]
 depends = ["build:raven"]
 run = [
-  "odin test window -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:.raven/window-test",
+  "odin test window -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-test",
   "odin build window/demo -vet -out:.raven/window-demo",
   ".raven/raven lean prove window/Coordinates.lean",
   ".raven/raven lean prove window/Quiesce.lean",
@@ -302,7 +302,7 @@ run = [
 depends = ["build:raven"]
 run = [
   ".raven/raven lean prove paths/Geometry.lean",
-  "odin test paths -vet -out:.raven/paths-tests",
+  "odin test paths -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/paths-tests",
 ]
 
 [tasks."bench:interleave"]
@@ -382,7 +382,7 @@ production_deps tests/motion/consumer --require window --require metal --forbid 
 production_deps spawn_attrs --forbid metal --forbid gpu --forbid window --forbid ui --forbid text --forbid bridge --forbid ime
 mkdir -p .raven
 out="$RAVEN_RUN_DIR"
-odin test tests/imports -vet -out:"$out/test"
+odin test tests/imports -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/test"
 # Scripted setter and cleanup failures of the spawn-attribute owner.
 odin test spawn_attrs -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/spawn-test"
 '''
@@ -435,7 +435,7 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 odin build tests/utility_panel -out:"$RAVEN_RUN_DIR/utility-panel"
 "$RAVEN_RUN_DIR/utility-panel"
-odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:"$RAVEN_RUN_DIR/utility-panel-window-tests"
+odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$RAVEN_RUN_DIR/utility-panel-window-tests"
 '''
 
 [tasks."verify:window-capture"]
