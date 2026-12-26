@@ -5,6 +5,10 @@ package gekko_ime
 // valid UTF-8. The same acceptance rule as resolve_range: in bounds, no wrapping, both
 // ends on scalar starts.
 
+// Runes visited by bytes_to_range, for the cost tests. Counted in test builds only.
+@(private, thread_local)
+range_runes: int
+
 range_to_bytes :: proc(value: string, r: Range) -> (lo, hi: int, ok: bool) {
 	if is_missing(r) || r.length > max(uint) - r.location {
 		return 0, 0, false
@@ -43,11 +47,18 @@ bytes_to_range :: proc(value: string, lo, hi: int) -> (r: Range, ok: bool) {
 	}
 	unit, ulo, uhi := 0, -1, -1
 	for c, i in value {
+		when ODIN_TEST {
+			range_runes += 1
+		}
 		if i == lo {
 			ulo = unit
 		}
-		if i == hi {
-			uhi = unit
+		// Nothing past the high end matters. An end inside a scalar is never met and stays -1.
+		if i >= hi {
+			if i == hi {
+				uhi = unit
+			}
+			break
 		}
 		unit += 2 if c >= 0x10000 else 1
 	}

@@ -189,6 +189,26 @@ history_discard :: proc(h: ^History, st: ^Staged) {
 	st^ = {}
 }
 
+// Frees the oldest entries until the rest fits the budget, then closes the gap once. The newest
+// entry always stays.
+@(private)
+history_evict :: proc(h: ^History) {
+	evicted := 0
+	for h.used > h.budget && len(h.undo) - evicted > 1 {
+		e := h.undo[evicted]
+		h.used -= entry_cost(e)
+		entry_free(h, e)
+		evicted += 1
+	}
+	if evicted == 0 {
+		return
+	}
+	remove_range(&h.undo, 0, evicted)
+	when TEXT_FIELD_COUNT_WORK {
+		work.undo_moves += len(h.undo)
+	}
+}
+
 @(private)
 history_publish :: proc(h: ^History, st: ^Staged) {
 	if !st.active {
@@ -212,11 +232,6 @@ history_publish :: proc(h: ^History, st: ^Staged) {
 		append(&h.undo, st.entry)
 		h.used += entry_cost(st.entry)
 	}
-	for h.used > h.budget && len(h.undo) > 1 {
-		e := h.undo[0]
-		h.used -= entry_cost(e)
-		entry_free(h, e)
-		ordered_remove(&h.undo, 0)
-	}
+	history_evict(h)
 	st^ = {}
 }

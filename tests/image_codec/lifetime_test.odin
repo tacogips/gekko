@@ -274,3 +274,73 @@ threads :: proc(t: ^testing.T) {
 		testing.expectf(t, workers[i].failures == 0 && workers[i].live == 0, "thread %d: %d failures, %d live", i, workers[i].failures, workers[i].live)
 	}
 }
+
+@(private = "file")
+Poll :: struct {
+	calls:  int,
+	cancel: bool,
+}
+
+@(private = "file")
+count_poll :: proc(ctx: rawptr) -> bool {
+	p := (^Poll)(ctx)
+	p.calls += 1
+	return p.cancel
+}
+
+// A rejected encode asks for no scratch buffer, whatever its limit allows.
+@(test)
+encode_rejects_before_the_scratch_buffer :: proc(t: ^testing.T) {
+	begin()
+	pixels := fx.noise(8 * 8 * 4, context.temp_allocator)
+	view := codec.View{pixels, 8, 8, 32, {alpha = .Straight}}
+	CAP :: 64 << 20
+	Row :: struct {
+		name:   string,
+		view:   codec.View,
+		cancel: bool,
+		want:   codec.Error,
+	}
+	rows := [?]Row {
+		{"cancelled", view, true, .Cancelled},
+		{"empty", {pixels, 0, 8, 32, {alpha = .Straight}}, false, .Invalid_Argument},
+		{"stride", {pixels, 8, 8, 16, {alpha = .Straight}}, false, .Invalid_Argument},
+		{"axis", {pixels, codec.MAX_AXIS + 1, 1, 32, {alpha = .Straight}}, false, .Too_Large},
+		{"cancelled invalid view", {pixels, 0, 8, 32, {alpha = .Straight}}, true, .Cancelled},
+	}
+	for row in rows {
+		poll := Poll{cancel = row.cancel}
+		r := Refusing{parent = context.allocator, fail_at = 1}
+		options := codec.Encode_Options{format = .PNG, max_bytes = CAP, cancel = {poll = count_poll, ctx = &poll}}
+		out, err := codec.encode(row.view, options, refusing_allocator(&r))
+		testing.expectf(t, out == nil && err == row.want, "%s: %v", row.name, err)
+		testing.expectf(t, r.calls == 0, "%s: %d allocations requested", row.name, r.calls)
+		testing.expectf(t, poll.calls == 1, "%s: %d polls", row.name, poll.calls)
+	}
+
+	// The limit is judged first by encode, after cancellation by encode_into.
+	poll := Poll{cancel = true}
+	options := codec.Encode_Options{format = .PNG, cancel = {poll = count_poll, ctx = &poll}}
+	for limit in ([?]int{0, -1, codec.MAX_ENCODED + 1}) {
+		options.max_bytes = limit
+		r := Refusing{parent = context.allocator, fail_at = 1}
+		poll.calls = 0
+		out, err := codec.encode(view, options, refusing_allocator(&r))
+		testing.expect(t, out == nil && err == .Invalid_Argument && r.calls == 0 && poll.calls == 0)
+		dst: [64]u8
+		n, into := codec.encode_into(dst[:], view, options)
+		testing.expect(t, n == 0 && into == .Cancelled && poll.calls == 1)
+	}
+
+	// An accepted request still takes the buffer and the exact copy, and a short limit is reported.
+	r := Refusing{parent = context.allocator}
+	options = {format = .PNG, max_bytes = 1 << 16}
+	out, err := codec.encode(view, options, refusing_allocator(&r))
+	testing.expect(t, err == .None && len(out) > 0 && r.calls == 2)
+	delete(out, refusing_allocator(&r))
+	testing.expect_value(t, r.live, 0)
+	options.max_bytes = 16
+	out, err = codec.encode(view, options, refusing_allocator(&r))
+	testing.expect(t, out == nil && err == .Too_Large)
+	testing.expect_value(t, r.live, 0)
+}

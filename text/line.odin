@@ -349,8 +349,10 @@ build_stops :: proc(line: ^Line, total16: int) -> Error {
 	if serr != nil {
 		return .Allocation
 	}
+	k := 0
 	for u, i in units {
-		k, ok := scalar_for_unit(&line.table, u)
+		ok: bool
+		k, ok = advance_to_unit(&line.table, k, u)
 		if !ok {
 			delete(stops, alloc)
 			return .Inconsistent_Ranges
@@ -372,6 +374,24 @@ build_stops :: proc(line: ^Line, total16: int) -> Error {
 	}
 	line.stops = stops
 	return .None
+}
+
+// The scalar at or after `from` whose UTF-16 start is exactly u. Caret stops increase, so a
+// whole line advances the cursor at most once per scalar. ok is false when no scalar from there
+// starts at u: inside a scalar, past the end or before `from`.
+@(private)
+advance_to_unit :: proc(t: ^Index_Table, from, u: int) -> (k: int, ok: bool) {
+	k = from
+	if k < 0 || k >= len(t.units) {
+		return 0, false
+	}
+	for k + 1 < len(t.units) && t.units[k] < u {
+		k += 1
+		when ODIN_TEST {
+			mapping_work.advances += 1
+		}
+	}
+	return k, t.units[k] == u
 }
 
 // Releases everything the line owns and resets the record. Safe on a zero record and

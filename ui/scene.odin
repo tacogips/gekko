@@ -4,9 +4,10 @@ package ui
 // See design.md "Ownership and frame transaction".
 //
 // Ownership
-//   - A Window owns two Buffers (committed + staging). Each Buffer owns two
-//     dynamic arrays allocated from `Window.allocator`, which must outlive the
-//     window. Windows are passed by pointer and never shallow-copied.
+//   - A Window owns two Buffers (committed + staging) and the ID set of the
+//     open build. Each Buffer owns two dynamic arrays. All of it is allocated
+//     from `Window.allocator`, which must outlive the window. Windows are passed
+//     by pointer and never shallow-copied.
 //   - Commands store values only: no client objects, event pointers,
 //     Objective-C handles or borrowed frame memory.
 //   - `window_commands` returns a borrowed view of the committed buffer. It
@@ -58,6 +59,12 @@ Frame_Error :: enum u8 {
 	Queue_Full, // deferred commit could not be queued; staging was discarded
 }
 
+// Work of target registration, for the cost test. Counted in test builds only.
+@(private, thread_local)
+registration_work: struct {
+	probes: int,
+}
+
 Buffer :: struct {
 	commands: [dynamic]Command,
 	clips:    [dynamic]Clip, // clips[0] is the viewport root
@@ -86,6 +93,7 @@ Pending :: struct {
 Window :: struct {
 	allocator:        mem.Allocator,
 	buffers:          [2]Buffer,
+	staged_ids:       ID_Set, // target IDs of the open build; reset by begin_frame
 	committed:        int, // index of the committed buffer; the other is staging
 	initialized:      bool,
 	building:         bool,
@@ -112,6 +120,7 @@ Window :: struct {
 window_init :: proc(w: ^Window, allocator := context.allocator) {
 	w^ = {}
 	w.allocator = allocator
+	w.staged_ids.allocator = allocator
 	for i in 0 ..< 2 {
 		w.buffers[i].commands = make([dynamic]Command, 0, 0, allocator)
 		w.buffers[i].clips = make([dynamic]Clip, 0, 0, allocator)
@@ -163,6 +172,7 @@ release_buffers :: proc(w: ^Window) {
 		delete(w.buffers[i].commands)
 		delete(w.buffers[i].clips)
 	}
+	id_set_destroy(&w.staged_ids)
 	w^ = {}
 }
 
@@ -187,6 +197,7 @@ begin_frame :: proc(w: ^Window, viewport: Rect) -> Frame_Error {
 	s := staging(w)
 	clear(&s.commands)
 	clear(&s.clips)
+	id_set_clear(&w.staged_ids)
 	if _, err := append(&s.clips, root); err != nil {
 		return .Allocation_Failed
 	}
@@ -280,16 +291,21 @@ append_command :: proc(w: ^Window, c: Command) -> Frame_Error {
 		if c.id == NO_ID {
 			return invalidate(w, .Missing_Id)
 		}
-		for existing in s.commands {
-			if existing.kind == .Target && existing.id == c.id {
-				return invalidate(w, .Duplicate_Id)
-			}
+		if id_set_contains(&w.staged_ids, c.id) {
+			return invalidate(w, .Duplicate_Id)
+		}
+		// Room first: once the command is published its ID must be registered.
+		if !id_set_reserve(&w.staged_ids) {
+			return invalidate(w, .Allocation_Failed)
 		}
 	}
 	cmd := c
 	cmd.clip = s.clips[len(s.clips) - 1]
 	if _, err := append(&s.commands, cmd); err != nil {
 		return invalidate(w, .Allocation_Failed)
+	}
+	if c.kind == .Target {
+		id_set_insert(&w.staged_ids, c.id)
 	}
 	return .None
 }

@@ -13,15 +13,19 @@ import NS "core:sys/darwin/Foundation"
 
 // Returns an exact, owned copy of the encoded bytes.
 encode :: proc(view: View, options: Encode_Options, allocator := context.allocator) -> ([]u8, Error) {
+	// The limit is judged before cancellation here, so that it can size the buffer.
 	if options.max_bytes < 1 || options.max_bytes > MAX_ENCODED {
 		return nil, .Invalid_Argument
+	}
+	if reject := preflight(view, options); reject != .None {
+		return nil, reject
 	}
 	buffer, buffer_err := make([]u8, options.max_bytes, allocator)
 	if buffer_err != nil {
 		return nil, .Out_Of_Memory
 	}
 	defer delete(buffer, allocator)
-	n, err := encode_into(buffer, view, options)
+	n, err := encode_checked(buffer, view, options)
 	if err != .None {
 		return nil, err
 	}
@@ -36,11 +40,22 @@ encode :: proc(view: View, options: Encode_Options, allocator := context.allocat
 // Writes at most len(dst) and at most max_bytes bytes. On error `n` is 0 and `dst` is
 // unspecified. Too_Large means the output did not fit, so a caller may retry smaller.
 encode_into :: proc(dst: []u8, view: View, options: Encode_Options) -> (n: int, err: Error) {
-	if cancelled(options.cancel, .Entry) {
-		return 0, .Cancelled
-	}
-	check_encode(view, options) or_return
+	preflight(view, options) or_return
+	return encode_checked(dst, view, options)
+}
 
+// Everything that rejects a request without work. Polls the Entry stage once.
+@(private)
+preflight :: proc(view: View, options: Encode_Options) -> Error {
+	if cancelled(options.cancel, .Entry) {
+		return .Cancelled
+	}
+	return check_encode(view, options)
+}
+
+// Encodes a request that passed preflight.
+@(private)
+encode_checked :: proc(dst: []u8, view: View, options: Encode_Options) -> (n: int, err: Error) {
 	NS.scoped_autoreleasepool()
 	sink := Sink{dst = dst[:min(len(dst), options.max_bytes)]}
 	err = encode_native(&sink, view, options)

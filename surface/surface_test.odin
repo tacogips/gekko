@@ -17,6 +17,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import gpu "../gpu"
 import m "../metal"
@@ -264,7 +265,10 @@ when SURFACE_TEST_HOOKS {
 		pcmd, wcmd: ^gpu.Command,
 	}
 
-	frame_free :: proc(f: ^Frame) {
+	// Every exit of a test reaches here, so a committed producer is settled even when a later
+	// step failed. Must run inside the pool that lent the frame's commands.
+	frame_free :: proc(t: ^testing.T, f: ^Frame) {
+		drain(t, f)
 		mailbox_free(&f.prod)
 		mailbox_free(&f.pres)
 	}
@@ -332,6 +336,7 @@ when SURFACE_TEST_HOOKS {
 			testing.expect_value(t, f.wcmd->status(), MTL.CommandBufferStatus.Completed)
 			mailbox_once(t, &f.pres, "presentation")
 		}
+		f.pcmd, f.wcmd = nil, nil // settled; a second drain is a no-op
 	}
 
 	// ---- tests --------------------------------------------------------------------------------------
@@ -376,7 +381,7 @@ when SURFACE_TEST_HOOKS {
 				delete(px)
 				probe_all(t, &tgt, s)
 			}
-			frame_free(&f)
+			frame_free(t, &f)
 			dest->release()
 		}
 	}
@@ -454,7 +459,7 @@ when SURFACE_TEST_HOOKS {
 					}
 				}
 			}
-			frame_free(&f)
+			frame_free(t, &f)
 			dest->release()
 		}
 	}
@@ -473,7 +478,7 @@ when SURFACE_TEST_HOOKS {
 		dest := new_texture(&g, 3, 5)
 		defer dest->release()
 		f: Frame
-		defer frame_free(&f)
+		defer frame_free(t, &f)
 		if !(produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f)) {
 			return
 		}
@@ -630,10 +635,11 @@ when SURFACE_TEST_HOOKS {
 		defer dest->release()
 		fill_dest(&g, dest) // known magenta contents
 		f: Frame
-		defer frame_free(&f)
+		defer frame_free(t, &f)
 		{
 			// The dropped window command dies with this pool; its handler must stay silent.
 			NS.scoped_autoreleasepool()
+			defer drain(t, &f) // every exit settles the producer while this pool is alive
 			if !(produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f, false)) {
 				return
 			}
@@ -653,13 +659,80 @@ when SURFACE_TEST_HOOKS {
 
 		// Successful reuse of the same target and destination afterwards.
 		f2: Frame
-		defer frame_free(&f2)
+		defer frame_free(t, &f2)
 		if produce(t, &g, &tgt, CLEAR_COLOR, true, &f2) && present(t, &g, &tgt, dest, &f2) {
 			drain(t, &f2)
 			px2 := read_pixels(dest)
 			verify_pattern(t, "reused destination", px2, 3, 5)
 			delete(px2)
 		}
+	}
+
+	// Signals a held producer from another thread, so only a settling release can observe it.
+	signal_later :: proc(event: ^MTL.SharedEvent) {
+		time.sleep(100 * time.Millisecond)
+		event->setSignaledValue(1)
+	}
+
+	// A presentation that fails after the producer was committed must still settle that producer
+	// before the frame's mailboxes are freed or reused.
+	@(test)
+	native_presentation_failure_settles_the_producer :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		g: Rig
+		defer rig_down(&g)
+		if !rig_up(t, &g) {
+			return
+		}
+		tgt: Target
+		defer release(&tgt)
+		testing.expect_value(t, ensure(&g.c, &tgt, {3, 5}), Error.None)
+		dest := new_texture(&g, 3, 5)
+		defer dest->release()
+		event := g.r.device->newSharedEvent()
+		if !testing.expect(t, event != nil, "shared event") {
+			return
+		}
+		defer event->release()
+		// Every exit releases the queue, also when the signalling thread never starts.
+		defer event->setSignaledValue(1)
+
+		// The blocker holds the queue, and so the producer committed after it.
+		blocker := g.r.queue->commandBuffer()
+		blocker->encodeWaitForEvent(event, 1)
+		blocker->commit()
+		f: Frame
+		if !produce(t, &g, &tgt, CLEAR_COLOR, true, &f) {
+			frame_free(t, &f)
+			return
+		}
+		time.sleep(20 * time.Millisecond)
+		testing.expect_value(t, intrinsics.atomic_load(&f.prod.calls), u32(0)) // really held
+
+		// Presentation fails: no encoder, no attached handler, nothing to wait for.
+		if !mailbox_make(t, &f.pres) {
+			event->setSignaledValue(1)
+			frame_free(t, &f)
+			return
+		}
+		hooks_arm(.Encoder)
+		cmd := g.r.queue->commandBuffer()
+		testing.expect_value(t, composite(&g.c, &tgt, cmd, dest_pass(dest), {3, 5}, f.pres.block), Error.Encoding)
+
+		// lifetime: event outlives the thread, which is joined below before the release.
+		signaller := thread.create_and_start_with_poly_data(event, signal_later)
+		if !testing.expect(t, signaller != nil, "signal thread") {
+			event->setSignaledValue(1)
+			frame_free(t, &f)
+			return
+		}
+		defer thread.destroy(signaller)
+		frame_free(t, &f)
+		testing.expect_value(t, intrinsics.atomic_load(&f.prod.calls), u32(1))
+		testing.expect_value(t, intrinsics.atomic_load(&f.prod.state), u32(1))
+		testing.expect_value(t, intrinsics.atomic_load(&f.pres.calls), u32(0))
+		// Whatever the release did, no handler may outlive the stack-owned mailboxes.
+		fence(&g)
 	}
 
 	@(test)
@@ -1016,7 +1089,7 @@ when SURFACE_TEST_HOOKS {
 		dest := new_texture(&g, 3, 5)
 		defer dest->release()
 		f: Frame
-		defer frame_free(&f)
+		defer frame_free(t, &f)
 		if produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f) {
 			drain(t, &f)
 		}
@@ -1141,7 +1214,7 @@ when SURFACE_TEST_HOOKS {
 			} else {
 				discard(&p)
 			}
-			frame_free(&f)
+			frame_free(t, &f)
 			dest->release()
 		}
 	}
@@ -1163,7 +1236,7 @@ when SURFACE_TEST_HOOKS {
 		dest := new_texture(&g, s.x, s.y)
 		defer dest->release()
 		first: Frame
-		defer frame_free(&first)
+		defer frame_free(t, &first)
 		if !(produce(t, &g, &tgt, CLEAR_COLOR, true, &first) && present(t, &g, &tgt, dest, &first)) {
 			return
 		}
@@ -1173,7 +1246,7 @@ when SURFACE_TEST_HOOKS {
 		testing.expect(t, tgt.tex == old, "same extent reuses the texture")
 
 		second: Frame
-		defer frame_free(&second)
+		defer frame_free(t, &second)
 		next := Clear{200.0 / 255, 0, 10.0 / 255, 1}
 		want := Pixel{10, 0, 200, 255}
 		if produce(t, &g, &tgt, next, false, &second) && present(t, &g, &tgt, dest, &second) {

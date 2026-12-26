@@ -34,9 +34,9 @@ DEFINES = [
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
     "-define:ODIN_TEST_THREADS=1",
 ]
-TEST_PACKAGES = ("gpu", "region_blur", "tests/region_blur")
+TEST_PACKAGES = ("gpu", "region_blur", "tests/region_blur", "region_blur/consumer")
 CONSUMER_IMPORTS = {
-    "core:fmt", "core:os", "core:time", "../../gpu", "../../gputest", "../../region_blur", "../../surface",
+    "core:fmt", "core:os", "core:testing", "core:time", "../../gpu", "../../gputest", "../../region_blur", "../../surface",
 }
 SEED, TRACES, STEPS = 12345, 100, 60
 DIRECTED = ["fillAndRetireTest", "exhaustionTest", "reinitTest", "encodingTest"]
@@ -239,10 +239,24 @@ def gate_tests(h, rows):
         exe = h.evidence / "bin" / f"consumer-{mode}"
         h.run(f"consumer-build-{mode}", ["odin", "build", "region_blur/consumer", "-vet", f"-o:{mode}",
                                          f"-out:{exe}"])
-        out = h.run(f"consumer-run-{mode}", [exe])
+        out = h.run(f"consumer-run-{mode}", [exe], env=dict(h.env, GEKKO_DRAIN_FAULT=""))
         if not re.search(r"^CONSUMER ok=1 outstanding=0 code=0$", out, re.M):
             raise Gate(f"consumer-{mode}: no passing CONSUMER line")
         scan_diagnostics(out, f"consumer-{mode}")
+        drain_fault_controls(h, exe, mode)
+
+
+def drain_fault_controls(h, exe, mode):
+    """A failed renderer teardown fence keeps the consumer's fixture, also on retry."""
+    for fault in ("no_fence", "failed_fence"):
+        label = f"consumer-{fault}-{mode}"
+        out = h.run(label, [exe], env=dict(h.env, GEKKO_DRAIN_FAULT=fault), expect_fail=True)
+        kept = (f"DRAIN fault={fault} frames=true first=Pending retry=Pending recovered=false "
+                "live=true borrow_refused=true made=1 released=0 early=0")
+        lines = out.splitlines()
+        if h.commands[-1]["exit"] != 1 or kept not in lines or "CONSUMER ok=0 outstanding=0 code=1" not in lines:
+            raise Gate(f"{label}: the fixture was not retained as expected")
+        scan_diagnostics(out, label)
 
 
 def mutation_copy(h, case):

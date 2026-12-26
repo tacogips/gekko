@@ -7,6 +7,8 @@ package gekko_ime
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:log"
+import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -440,4 +442,45 @@ test_query_edit_settles_on_final_release :: proc(t: ^testing.T) {
   testing.expect(t, p.released)
   if !p.released {detach(view); session_destroy(&s)}
  }
+}
+
+// The two native queries convert only the range each was asked for, and stop at its end.
+@(test)
+test_native_range_queries_stop_at_their_range :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "GekkoRangeWorkTestView", 0)
+	testing.expect_value(t, install_routed(cls), Install_Error.None)
+	ObjC.objc_registerClassPair(cls)
+	view := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+	defer intrinsics.objc_send(nil, view, "release")
+
+	value := strings.repeat("a", 1 << 16, context.temp_allocator)
+	s: Session
+	document := View{text = value, sel_lo = 1, sel_hi = 2, has_mark = true, mark_lo = 0, mark_hi = 3}
+	testing.expect_value(t, session_init(&s, "", 0, 0, {}, &document), Error.None)
+	defer session_destroy(&s)
+	route := Route {
+		snapshot = proc(user: rawptr) -> (View, bool) {return (^View)(user)^, true},
+	}
+	testing.expect_value(t, session_set_route(&s, route), Error.None)
+	testing.expect_value(t, attach(view, &s), Attach_Error.None)
+	defer detach(view)
+
+	range_runes = 0
+	selected := intrinsics.objc_send(NS._NSRange, view, "selectedRange")
+	marked := intrinsics.objc_send(NS._NSRange, view, "markedRange")
+	visits := range_runes
+	testing.expect_value(t, selected, NS._NSRange{1, 1})
+	testing.expect_value(t, marked, NS._NSRange{0, 3})
+	log.infof("%d rune visits", visits)
+	testing.expect(t, visits > 0 && visits <= 7)
+
+	// No mark, an empty range at the end, an interior byte and an astral scalar.
+	document.has_mark = false
+	document.sel_lo, document.sel_hi = len(value), len(value)
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "markedRange"), missing_ns())
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "selectedRange"), NS._NSRange{1 << 16, 0})
+	document = View{text = "a😀b", sel_lo = 1, sel_hi = 5, has_mark = true, mark_lo = 2, mark_hi = 5}
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "selectedRange"), NS._NSRange{1, 2})
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, view, "markedRange"), missing_ns())
 }

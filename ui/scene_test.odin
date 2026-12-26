@@ -4,6 +4,7 @@ package ui
 // Odin tests for geometry, clips, picking, capture and focus, the frame
 // transaction, ownership and effect delivery. Run: odin test ui -out:.raven/ui-test
 
+import "core:log"
 import "core:mem"
 import "core:testing"
 
@@ -1247,4 +1248,107 @@ test_close_wins_over_queued_activation :: proc(t: ^testing.T) {
 	for e in s.seen {
 		testing.expect(t, e.kind != .Down, "no input after the close request")
 	}
+}
+
+@(test)
+test_target_registration_work_is_linear :: proc(t: ^testing.T) {
+	for n in ([3]int{1024, 2048, 4096}) {
+		w: Window
+		window_init(&w)
+		defer window_close(&w)
+		registration_work = {}
+		testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+		failed := 0
+		for i in 1 ..= n {
+			failed += 1 if add_target(&w, ID(i), Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR) != .None else 0
+		}
+		got := registration_work
+		testing.expect_value(t, failed, 0)
+		log.infof("%d targets: %d probes", n, got.probes)
+		_, e := commit_frame(&w)
+		testing.expect_value(t, e, Frame_Error.None)
+		testing.expect_value(t, len(window_commands(&w)), n)
+		testing.expectf(t, got.probes <= 5 * n, "%d targets: %d probes", n, got.probes)
+		testing.expectf(t, got.probes >= n - 1, "%d targets: the counter did not count", n)
+	}
+}
+
+@(test)
+test_target_ids_compare_all_bits_and_reset_between_builds :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	w: Window
+	window_init(&w, mem.tracking_allocator(&track))
+
+	// IDs sharing their first home slot, and IDs differing only in high or low bits.
+	testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+	testing.expect_value(t, add_target(&w, 1, Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.None)
+	colliding: [4]ID
+	found := 0
+	for candidate := ID(2); found < len(colliding); candidate += 1 {
+		if id_set_home(&w.staged_ids, candidate) == id_set_home(&w.staged_ids, 1) {
+			colliding[found] = candidate
+			found += 1
+		}
+	}
+	ids := [?]ID{colliding[0], colliding[1], colliding[2], colliding[3], 1 << 32 | 1, 1 << 63 | 1, max(ID)}
+	for id in ids {
+		testing.expect_value(t, add_target(&w, id, Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.None)
+	}
+	// Growth keeps every entry: each one is still a duplicate, also when clipped away.
+	for i in 0 ..< 40 {
+		testing.expect_value(t, add_target(&w, ID(1000 + i), Rect{100, 100, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.None)
+	}
+	testing.expect_value(t, add_decoration(&w, Rect{0, 0, 1, 1}, .Ordinary, FX_COLOR), Frame_Error.None)
+	testing.expect_value(t, add_blocker(&w, Rect{0, 0, 1, 1}, .Ordinary, FX_COLOR), Frame_Error.None)
+	testing.expect_value(t, add_target(&w, max(ID), Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.Duplicate_Id)
+	// The first error is sticky, over a later missing ID.
+	testing.expect_value(t, add_target(&w, NO_ID, Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.Duplicate_Id)
+	_, e := commit_frame(&w)
+	testing.expect_value(t, e, Frame_Error.Duplicate_Id)
+	testing.expect_value(t, len(window_commands(&w)), 0)
+
+	// An aborted or committed build leaves no IDs behind, in either buffer.
+	for round in 0 ..< 4 {
+		testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+		testing.expect_value(t, add_target(&w, 1, Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.None)
+		testing.expect_value(t, add_target(&w, colliding[0], Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.None)
+		if round == 1 {
+			abort_frame(&w)
+		} else {
+			_, e = commit_frame(&w)
+			testing.expect_value(t, e, Frame_Error.None)
+		}
+	}
+	window_close(&w)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+// Missing before duplicate, and a refused ID set allocation publishes nothing.
+@(test)
+test_target_id_set_allocation_refusal_is_atomic :: proc(t: ^testing.T) {
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	fa := Fail_Alloc {
+		backing = mem.tracking_allocator(&track),
+		budget  = 1 << 20,
+	}
+	w: Window
+	window_init(&w, mem.Allocator{procedure = fail_alloc_proc, data = &fa})
+	testing.expect_value(t, begin_frame(&w, FX_VIEWPORT), Frame_Error.None)
+	testing.expect_value(t, add_decoration(&w, Rect{0, 0, 1, 1}, .Ordinary, FX_COLOR), Frame_Error.None)
+	fa.budget = 0 // the set has no storage yet
+	testing.expect_value(t, add_target(&w, 7, Rect{0, 0, 1, 1}, .Ordinary, false, FX_COLOR), Frame_Error.Allocation_Failed)
+	testing.expect_value(t, len(staging(&w).commands), 1)
+	testing.expect_value(t, w.staged_ids.count, 0)
+	_, e := commit_frame(&w)
+	testing.expect_value(t, e, Frame_Error.Allocation_Failed)
+	fa.budget = 1 << 20
+	fx_publish(t, &w, 1)
+	window_close(&w)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
 }

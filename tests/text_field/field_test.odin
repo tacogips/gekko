@@ -1817,3 +1817,148 @@ hooks_may_move_and_replace_while_stops_are_cached :: proc(t: ^testing.T) {
 	command(&r, "moveRight:")
 	testing.expect_value(t, caret(&f), 6)
 }
+
+@(private)
+insert_delete_pairs :: proc(t: ^testing.T, f: ^tf.Field, pairs: int, value: string) {
+	for _ in 0 ..< pairs {
+		testing.expect_value(t, tf.insert(f, value), tf.Error.None)
+		testing.expect_value(t, tf.select(f, 0, len(value)), tf.Error.None)
+		testing.expect_value(t, tf.insert(f, ""), tf.Error.None)
+	}
+}
+
+// Evicting a whole history moves only the one surviving record.
+@(test)
+undo_eviction_compacts_once :: proc(t: ^testing.T) {
+	when tf.TEXT_FIELD_COUNT_WORK {
+		LIMIT :: 4096
+		r: Rig
+		rig_init(t, &r)
+		defer rig_destroy(t, &r)
+		f: tf.Field
+		open(t, &r, &f, config(&r, false, LIMIT))
+		defer close_field(t, &r, &f)
+		insert_delete_pairs(t, &f, 2048, "a")
+		for _ in 0 ..< LIMIT {
+			testing.expect_value(t, tf.insert(&f, "a"), tf.Error.None)
+		}
+		old := strings.repeat("a", LIMIT, context.temp_allocator)
+		new_value := strings.repeat("b", LIMIT, context.temp_allocator)
+		testing.expect_value(t, tf.select(&f, 0, LIMIT), tf.Error.None)
+		tf.work_reset()
+		testing.expect_value(t, tf.insert(&f, new_value), tf.Error.None)
+		got := tf.work_read().undo_moves
+		log.infof("full replacement: %d undo records moved", got)
+		testing.expect_value(t, got, 1)
+
+		action(&r, "undo:")
+		testing.expect_value(t, tf.text(&f), old)
+		action(&r, "undo:") // everything older was evicted
+		testing.expect_value(t, tf.text(&f), old)
+		action(&r, "redo:")
+		testing.expect_value(t, tf.text(&f), new_value)
+	} else {
+		testing.expect(t, false, "needs -define:TEXT_FIELD_COUNT_WORK=true")
+	}
+}
+
+// A partial eviction keeps the newest entries whole and in order, also with joined typing.
+@(test)
+undo_partial_eviction_keeps_the_newest :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	open(t, &r, &f, config(&r, false, 4)) // 8 undo bytes
+	defer close_field(t, &r, &f)
+	insert_delete_pairs(t, &f, 4, "a") // 8 one-byte records
+	for s in ([]string{"x", "y", "z"}) {
+		testing.expect_value(t, tf.insert(&f, s), tf.Error.None)
+	}
+	testing.expect_value(t, tf.text(&f), "xyz")
+	for want in ([]string{"xy", "x", "", "a", "", "a", "", "a"}) {
+		action(&r, "undo:")
+		testing.expect_value(t, tf.text(&f), want)
+	}
+	action(&r, "undo:")
+	testing.expect_value(t, tf.text(&f), "a") // the oldest three records were evicted
+	for want in ([]string{"", "a", "", "a", "", "x", "xy", "xyz"}) {
+		action(&r, "redo:")
+		testing.expect_value(t, tf.text(&f), want)
+	}
+	// Joined typing grows the top record and evicts older ones.
+	testing.expect_value(t, tf.select(&f, 2, 3), tf.Error.None)
+	testing.expect_value(t, tf.insert(&f, ""), tf.Error.None)
+	type(&r, "q")
+	type(&r, "r") // joins the record of "q" and grows it past the budget
+	testing.expect_value(t, tf.text(&f), "xyqr")
+	for want in ([]string{"xy", "xyz", "xy", "x", "", "a", "", ""}) {
+		action(&r, "undo:")
+		testing.expect_value(t, tf.text(&f), want)
+	}
+}
+
+// A fitting paragraph is shaped once: the line that was measured is the row.
+@(test)
+fitting_rows_are_shaped_once :: proc(t: ^testing.T) {
+	when tf.TEXT_FIELD_COUNT_WORK {
+		r: Rig
+		rig_init(t, &r)
+		defer rig_destroy(t, &r)
+		f: tf.Field
+		value := strings.concatenate({strings.repeat("ab\n", 99, context.temp_allocator), "ab"}, context.temp_allocator)
+		open(t, &r, &f, config(&r, true), value)
+		defer close_field(t, &r, &f)
+		tf.work_reset()
+		testing.expect_value(t, tf.layout(&f, spec(54, 200)), tf.Error.None)
+		got := tf.work_read().row_shapes
+		log.infof("100 fitting paragraphs: %d line initializations", got)
+		testing.expect_value(t, got, 100)
+		testing.expect_value(t, len(tf.rows(&f)), 100)
+	} else {
+		testing.expect(t, false, "needs -define:TEXT_FIELD_COUNT_WORK=true")
+	}
+}
+
+// Every row has the width and caret positions of a line shaped from its bytes alone.
+@(test)
+rows_match_lines_shaped_alone :: proc(t: ^testing.T) {
+	cluster := strings.concatenate(
+		{"xy ", "a", strings.repeat("\u0301", 100, context.temp_allocator), "bc tail words here"},
+		context.temp_allocator,
+	)
+	values := [?]string {
+		"alpha beta\r\ngamma delta epsilon\r\n\r\nzeta",
+		"こんにちは世界かなカナひらがなカタカナ　ひらがな テキスト",
+		"\n\nshort\nfits\n",
+		cluster,
+		strings.repeat("wrap me around the box ", 20, context.temp_allocator),
+	}
+	for value in values {
+		for width in ([2]f64{40, 200}) {
+			r: Rig
+			rig_init(t, &r)
+			defer rig_destroy(t, &r)
+			f: tf.Field
+			open(t, &r, &f, config(&r, true), value)
+			defer close_field(t, &r, &f)
+			testing.expect_value(t, tf.layout(&f, spec(54, width)), tf.Error.None)
+			rows := tf.rows(&f)
+			for row in rows {
+				line: text.Line
+				testing.expect_value(t, text.line_init(&line, value[row.lo:row.hi], "", spec().size), text.Error.None)
+				defer text.line_destroy(&line)
+				testing.expect_value(t, row.width, text.line_metrics(&line).advance)
+				for stop in text.line_stops(&line) {
+					if stop.byte_offset == 0 || stop.byte_offset == row.hi - row.lo {
+						continue // a boundary caret may belong to the neighbouring row
+					}
+					testing.expect_value(t, tf.select(&f, row.lo + stop.byte_offset, row.lo + stop.byte_offset), tf.Error.None)
+					rect, ok := tf.caret_rect(&f)
+					testing.expectf(t, ok && near(rect.x, row.x + stop.primary), "%q width %v byte %d: %v", value[row.lo:row.hi], width, stop.byte_offset, rect)
+				}
+				rows = tf.rows(&f)
+			}
+		}
+	}
+}

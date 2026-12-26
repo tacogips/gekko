@@ -81,21 +81,25 @@ shape_error :: proc(e: tx.Error) -> Error {
 	return .Allocation if e == .Allocation else .Layout
 }
 
-// Shapes text[lo:hi] and records it as one row.
+// Initializes the line of one row or of one wrapping candidate.
 @(private)
-add_row :: proc(f: ^Field, b: ^Build, value: string, lo, hi: int, spec: Layout_Spec) -> Error {
-	line: tx.Line
-	if e := tx.line_init(&line, value[lo:hi], spec.family, spec.size, f.allocator); e != .None {
-		return shape_error(e)
+shape_line :: proc(f: ^Field, line: ^tx.Line, value: string, spec: Layout_Spec) -> tx.Error {
+	when TEXT_FIELD_COUNT_WORK {
+		work.row_shapes += 1
 	}
-	defer tx.line_destroy(&line)
+	return tx.line_init(line, value, spec.family, spec.size, f.allocator)
+}
+
+// Records the shaped line of text[lo:hi] as one row.
+@(private)
+record_row :: proc(b: ^Build, line: ^tx.Line, lo, hi: int) -> Error {
 	if _, e := append(&b.first, len(b.stops)); e != nil {
 		return .Allocation
 	}
 	if _, e := append(&b.rows, Row{lo = lo, hi = hi, width = line.metrics.advance}); e != nil {
 		return .Allocation
 	}
-	for s in tx.line_stops(&line) {
+	for s in tx.line_stops(line) {
 		if _, e := append(&b.stops, Row_Stop{lo + s.byte_offset, s.primary}); e != nil {
 			return .Allocation
 		}
@@ -105,9 +109,10 @@ add_row :: proc(f: ^Field, b: ^Build, value: string, lo, hi: int, spec: Layout_S
 
 // The byte where the row starting at `lo` ends, within the paragraph ending at `end`.
 // Greedy: the last stop after a space that fits, else the last stop that fits, and
-// always at least one stop.
+// always at least one stop. `line` must be zero. When the whole rest of the paragraph
+// fits, it is left shaped for text[lo:hi] and the caller records and destroys it.
 @(private)
-wrap_row :: proc(f: ^Field, value: string, stops: []int, lo, end: int, spec: Layout_Spec) -> (hi: int, err: Error) {
+wrap_row :: proc(f: ^Field, value: string, stops: []int, lo, end: int, spec: Layout_Spec, line: ^tx.Line) -> (hi: int, err: Error) {
 	piece := PIECE_BYTES
 	for {
 		cut := end
@@ -117,13 +122,13 @@ wrap_row :: proc(f: ^Field, value: string, stops: []int, lo, end: int, spec: Lay
 				cut = min(stop_after(stops, lo), end)
 			}
 		}
-		line: tx.Line
-		if e := tx.line_init(&line, value[lo:cut], spec.family, spec.size, f.allocator); e != .None {
+		if e := shape_line(f, line, value[lo:cut], spec); e != .None {
+			tx.line_destroy(line)
 			return 0, shape_error(e)
 		}
 		fit, space := lo, lo
 		all := true
-		for s in tx.line_stops(&line) {
+		for s in tx.line_stops(line) {
 			at := lo + s.byte_offset
 			if at == lo {
 				continue
@@ -138,13 +143,13 @@ wrap_row :: proc(f: ^Field, value: string, stops: []int, lo, end: int, spec: Lay
 				space = at
 			}
 		}
-		tx.line_destroy(&line)
-		if all && cut < end {
+		if all && cut == end {
+			return end, .None
+		}
+		tx.line_destroy(line)
+		if all {
 			piece *= 2
 			continue
-		}
-		if all {
-			return end, .None
 		}
 		if space > lo {
 			return space, .None
@@ -156,11 +161,33 @@ wrap_row :: proc(f: ^Field, value: string, stops: []int, lo, end: int, spec: Lay
 	}
 }
 
+// Appends the row that starts at `lo` and returns where it ends.
+@(private)
+add_row :: proc(f: ^Field, b: ^Build, value: string, stops: []int, lo, end: int, spec: Layout_Spec) -> (hi: int, err: Error) {
+	line: tx.Line
+	defer tx.line_destroy(&line) // safe on a zero line
+	hi = end
+	if lo < end {
+		hi = wrap_row(f, value, stops, lo, end, spec, &line) or_return
+	}
+	if !line.ready {
+		if e := shape_line(f, &line, value[lo:hi], spec); e != .None {
+			return 0, shape_error(e)
+		}
+	}
+	return hi, record_row(b, &line, lo, hi)
+}
+
 @(private)
 build_rows :: proc(f: ^Field, b: ^Build, spec: Layout_Spec) -> Error {
 	value := text(f)
 	if !f.config.multiline {
-		return add_row(f, b, value, 0, len(value), spec)
+		line: tx.Line
+		defer tx.line_destroy(&line)
+		if e := shape_line(f, &line, value, spec); e != .None {
+			return shape_error(e)
+		}
+		return record_row(b, &line, 0, len(value))
 	}
 	stops, ok := caret_stops(value, f.allocator)
 	if !ok {
@@ -172,17 +199,7 @@ build_rows :: proc(f: ^Field, b: ^Build, spec: Layout_Spec) -> Error {
 		end := paragraph_end_from(value, para)
 		lo := para
 		for {
-			hi := end
-			if lo < end {
-				h, e := wrap_row(f, value, stops[:], lo, end, spec)
-				if e != .None {
-					return e
-				}
-				hi = h
-			}
-			if e := add_row(f, b, value, lo, hi, spec); e != .None {
-				return e
-			}
+			hi := add_row(f, b, value, stops[:], lo, end, spec) or_return
 			if hi >= end {
 				break
 			}

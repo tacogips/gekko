@@ -159,17 +159,20 @@ scalar_boundary :: proc(value: string, b: int) -> bool {
 
 // Queries against a host snapshot. Same validation as the session queries.
 
+// Each query converts only the range it was asked for.
 @(private = "package")
-view_ranges :: proc(v: View) -> (selected, marked: Range) {
-	sel, ok := bytes_to_range(v.text, v.sel_lo, v.sel_hi)
-	selected = sel if ok else MISSING
-	marked = MISSING
-	if v.has_mark {
-		if m, mok := bytes_to_range(v.text, v.mark_lo, v.mark_hi); mok {
-			marked = m
-		}
+view_selected :: proc(v: View) -> Range {
+	r, ok := bytes_to_range(v.text, v.sel_lo, v.sel_hi)
+	return r if ok else MISSING
+}
+
+@(private = "package")
+view_marked :: proc(v: View) -> Range {
+	if !v.has_mark {
+		return MISSING
 	}
-	return
+	r, ok := bytes_to_range(v.text, v.mark_lo, v.mark_hi)
+	return r if ok else MISSING
 }
 
 @(private = "package")

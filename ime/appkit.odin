@@ -484,8 +484,7 @@ imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 		if !ok {
 			return missing_ns()
 		}
-		selected, _ := view_ranges(v)
-		return from_range(selected)
+		return from_range(view_selected(v))
 	}
 	return from_range(selected_range(s))
 }
@@ -503,8 +502,7 @@ imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 		if !ok {
 			return missing_ns()
 		}
-		_, marked := view_ranges(v)
-		return from_range(marked)
+		return from_range(view_marked(v))
 	}
 	return from_range(marked_range(s))
 }

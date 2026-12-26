@@ -197,6 +197,12 @@ index_table_destroy :: proc(t: ^Index_Table) {
 	t^ = {}
 }
 
+// Work of mapping caret stops to scalars, for the cost tests. Counted in test builds only.
+@(private, thread_local)
+mapping_work: struct {
+	comparisons, advances: int,
+}
+
 // Index of the last entry of the nondecreasing column `col` (col[0] == 0) that is <= v.
 // v is clamped to be nonnegative, so the result is always a valid index.
 rank_in :: proc(col: []int, offset: int) -> int {
@@ -204,6 +210,9 @@ rank_in :: proc(col: []int, offset: int) -> int {
 	lo, hi := 0, len(col)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2
+		when ODIN_TEST {
+			mapping_work.comparisons += 1
+		}
 		if col[mid] <= v {
 			lo = mid + 1
 		} else {
