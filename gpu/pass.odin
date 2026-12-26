@@ -13,6 +13,8 @@ renderer_destroy :: m.renderer_destroy
 Init_Status :: m.Init_Status
 renderer_init_checked :: m.renderer_init_checked
 renderer_destroy_checked :: m.renderer_destroy_checked
+// Teardown fault selected by name, for tools that prove they keep a renderer they could not drain.
+drain_fault_arm_named :: m.drain_fault_arm_named
 Pixel_Box :: m.Pixel_Box
 edge_to_pixel :: m.edge_to_pixel
 ndc_x :: m.ndc_x

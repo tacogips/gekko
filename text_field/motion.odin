@@ -126,6 +126,19 @@ is_stop :: proc(stops: []int, b: int) -> bool {
 	return false
 }
 
+// [lo, hi] widened to caret stops of `value`; a collapsed selection moves forward.
+@(private)
+snap_selection :: proc(value: string, lo, hi: int, allocator: runtime.Allocator) -> (a, b: int, ok: bool) {
+	stops, sok := caret_stops(value, allocator)
+	if !sok {
+		return 0, 0, false
+	}
+	defer delete(stops)
+	b = hi if is_stop(stops[:], hi) else stop_after(stops[:], hi)
+	a = b if lo == hi else (lo if is_stop(stops[:], lo) else stop_before(stops[:], lo))
+	return a, b, true
+}
+
 // AppKit word movement from byte `from`, snapped to a caret stop in the direction of
 // travel.
 @(private)

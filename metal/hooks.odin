@@ -23,6 +23,17 @@ drain_fault_arm :: proc(fault: Drain_Fault) {
 	armed_drain = fault
 }
 
+// Arms the teardown fault a tool's environment names, `no_fence` or `failed_fence`. Any other
+// text, including the empty string, leaves the state unchanged.
+drain_fault_arm_named :: proc(name: string) {
+	switch name {
+	case "no_fence":
+		armed_drain = .No_Fence
+	case "failed_fence":
+		armed_drain = .Failed_Fence
+	}
+}
+
 // Makes `stage` report a failed acquisition in `renderer_init_checked` and in the string-only
 // `renderer_init` until `.Not_Run` is armed. Arming restarts the reference counts.
 init_fault_arm :: proc(stage: Init_Status) {

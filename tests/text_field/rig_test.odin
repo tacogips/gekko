@@ -18,6 +18,7 @@ Rig :: struct {
 	view, window:  ^NS.Object,
 	slot:          tf.Slot,
 	discards:      int,
+	invalidations: int,
 	on_discard:    proc(r: ^Rig),
 	script:        proc(r: ^Rig), // runs inside interpretKeyEvents:
 	ctx:           runtime.Context,
@@ -55,7 +56,11 @@ imp_discard :: proc "c" (self: rawptr, _: NS.SEL) {
 }
 
 @(private)
-imp_invalidate :: proc "c" (self: rawptr, _: NS.SEL) {}
+imp_invalidate :: proc "c" (self: rawptr, _: NS.SEL) {
+	if g_rig != nil {
+		g_rig.invalidations += 1
+	}
+}
 
 @(private)
 imp_input_context :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {

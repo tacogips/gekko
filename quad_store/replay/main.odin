@@ -536,7 +536,12 @@ main :: proc() {
 		fmt.printfln("REPLAY traces=%d steps=%d", traces, s.steps)
 	}
 	delete(s.events)
-	m.renderer_destroy(&s.r)
+	m.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
+	// Exiting here keeps the only handles until the process ends; returning would drop them.
+	if !m.renderer_destroy_checked(&s.r) {
+		fmt.eprintln("renderer teardown failed: native references retained")
+		os.exit(4)
+	}
 	if len(track.allocation_map) > 0 || len(track.bad_free_array) > 0 || track.current_memory_allocated != 0 {
 		fmt.eprintfln("replay: %d leaked allocations, %d bad frees", len(track.allocation_map), len(track.bad_free_array))
 		code = 3

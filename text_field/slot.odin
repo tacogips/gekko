@@ -200,7 +200,7 @@ slot_show :: proc(s: ^Slot, f: ^Field, how: Resolve = .Unset) -> (done: bool, er
 	if s == nil || s.view == nil {
 		return false, .Not_Ready
 	}
-	if s.busy {
+	if s.busy || (s.active != nil && s.active.validating) {
 		return false, .Busy
 	}
 	if f != nil {
@@ -255,6 +255,9 @@ slot_blur :: proc(s: ^Slot, how: Resolve = .Unset) -> (done: bool, err: Error) {
 		return false, .Busy
 	}
 	f := s.active
+	if f != nil && f.validating {
+		return false, .Busy
+	}
 	if f == nil {
 		return true, .None
 	}

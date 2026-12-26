@@ -243,6 +243,60 @@ scan_jpeg :: proc "contextless" (b: []u8) -> (Scan, Error) {
 }
 
 @(private)
+vp8l_size :: proc "contextless" (data: []u8) -> (w, h: u32, ok: bool) {
+	if len(data) < 5 || data[0] != 0x2F {
+		return
+	}
+	bits := le32(data, 1)
+	return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1, true
+}
+
+@(private)
+vp8_size :: proc "contextless" (data: []u8) -> (w, h: u32, ok: bool) {
+	if len(data) < 10 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A {
+		return
+	}
+	return le16(data, 6) & 0x3FFF, le16(data, 8) & 0x3FFF, true
+}
+
+// An animation frame: a 16-byte header, then padded chunks within the frame that hold
+// exactly one VP8 or VP8L image.
+@(private)
+webp_frame_valid :: proc "contextless" (frame: []u8) -> bool {
+	images := 0
+	pos := 16
+	if len(frame) < pos {
+		return false
+	}
+	for pos < len(frame) {
+		if !have(frame, pos, 8) {
+			return false
+		}
+		kind := string(frame[pos:pos + 4])
+		n := u64(le32(frame, pos + 4))
+		padded := n + (n & 1)
+		if !range_ok(u64(len(frame)), u64(pos + 8), padded) {
+			return false
+		}
+		data := frame[pos + 8:pos + 8 + int(n)]
+		switch kind {
+		case "VP8L":
+			if _, _, ok := vp8l_size(data); !ok {
+				return false
+			}
+			images += 1
+		case "VP8 ":
+			if w, h, ok := vp8_size(data); !ok || w == 0 || h == 0 {
+				return false
+			}
+			images += 1
+		}
+		pos += 8 + int(padded)
+	}
+	return images == 1
+}
+
+@(private)
 scan_webp :: proc "contextless" (b: []u8) -> (Scan, Error) {
 	s := Scan{format = .WebP}
 	total := u64(le32(b, 4)) + 8
@@ -276,19 +330,23 @@ scan_webp :: proc "contextless" (b: []u8) -> (Scan, Error) {
 			xh = (u32(data[7]) | u32(data[8]) << 8 | u32(data[9]) << 16) + 1
 			vp8x = true
 		case "VP8L":
-			if len(data) < 5 || data[0] != 0x2F || lossless || lossy {
+			w, h, ok := vp8l_size(data)
+			if !ok || lossless || lossy {
 				return {}, .Malformed
 			}
-			bits := le32(data, 1)
-			iw, ih = (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1
+			iw, ih = w, h
 			lossless, image = true, true
 		case "VP8 ":
-			if len(data) < 10 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A || lossless || lossy {
+			w, h, ok := vp8_size(data)
+			if !ok || lossless || lossy {
 				return {}, .Malformed
 			}
-			iw, ih = le16(data, 6) & 0x3FFF, le16(data, 8) & 0x3FFF
+			iw, ih = w, h
 			lossy, image = true, true
 		case "ANMF":
+			if !webp_frame_valid(data) {
+				return {}, .Malformed
+			}
 			image = true
 		}
 		pos += 8 + int(padded)
@@ -507,17 +565,25 @@ scan_tiff :: proc "contextless" (b: []u8) -> (Scan, Error) {
 	if s.width == 0 || s.height == 0 {
 		return {}, .Malformed
 	}
-	offsets, sizes := strips, strip_counts
-	if !strips.seen && !strip_counts.seen {
-		offsets, sizes = tiles, tile_counts
-	}
-	if !offsets.seen || !sizes.seen || offsets.count != sizes.count {
-		return {}, .Malformed
-	}
-	for i in 0 ..< offsets.count {
-		if !range_ok(u64(len(b)), u64(tiff_value(t, offsets, i)), u64(tiff_value(t, sizes, i))) {
-			return {}, .Truncated
+	// A decoder may read either family, so every declared one is checked in full.
+	declared := false
+	for pair in ([2][2]Tiff_Array{{strips, strip_counts}, {tiles, tile_counts}}) {
+		offsets, sizes := pair[0], pair[1]
+		if !offsets.seen && !sizes.seen {
+			continue
 		}
+		if !offsets.seen || !sizes.seen || offsets.count != sizes.count {
+			return {}, .Malformed
+		}
+		for i in 0 ..< offsets.count {
+			if !range_ok(u64(len(b)), u64(tiff_value(t, offsets, i)), u64(tiff_value(t, sizes, i))) {
+				return {}, .Truncated
+			}
+		}
+		declared = true
+	}
+	if !declared {
+		return {}, .Malformed
 	}
 	// TIFF has no end marker: trailing bytes are never reported.
 	s.end = len(b)

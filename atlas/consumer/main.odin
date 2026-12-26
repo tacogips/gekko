@@ -34,6 +34,15 @@ src_byte :: proc(i, j, c: int) -> byte {
 	return 200 // A
 }
 
+// Exits while `r` still holds its references when the final drain cannot be proven.
+close_renderer :: proc(r: ^m.Renderer) {
+	m.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
+	if !m.renderer_destroy_checked(r) {
+		fmt.eprintln("renderer teardown failed: native references retained")
+		os.exit(4)
+	}
+}
+
 run :: proc() -> (ok: bool) {
 	NS.scoped_autoreleasepool()
 	r: m.Renderer
@@ -42,7 +51,7 @@ run :: proc() -> (ok: bool) {
 		delete(reason)
 		return false
 	}
-	defer m.renderer_destroy(&r)
+	defer close_renderer(&r)
 
 	pipe: atlas.Pipeline
 	if err := atlas.init(&pipe, &r); err != .None {

@@ -345,12 +345,14 @@ layout :: proc(f: ^Field, spec: Layout_Spec) -> Error {
 		return e
 	}
 	before_x, before_y, had := f.view.scroll_x, f.view.scroll_y, f.view.has_spec
-	old_box := f.view.spec.box
+	// Compared before the old family is freed.
+	respecified := !had || old.box != spec.box || old.family != spec.family || old.size != spec.size ||
+		old.line_height != spec.line_height
 	delete(f.view.spec.family, f.allocator)
 	f.view.spec = stored
 	f.view.has_spec = true
 	layout_follow(f)
-	if active(f) && (!had || old_box != spec.box || before_x != f.view.scroll_x || before_y != f.view.scroll_y) {
+	if active(f) && (respecified || before_x != f.view.scroll_x || before_y != f.view.scroll_y) {
 		ime.invalidate_coordinates(f.session.view)
 	}
 	return .None

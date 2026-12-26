@@ -717,7 +717,12 @@ teardown :: proc(s: ^Sut) -> bool {
 		release_out(s, i)
 	}
 	paint.destroy(&s.painter)
-	metal.renderer_destroy(&s.renderer)
+	metal.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
+	// Exiting here keeps the only handles until the process ends; returning would drop them.
+	if !metal.renderer_destroy_checked(&s.renderer) {
+		fmt.eprintln("renderer teardown failed: native references retained")
+		os.exit(4)
+	}
 	c := paint.hooks_counts()
 	good := balanced(c)
 	if !good {

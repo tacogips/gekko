@@ -749,6 +749,15 @@ def odin_cmd(verb, pkg, mode, out, dep=None, extra=()):
     return cmd
 
 
+def drain_fault_controls(h, name, argv, mode):
+    """A tool that cannot prove its final drain must fail while it still owns the renderer."""
+    for fault in ("no_fence", "failed_fence"):
+        out = h.run(f"{name}-{fault}-{mode}", argv, mode=mode, expect_fail=True,
+                    env=dict(h.env, GEKKO_DRAIN_FAULT=fault))
+        if "renderer teardown failed: native references retained" not in out:
+            raise Gate(f"{name}-{fault}-{mode}: no teardown diagnostic")
+
+
 def check_otool(h, binary, label, allow_text=False):
     out = h.run(f"otool-{label}", ["otool", "-L", binary])
     libs = [line.split(" (")[0].strip() for line in out.splitlines()[1:] if line.startswith("\t")]
@@ -799,6 +808,7 @@ def gate_normal_builds(h):
         check_closure(h, dep, "consumer", f"consumer-{mode}")
         check_otool(h, exe, f"consumer-{mode}")
         out = h.run(f"consumer-run-{mode}", [exe], mode=mode)
+        drain_fault_controls(h, "consumer", [exe], mode)
         m = re.search(r"^CONSUMER ok=(\d) outstanding=(\d+) code=(\d+)$", out, re.M)
         if not m or m.group(1) != "1" or m.group(2) != "0" or m.group(3) != "0":
             raise Gate(f"consumer-{mode}: {m.group(0) if m else 'no CONSUMER line'}")
@@ -811,6 +821,7 @@ def gate_normal_builds(h):
         check_closure(h, dep, "interleave", f"interleave-{mode}")
         check_otool(h, exe, f"interleave-{mode}", allow_text=True)
         out = h.run(f"interleave-run-{mode}", [exe], mode=mode)
+        drain_fault_controls(h, "interleave", [exe], mode)
         m = re.search(r"^INTERLEAVE ok=(\d) outstanding=(\d+) code=(\d+)$", out, re.M)
         if not m or m.group(1) != "1" or m.group(2) != "0" or m.group(3) != "0":
             raise Gate(f"interleave-{mode}: {m.group(0) if m else 'no INTERLEAVE line'}")
@@ -901,6 +912,7 @@ def tests_and_replay_mode(h, mode, manifest, oracle, oracle_lines, rows, traces)
         h.coverage[f"devices_physical_{mode}"] = int(d.group(1))
         h.coverage[f"device_tag_coverage_{mode}"] = d.group(2)  # simulated logical tags; physical not exercised
     replay_negatives(h, exe, traces["directed"][0], mode)
+    drain_fault_controls(h, "replay-teardown", [exe, traces["directed"][0][0]], mode)
 
 
 def gate_tests_and_replay(h, manifest, oracle, oracle_lines, rows, traces):

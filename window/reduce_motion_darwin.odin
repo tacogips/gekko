@@ -51,11 +51,23 @@ ak_motion_observe :: proc(w: ^Window, on: bool) {
 	}
 }
 
+// Delegate lookups made by the observer; a test counts them to see that a delivery off the main
+// thread makes none.
+when ODIN_TEST {
+	@(private)
+	motion_lookups: int
+}
+
 @(private)
 imp_display_options :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
+	// The thread comes first: the delegate and its session belong to the main thread.
+	if !bool(NS.Thread.isMainThreadStatic()) {
+		return
+	}
+	when ODIN_TEST {motion_lookups += 1}
 	w := delegate_window(self)
-	if w == nil || !bool(NS.Thread.isMainThreadStatic()) {
+	if w == nil {
 		return
 	}
 	NS.scoped_autoreleasepool()

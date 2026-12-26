@@ -1005,11 +1005,21 @@ def tests_and_replay_mode(h, mode, oracle, traces):
             raise Gate(f"replay-{kind}-{mode}: validation or memory diagnostics")
         h.coverage[f"replayed_{kind}_{mode}"] = states
     replay_negatives(h, exe, traces["directed"][0], mode)
+    drain_fault_controls(h, "replay-teardown", [exe, traces["directed"][0][0]], mode)
     h.notes.setdefault("replay_exe", {})[mode] = str(exe)
 
 
 def gate_tests_and_replay(h, oracle, traces):
     check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES])
+
+
+def drain_fault_controls(h, name, argv, mode):
+    """A tool that cannot prove its final drain must fail while it still owns the renderer."""
+    for fault in ("no_fence", "failed_fence"):
+        out = h.run(f"{name}-{fault}-{mode}", argv, mode=mode, expect_fail=True,
+                    env=dict(h.env, GEKKO_DRAIN_FAULT=fault))
+        if "renderer teardown failed: native references retained" not in out:
+            raise Gate(f"{name}-{fault}-{mode}: no teardown diagnostic")
 
 
 def replay_negatives(h, exe, directed_files, mode):
@@ -1290,6 +1300,7 @@ def smoke_and_bench(h):
         mode = list(MODES)[-1]
         counted = build_exe(h, mode, "bench-counted", f"{PKG}/bench", "bench", [HOOKS])
         out = h.run("bench-counted-run", [counted], mode=mode, timeout=900, env=bench_env)
+        drain_fault_controls(h, "bench-teardown", [counted, "--iters", "2", "--warmup", "1"], mode)
         if "BENCH_DONE counted=1" not in out or "BENCH counted violation" in out:
             raise Gate("bench: counted run did not report ok")
         return out

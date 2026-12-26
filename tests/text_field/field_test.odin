@@ -834,6 +834,7 @@ allocation_failure_is_atomic :: proc(t: ^testing.T) {
 				}
 			}
 			before := shoot(&f)
+			refreshed := r.invalidations
 			fault.countdown = n
 			fault.armed = true
 			switch which {
@@ -851,6 +852,9 @@ allocation_failure_is_atomic :: proc(t: ^testing.T) {
 			fault.armed = false
 			if fault.fired {
 				testing.expectf(t, shoot(&f) == before, "%v: allocation %d changed state", which, n)
+				if which == .Layout {
+					testing.expectf(t, r.invalidations == refreshed, "failed layout %d refreshed coordinates", n)
+				}
 			}
 			close_field(t, &r, &f)
 			rig_destroy(t, &r)
@@ -1386,4 +1390,195 @@ unmark_validator_veto_cancels_composition :: proc(t: ^testing.T) {
  _, _, has := tf.marked(&a)
  testing.expect(t, !has)
  close_field(t, &r, &a)
+}
+
+// ---- cluster endpoints --------------------------------------------------------
+
+@(test)
+interior_endpoints_are_refused :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	Case :: struct {value: string, inside, end: int, multiline: bool}
+	for c in ([]Case{{"か\u3099", 3, 6, false}, {"\r\n", 1, 2, true}}) {
+		f: tf.Field
+		open(t, &r, &f, config(&r, c.multiline), c.value)
+		testing.expect_value(t, tf.select(&f, 0, c.end), tf.Error.None)
+		for pair in ([][2]int{{c.inside, c.inside}, {0, c.inside}, {c.inside, 0}, {c.end, c.inside}, {c.inside, c.end}}) {
+			testing.expect_value(t, tf.select(&f, pair[0], pair[1]), tf.Error.Invalid_Range)
+			testing.expect_value(t, tf.set_text(&f, c.value, pair[0], pair[1]), tf.Error.Invalid_Range)
+			anchor, at := tf.selection(&f)
+			testing.expect_value(t, anchor, 0)
+			testing.expect_value(t, at, c.end)
+		}
+		close_field(t, &r, &f)
+	}
+}
+
+@(test)
+joined_clusters_keep_the_caret_outside :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	for native in ([]bool{false, true}) {
+		f: tf.Field
+		open(t, &r, &f, config(&r), "\u3099")
+		testing.expect_value(t, tf.select(&f, 0, 0), tf.Error.None)
+		if native {type(&r, "か")} else {testing.expect_value(t, tf.insert(&f, "か"), tf.Error.None)}
+		testing.expect_value(t, caret(&f), 6)
+		action(&r, "undo:")
+		testing.expect_value(t, tf.text(&f), "\u3099")
+		action(&r, "redo:")
+		testing.expect_value(t, tf.text(&f), "か\u3099")
+		testing.expect_value(t, caret(&f), 6)
+		command(&r, "deleteBackward:")
+		testing.expect_value(t, tf.text(&f), "")
+		action(&r, "undo:")
+		testing.expect_value(t, tf.text(&f), "か\u3099")
+		testing.expect_value(t, caret(&f), 6)
+		action(&r, "redo:")
+		testing.expect_value(t, tf.text(&f), "")
+		close_field(t, &r, &f)
+	}
+	// A committed composition joins the same way.
+	g: tf.Field
+	open(t, &r, &g, config(&r), "\u3099")
+	testing.expect_value(t, tf.select(&g, 0, 0), tf.Error.None)
+	mark(&r, "か")
+	testing.expect_value(t, caret(&g), 3) // the input method's own scalar range
+	testing.expect_value(t, tf.resolve(&g, .Commit), tf.Error.None)
+	testing.expect_value(t, caret(&g), 6)
+	close_field(t, &r, &g)
+	h: tf.Field
+	open(t, &r, &h, config(&r, true), "\n")
+	testing.expect_value(t, tf.select(&h, 0, 0), tf.Error.None)
+	type(&r, "\r")
+	testing.expect_value(t, caret(&h), 2)
+	close_field(t, &r, &h)
+}
+
+@(test)
+cluster_checks_survive_allocation_failure :: proc(t: ^testing.T) {
+	for reset in ([]bool{false, true}) {
+		for n := 0; ; n += 1 {
+			r: Rig
+			rig_init(t, &r)
+			fault := Fault{inner = context.allocator}
+			f: tf.Field
+			testing.expect_value(t, tf.init(&f, config(&r), hooks(&r), "か\u3099", mem.Allocator{fault_proc, &fault}), tf.Error.None)
+			before := shoot(&f)
+			fault.countdown, fault.armed = n, true
+			e := tf.set_text(&f, "ab", 1, 1) if reset else tf.select(&f, 0, 0)
+			fault.armed = false
+			if fault.fired {
+				testing.expect_value(t, e, tf.Error.Allocation)
+				testing.expectf(t, shoot(&f) == before, "reset %v: allocation %d changed state", reset, n)
+			} else {
+				testing.expect_value(t, e, tf.Error.None)
+				testing.expectf(t, n > 0, "reset %v: nothing was checked", reset)
+			}
+			testing.expect_value(t, tf.destroy(&f), tf.Error.None)
+			rig_destroy(t, &r)
+			if !fault.fired || n > 100 {break}
+		}
+	}
+}
+
+// ---- a validator may not move the slot ------------------------------------------
+
+@(private)
+Validator_Swap :: struct {
+	a, b:   tf.Field,
+	action: int, // 0 show b, 1 show a, 2 show nil, 3 blur
+	armed:  bool,
+	calls:  int,
+	done:   bool,
+	err:    tf.Error,
+	queue:  bool,
+}
+
+@(test)
+validator_cannot_move_the_slot :: proc(t: ^testing.T) {
+	for action in 0 ..< 4 {
+		for queue in ([]bool{false, true}) {
+			r: Rig
+			rig_init(t, &r)
+			p := Validator_Swap{action = action, queue = queue}
+			r.user = &p
+			h := hooks(&r)
+			h.validate = proc(user: rawptr, value: string) -> bool {
+				r := (^Rig)(user)
+				p := (^Validator_Swap)(r.user)
+				if p.armed {
+					p.calls += 1
+					switch p.action {
+					case 0: p.done, p.err = tf.slot_show(&r.slot, &p.b, .Commit)
+					case 1: p.done, p.err = tf.slot_show(&r.slot, &p.a, .Commit)
+					case 2: p.done, p.err = tf.slot_show(&r.slot, nil, .Commit)
+					case 3: p.done, p.err = tf.slot_blur(&r.slot, .Commit)
+					}
+				}
+				return true
+			}
+			testing.expect_value(t, tf.init(&p.a, config(&r), h, ""), tf.Error.None)
+			testing.expect_value(t, tf.init(&p.b, config(&r), hooks(&r), ""), tf.Error.None)
+			tf.slot_show(&r.slot, &p.a)
+			key(&r, proc(r: ^Rig) {
+				p := (^Validator_Swap)(r.user)
+				if p.queue {
+					done, err := tf.slot_show(&r.slot, &p.b, .Commit)
+					assert(!done && err == .None)
+				}
+				p.armed = true
+				type(r, "x")
+				p.armed = false
+			})
+			testing.expect_value(t, p.calls, 1)
+			testing.expectf(t, !p.done && p.err == .Busy, "action %d queued %v: %v %v", action, queue, p.done, p.err)
+			testing.expect(t, tf.slot_active(&r.slot) == (&p.b if queue else &p.a), "binding after unwind")
+			testing.expect_value(t, tf.text(&p.a), "x")
+			tf.slot_show(&r.slot, nil, .Cancel)
+			testing.expect_value(t, tf.destroy(&p.a), tf.Error.None)
+			testing.expect_value(t, tf.destroy(&p.b), tf.Error.None)
+			rig_destroy(t, &r)
+		}
+	}
+}
+
+// ---- candidate geometry follows the spec ----------------------------------------
+
+@(test)
+spec_changes_refresh_candidate_coordinates :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	open(t, &r, &f, config(&r), "abc")
+	base := tf.Layout_Spec{box = {10, 20, 200, 60}, size = 13, line_height = 16}
+	refreshes :: proc(t: ^testing.T, r: ^Rig, f: ^tf.Field, s: tf.Layout_Spec) -> int {
+		before := r.invalidations
+		testing.expect_value(t, tf.layout(f, s), tf.Error.None)
+		return r.invalidations - before
+	}
+	testing.expect(t, refreshes(t, &r, &f, base) > 0, "first layout")
+	testing.expect_value(t, refreshes(t, &r, &f, base), 0)
+	taller, bigger, family := base, base, base
+	taller.line_height = 24
+	bigger.line_height, bigger.size = 24, 15
+	family.line_height, family.size, family.family = 24, 15, "Menlo"
+	for s, i in ([]tf.Layout_Spec{taller, bigger, family}) {
+		testing.expectf(t, refreshes(t, &r, &f, s) > 0, "change %d", i)
+		testing.expect_value(t, refreshes(t, &r, &f, s), 0)
+	}
+	bad := base
+	bad.size = 0
+	before := r.invalidations
+	testing.expect_value(t, tf.layout(&f, bad), tf.Error.Layout)
+	testing.expect_value(t, r.invalidations, before)
+	close_field(t, &r, &f)
+	g: tf.Field
+	testing.expect_value(t, tf.init(&g, config(&r), hooks(&r), "abc"), tf.Error.None)
+	testing.expect_value(t, refreshes(t, &r, &g, base), 0)
+	testing.expect_value(t, refreshes(t, &r, &g, taller), 0)
+	testing.expect_value(t, tf.destroy(&g), tf.Error.None)
 }

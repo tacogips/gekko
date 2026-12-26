@@ -139,6 +139,20 @@ passive_child_allows_choice :: proc(t: ^testing.T) {
 			testing.expect(t, r.closed.count == 0 && o.depth == 2 && live(&o, upper))
 		}
 	}
+	// A child over the parent numbers its rows alike: releasing on the child picks nothing.
+	for dismiss in ([2]bool{false, true}) {
+		o: Owner
+		lower := must_open(t, &o, policy = {dismiss = dismiss})
+		upper := must_open(t, &o, Rect{5, 0, 10, 10}, {outside = .Pass_Keep, dismiss = dismiss})
+		r := down(&o, 1, 1, 2)
+		testing.expect(t, r.target == lower)
+		r = release(&o, 7, 1, 2)
+		testing.expect(t, r.consumed && r.target == lower)
+		testing.expect(t, r.chosen == {} && r.closed.count == 0 && o.depth == 2 && live(&o, upper))
+		// Outside the child the parent still wins.
+		down(&o, 1, 1, 2)
+		testing.expect(t, release(&o, 2, 1, 2).chosen == lower)
+	}
 }
 
 @(test)

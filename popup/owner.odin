@@ -349,7 +349,9 @@ pointer :: proc "contextless" (o: ^Owner, e: Pointer_Event) -> (r: Reply) {
 			i := find(o, t)
 			r.inside = i >= 0 && contains(o.layers[i].rect, e.x, e.y)
 			if r.inside {r.part = e.part}
-			if e.kind == .Up && r.inside && part != 0 && part == e.part && uncovered(o, i) && ready(o.layers[i]) {
+			// The host numbers the part under the pointer: only the captured layer's own parts count.
+			if e.kind == .Up && r.inside && part != 0 && part == e.part && hit_index(o, e.x, e.y) == i &&
+			   uncovered(o, i) && ready(o.layers[i]) {
 				pick(o, i, part, &r)
 			}
 		}

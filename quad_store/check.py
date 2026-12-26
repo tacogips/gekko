@@ -797,6 +797,15 @@ def odin_cmd(verb, pkg, mode, out, dep=None, extra=()):
     return cmd
 
 
+def drain_fault_controls(h, name, argv, mode):
+    """A tool that cannot prove its final drain must fail while it still owns the renderer."""
+    for fault in ("no_fence", "failed_fence"):
+        out = h.run(f"{name}-{fault}-{mode}", argv, mode=mode, expect_fail=True,
+                    env=dict(h.env, GEKKO_DRAIN_FAULT=fault))
+        if "renderer teardown failed: native references retained" not in out:
+            raise Gate(f"{name}-{fault}-{mode}: no teardown diagnostic")
+
+
 def check_otool(h, binary, label):
     out = h.run(f"otool-{label}", ["otool", "-L", binary])
     libs = [line.split(" (")[0].strip() for line in out.splitlines()[1:] if line.startswith("\t")]
@@ -858,6 +867,7 @@ def gate_normal_builds(h):
         check_closure(h, dep, "runner", f"runner-{mode}")
         check_otool(h, exe, f"runner-{mode}")
         out = h.run(f"runner-run-{mode}", [exe], mode=mode)
+        drain_fault_controls(h, "runner", [exe], mode)
         m = re.search(r"^CONSUMER ok=(\d) outstanding=(\d+) code=(\d+)$", out, re.M)
         if not m or m.group(1) != "1" or m.group(2) != "0" or m.group(3) != "0":
             raise Gate(f"runner-{mode}: {m.group(0) if m else 'no CONSUMER line'}")
@@ -939,6 +949,7 @@ def tests_and_replay_mode(h, mode, manifest, oracle, oracle_lines, rows, traces)
         check_metal_clean(out, f"replay-{kind}-{mode}")
         h.coverage[f"replayed_{kind}_{mode}"] = states
     replay_negatives(h, exe, traces["directed"][0], mode)
+    drain_fault_controls(h, "replay-teardown", [exe, traces["directed"][0][0]], mode)
 
 
 def gate_tests_and_replay(h, manifest, oracle, oracle_lines, rows, traces):

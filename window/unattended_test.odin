@@ -6,7 +6,9 @@ package window
 // NSApplication, window or GPU is touched. Native behavior is tested by
 // tests/unattended_window.
 
+import "base:intrinsics"
 import "core:testing"
+import "core:thread"
 import NS "core:sys/darwin/Foundation"
 
 unattended_config :: proc(f: ^Fake) -> Config {
@@ -164,6 +166,51 @@ unattended_path_selection_is_final :: proc(t: ^testing.T) {
 	testing.expect_value(t, unattended_select_path(.Drawable, false, &m2), Present_Path.Drawable)
 }
 
+@(private = "file")
+motion_polls: int
+
+// Delivers the display-options notification to a delegate bound to the fake session, first from a
+// worker thread and then from this one. No window or real observer is involved.
+@(private = "file")
+expect_observer_checks_the_thread_first :: proc(t: ^testing.T, f: ^Fake, w: ^Window) {
+	NS.scoped_autoreleasepool()
+	cls := window_delegate_class()
+	del := intrinsics.objc_send(^NS.Object, intrinsics.objc_send(^NS.Object, (^NS.Object)(cls), "alloc"), "init")
+	if !testing.expect(t, del != nil) {
+		return
+	}
+	defer del->release()
+	slot := slot_for(del, DELEGATE_IVAR)
+	if !testing.expect(t, slot != nil) {
+		return
+	}
+	saved, saved_motion, saved_poll := w.native_state, w.motion, f.b.reduce_motion
+	slot^ = w
+	w.native_state.bound, w.native_state.window_delegate = true, del
+	w.motion = {known = true, reduced = false}
+	f.b.reduce_motion = proc(b: ^Backend, w: ^Window) -> bool {
+		motion_polls += 1
+		return true
+	}
+	motion_polls, motion_lookups = 0, 0
+	// lifetime: `del` outlives the worker, which is joined before anything else touches the session.
+	worker := thread.create_and_start_with_poly_data(del, proc(d: ^NS.Object) {
+		imp_display_options(d, nil, nil)
+	})
+	if testing.expect(t, worker != nil) {
+		thread.destroy(worker)
+		testing.expect_value(t, motion_lookups, 0)
+		testing.expect_value(t, motion_polls, 0)
+	}
+	motion_lookups = 0
+	imp_display_options(del, nil, nil)
+	testing.expect_value(t, motion_lookups, 1)
+	testing.expect_value(t, motion_polls, 1)
+	testing.expect(t, w.motion.reduced)
+	slot^ = nil
+	w.native_state, w.motion, f.b.reduce_motion = saved, saved_motion, saved_poll
+}
+
 @(test)
 unattended_fake_session_never_fronts :: proc(t: ^testing.T) {
 	f: Fake
@@ -180,6 +227,7 @@ unattended_fake_session_never_fronts :: proc(t: ^testing.T) {
 	testing.expect(t, !request_focus(w))
 	testing.expect_value(t, f.counts[.Front], 0)
 	testing.expect_value(t, window_frame_cycle(w), Frame_Outcome.Submitted)
+	expect_observer_checks_the_thread_first(t, &f, w)
 	testing.expect(t, finish(w))
 	testing.expect_value(t, f.counts[.Front], 0)
 	testing.expect_value(t, f.counts[.Run_Loop], 0)

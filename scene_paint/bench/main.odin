@@ -77,7 +77,12 @@ fixture_init :: proc(fx: ^Fixture, scale: f64) -> bool {
 
 fixture_destroy :: proc(fx: ^Fixture) {
 	if fx.target != nil {fx.target->release()}
-	metal.renderer_destroy(&fx.r)
+	metal.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
+	// Exiting here keeps the only handles until the process ends; returning would drop them.
+	if !metal.renderer_destroy_checked(&fx.r) {
+		fmt.eprintln("renderer teardown failed: native references retained")
+		os.exit(4)
+	}
 }
 
 build_scene :: proc(w: ^ui.Window) -> bool {

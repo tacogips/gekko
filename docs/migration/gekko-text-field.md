@@ -369,6 +369,10 @@ paragraph.
 - Deleting with a selection deletes it, whatever the op.
 - Caret stops: split at hard breaks, treat CRLF as one break, and use `text.caret_boundaries` for the
   paragraph.
+- `select` and `set_text` take caret stops only and return `Invalid_Range` inside a grapheme or CRLF.
+  While composing the input method keeps its own scalar ranges. When an idle edit joins clusters
+  around the new selection, the selection moves outward to stops (a collapsed caret moves forward)
+  before it is published or stored for redo.
 - Word stops: `-[NSAttributedString nextWordFromIndex:forward:]`, then move to the next caret stop in
   the same direction if the result is inside a grapheme.
 - `Line_*` uses the visual row, or the paragraph if there is no layout. `Delete_To_Paragraph_End` at
@@ -403,12 +407,13 @@ it. Oldest entries are dropped until the total fits `undo_bytes`. A new edit dro
   before the next paint, the field rebuilds rows from the stored spec first. Without a spec it
   reports a missing rectangle.
 - A candidate rectangle is clamped into the box and is at least one point wide.
-- If the caret rectangle changes, an active field calls `invalidate_coordinates`.
+- If the box, family, size, line height or caret rectangle changes, an active field calls `invalidate_coordinates`.
 
 ### Blur, swap and ownership
 
 `slot_show` checks the incoming field before changing anything: initialized, not in use by another
-slot, not busy. Then, if the active session is pinned, it records the request and returns
+slot, not busy. While the active field's `validate` runs, `slot_show` and `slot_blur` return
+`Busy` and leave any queued request as it was. Then, if the active session is pinned, it records the request and returns
 `(false, None)`. Otherwise, or from `settled` later:
 
 1. Resolve the active composition. If `validate` refuses a commit, cancel instead.

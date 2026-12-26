@@ -126,6 +126,8 @@ Field :: struct {
 	inited:      bool,
 	reversed:    bool, // the caret is the low end of the selection
 	composed_at: Directed, // selection before the composition
+	snap:        Directed, // where an accepted idle edit's selection moves to, low end first
+	has_snap:    bool,
 	history:     History,
 	staged:      Staged,
 	origin:      Origin,
@@ -312,6 +314,7 @@ revision :: proc(f: ^Field) -> u64 {
 @(private)
 session_accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.View) -> bool {
 	f := (^Field)(user)
+	f.has_snap = false
 	if f.staged.active {
 		history_discard(&f.history, &f.staged)
 	}
@@ -350,12 +353,19 @@ session_accept :: proc(user: rawptr, kind: ime.Change_Kind, old, proposed: ime.V
 			sel_before = {a, c}
 		}
 		typing := f.origin == .Typing && !had_mark
-		st, ok := history_stage(&f.history, before, proposed.text, sel_before, {proposed.sel_lo, proposed.sel_hi}, typing)
+		// An edit can join its neighbours into one cluster around the new selection.
+		lo, hi, snapped := snap_selection(proposed.text, proposed.sel_lo, proposed.sel_hi, f.allocator)
+		if !snapped {
+			f.refusal = .Allocation
+			return false
+		}
+		st, ok := history_stage(&f.history, before, proposed.text, sel_before, {lo, hi}, typing)
 		if !ok {
 			f.refusal = .Allocation
 			return false
 		}
 		f.staged = st
+		f.snap, f.has_snap = {lo, hi}, true
 	}
 	if proposed.has_mark && !had_mark {
 		a, c := selection(f)
@@ -474,16 +484,41 @@ public_error :: proc(f: ^Field, e: ime.Error) -> Error {
 	return .Invalid_Text
 }
 
+// The session is idle again here; its own hooks may not move the selection.
+@(private)
+apply_snap :: proc(f: ^Field) {
+	if f.has_snap {
+		f.has_snap = false
+		ime.session_select(&f.session, f.snap.anchor, f.snap.caret)
+	}
+}
+
+// Public endpoints must be caret stops of `value`, so no later edit splits a cluster.
+@(private)
+check_endpoints :: proc(f: ^Field, value: string, anchor, caret: int) -> Error {
+	stops, ok := caret_stops(value, f.allocator)
+	if !ok {
+		return .Allocation
+	}
+	defer delete(stops)
+	if !is_stop(stops[:], anchor) || !is_stop(stops[:], caret) {
+		return .Invalid_Range
+	}
+	return .None
+}
+
 // Reports the outcome of one session mutation to the host.
 @(private)
 finish :: proc(f: ^Field, e: ime.Error) {
 	published := f.published
 	f.published = false
 	if e != .None {
+		f.has_snap = false
 		history_discard(&f.history, &f.staged)
 		refuse(f, refusal_of(f, e))
 		return
 	}
+	apply_snap(f)
 	if published {
 		notify(f, f.pending)
 	}
@@ -550,6 +585,9 @@ set_text :: proc(f: ^Field, value: string, anchor, caret: int) -> Error {
 	if len(payload) > f.config.limit && len(payload) > len(text(f)) {
 		return .Too_Long
 	}
+	if e := check_endpoints(f, payload, anchor, caret); e != .None {
+		return e
+	}
 	changed := payload != text(f)
 	f.in_use += 1
 	defer f.in_use -= 1
@@ -588,6 +626,12 @@ set_selection :: proc(f: ^Field, anchor, caret: int) -> Error {
 select :: proc(f: ^Field, anchor, caret: int) -> Error {
 	if e := busy(f); e != .None {
 		return e
+	}
+	// While composing, the session refuses with Composing whatever the endpoints are.
+	if !composing(f) {
+		if e := check_endpoints(f, text(f), anchor, caret); e != .None {
+			return e
+		}
 	}
 	f.in_use += 1
 	defer f.in_use -= 1
@@ -890,6 +934,7 @@ resolve_quiet :: proc(f: ^Field, how: Resolve) -> (c: Change, changed: bool, err
 		history_discard(&f.history, &f.staged)
 		return
 	}
+	apply_snap(f)
 	c, changed = f.pending, f.published
 	f.published = false
 	return

@@ -57,7 +57,12 @@ host_down :: proc(h: ^Host) {
 		h.target->release()
 		h.target = nil
 	}
-	gpu.renderer_destroy(&h.r)
+	gpu.drain_fault_arm_named(os.get_env("GEKKO_DRAIN_FAULT", context.temp_allocator))
+	// Exiting here keeps the only handles until the process ends; returning would drop them.
+	if !gpu.renderer_destroy_checked(&h.r) {
+		fmt.eprintln("renderer teardown failed: native references retained")
+		os.exit(4)
+	}
 }
 
 // Open a clear pass through the public gpu helper.
