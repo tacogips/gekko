@@ -16,8 +16,9 @@
 //
 // Effect kinds: 0 none, 1 Down, 2 Move, 3 Up, 4 Cancel, 5 Focus, 6 Blur.
 // Operations (applied op, canonical arg): init 0 | down p | move p | up p |
-// cancel 0 | focus id | deactivate 0 | commit v | commit_dup 0 (rejected).
-// Events after deactivate are treated as reactivated.
+// cancel 0 | focus id | deactivate 0 | activate 0 | commit v | commit_dup 0 (rejected).
+// `active` is 0 from deactivate until activate. Pointer and focus input delivered while it
+// is 0 emits nothing and owns nothing; commits still apply.
 module scene {
   type Eff = (int, int)
   type Effs = List[Eff]
@@ -39,6 +40,8 @@ module scene {
   var pcap: int
   var pfoc: int
   var pvariant: int
+  var active: int
+  var pactive: int
 
   pure val NONE: Effs = []
   pure val COORD: List[int] = [0, 1, 2, 3, 4, 5, 7]
@@ -117,8 +120,11 @@ module scene {
 
   pure def probeIdx(o: str, a: int): int = if (o == "down" or o == "move" or o == "up") a else 3
 
+  // Input that is ignored: inactive pointer and focus input, and activate.
+  pure def doNothing(v: int, c: int, f: int): Res = { v: v, c: c, f: f, es: NONE }
+
   // Records the applied op and the pre-state history; effects are rebuilt on every step.
-  action publish(o: str, a: int, r: Res): bool = all {
+  action publish(o: str, a: int, r: Res, on: int): bool = all {
     op' = o,
     arg' = a,
     frameKind' = r.v,
@@ -134,7 +140,9 @@ module scene {
     i2' = slot(r.es, 2)._2,
     pcap' = cap,
     pfoc' = foc,
-    pvariant' = frameKind
+    pvariant' = frameKind,
+    active' = on,
+    pactive' = active
   }
 
   action init = all {
@@ -153,22 +161,27 @@ module scene {
     i2' = 0,
     pcap' = 0,
     pfoc' = 0,
-    pvariant' = 0
+    pvariant' = 0,
+    active' = 1,
+    pactive' = 1
   }
 
   action step = {
     nondet p = 0.to(6).oneOf()
     nondet v = 0.to(6).oneOf()
     nondet id = 0.to(3).oneOf()
+    val idle = doNothing(frameKind, cap, foc)
+    val off = active == 0
     any {
-      publish("down", p, doDown(frameKind, cap, foc, p)),
-      publish("move", p, doMove(frameKind, cap, foc, p)),
-      publish("up", p, doUp(frameKind, cap, foc)),
-      publish("cancel", 0, doCancel(frameKind, cap, foc)),
-      publish("focus", id, doFocus(frameKind, cap, foc, id)),
-      publish("deactivate", 0, doDeactivate(frameKind, cap, foc)),
-      publish("commit", v, doCommit(frameKind, cap, foc, v)),
-      publish("commit_dup", 0, { v: frameKind, c: cap, f: foc, es: NONE })
+      publish("down", p, if (off) idle else doDown(frameKind, cap, foc, p), active),
+      publish("move", p, if (off) idle else doMove(frameKind, cap, foc, p), active),
+      publish("up", p, if (off) idle else doUp(frameKind, cap, foc), active),
+      publish("cancel", 0, if (off) idle else doCancel(frameKind, cap, foc), active),
+      publish("focus", id, if (off) idle else doFocus(frameKind, cap, foc, id), active),
+      publish("deactivate", 0, doDeactivate(frameKind, cap, foc), 0),
+      publish("activate", 0, idle, 1),
+      publish("commit", v, doCommit(frameKind, cap, foc, v), active),
+      publish("commit_dup", 0, idle, active)
     }
   }
 
@@ -230,7 +243,9 @@ module scene {
     foc <= 2,
     cap == 0 or reg(frameKind, cap),
     foc == 0 or focusableId(frameKind, foc),
-    uniqueIds(frameKind)
+    uniqueIds(frameKind),
+    active == 0 or active == 1,
+    active == 0 implies (cap == 0 and foc == 0)
   }
 
   // 2. Hit is the highest eligible target unless occluded, inside every clip.
@@ -269,10 +284,23 @@ module scene {
     op == "commit_dup" implies (frameKind == pvariant and cap == pcap and n == 0)
   }
 
+  val inputOp: bool =
+    op == "down" or op == "move" or op == "up" or op == "cancel" or op == "focus"
+
+  // Activation changes only the flag; inactive input does nothing at all.
+  val activeRule: bool = and {
+    op == "deactivate" implies active == 0,
+    op == "activate" implies (active == 1 and n == 0 and cap == pcap and foc == pfoc and frameKind == pvariant),
+    (op != "deactivate" and op != "activate" and op != "init") implies active == pactive,
+    (pactive == 0 and inputOp) implies (n == 0 and cap == 0 and foc == 0 and frameKind == pvariant)
+  }
+
   // Per-operation table, restated from the previous state and the input.
   val tableRule: bool = {
     val h = foldHit(pvariant, coord(arg))
     if (op == "init") (n == 0 and cap == 0 and foc == 0 and frameKind == 0)
+    else if (pactive == 0 and inputOp) (n == 0 and cap == pcap and foc == pfoc and frameKind == pvariant)
+    else if (op == "activate") (n == 0 and cap == pcap and foc == pfoc and frameKind == pvariant)
     else if (op == "down") {
       if (pcap != 0) (n == 0 and cap == pcap and foc == pfoc and frameKind == pvariant)
       else {
@@ -341,5 +369,5 @@ module scene {
     tableRule
   }
 
-  val safe: bool = and { registry, hitRule, captureRule, focusRule, effectRule }
+  val safe: bool = and { registry, hitRule, captureRule, focusRule, effectRule, activeRule }
 }

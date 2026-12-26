@@ -106,10 +106,11 @@ area_clip_segment :: proc "contextless" (a, b: [2]f64, r: $R) -> (t0, t1: f64, o
 | NaN | Check emptiness of **both inputs before** `min` and `max`: those can return the other operand and hide a NaN. A NaN point is never inside. |
 | Infinity | An infinite edge is allowed. An extent that overflows counts as infinite. A segment with a non-finite delta fails. |
 | Precision | Calculations use f64. The far edge is summed first in the rectangle's own type, as the consumers do, so f32 edges agree with what they draw. |
-| Rounding | `{x0, y0, x1, y1}` results are exact. Shapes with an extent can move the far edge by one rounding step. They are exact on a dyadic grid such as half points. |
+| Rounding | Results are exact where the type can represent the computed edges; otherwise an edge is rounded. Shapes with an extent can also move the far edge by one rounding step. They are exact on a dyadic grid such as half points while magnitudes stay within the type's precision. |
+| `area_inset` | A success is never empty: a result that collapses in `r`'s own type (f32 at 2^24, say) fails with the zero value. |
 | Integers | Rejected at compile time by `#assert`. |
 | `area_outside` | Order: above, below, left, right. Empty pieces are left out. No overlap returns `r` itself. An empty `r` returns 0. |
-| `area_outside_all` | Applies the holes in order. If `out` is too small it returns `n = 0, ok = false`, and `out` may be partly written. Two holes need at most 7 entries. Recursion depth is `len(holes)`. |
+| `area_outside_all` | Applies the holes in order. If `out` is too small it returns `n = 0, ok = false`, and `out` may be partly written. Each hole splits a piece into at most 4, so two holes need at most 16 entries (`ui/Areas.lean` proves this bound); ordered splitting can produce 9, so 7 is not enough. Recursion depth is `len(holes)`. |
 | Segment | `t0 <= t1`, both in 0..1. A point segment inside gives `0, 1`. |
 
 A frame of width `w` is `area_outside(r, area_inset(r, w))`. If the inset fails, the frame fills `r`.
@@ -302,7 +303,9 @@ describe   :: proc(d: Difference, buf: []u8) -> string
 - **Lean, `ui/Areas.lean`: yes.** The splitting arithmetic has many edge cases. Over the integers it must prove
   `meet_exact` (a point is in the meet iff it is in both), `empty_iff`, `cover` (the four pieces are exactly the area without
   the hole) and `disjoint` (no two pieces share a point). Definitions as in the code; every proof is `simp only [...]; omega`.
-  `area_outside_all` follows by repeating `cover` and `disjoint`. Lean does not cover floating point; the exhaustive tests do.
+  `split_count` and `splitMany_count` prove that ordered splitting covers every integer point outside all holes exactly
+  once, `two_holes_bound` proves at most 16 pieces, and `inset_ok_implies_nonempty` states the nonempty postcondition on
+  the converted edges. Lean does not cover floating point; the Odin tests run the real rounding.
 - **Lean for the shadow: no.** The record bounds are simple, and the pixel test compares the shader with a second formula.
 - **Quint for visibility: no.** The state is one enum and one flag. The Odin test runs every sequence of five events through
   the production session, 7,776 in all, which is more than a random replay would reach.
@@ -319,7 +322,7 @@ Expectations must come from the listed source, never from the code under test.
    `{0,0,10,1}, {0,7,10,1}, {0,1,1,6}, {9,1,1,6}`.
 2. `areas_partition`: every pair of holes with corners on 0..4 around the area 0.5..3.5, 390,625 pairs. Oracle: at each
    half-step point, count the pieces that hold it. The count must be 1 if the point is in the area and in no hole, else 0. The largest
-   piece count must be 7.
+   piece count on this grid is 7; `areas_two_holes_need_nine_pieces` shows that other coordinates need 9.
 3. `areas_segment`: 331,776 cases of segment ends on 0..5 and boxes on 1..4. Oracle: integer arithmetic at 61 points along the
    segment. All crossing parameters are multiples of 1/60, so it is exact. Tolerance 1e-12.
 
@@ -558,7 +561,7 @@ each repository's `mise.toml`; where no focused task was found, the package's `o
 
 - `mise run verify:draw-helpers` runs the key-name comparison, the Lean proof, the new tests in `none` and `speed`, the
   two native scenarios and the 13 mutation controls, `rows-selected` included.
-- `area_inset` refuses an already empty input, also when `d` is negative.
+- `area_inset` refuses an already empty input, also when `d` is negative, and a result that collapses in the returned type.
 - `pixel` and `sample` return zero for malformed bytes and non-finite coordinates.
 - `AXSelectedChildrenChanged` is posted only with a parent; `AXValueChanged` only for check boxes.
 - A panel less than two pixels thick has a border thinner than one pixel (the clamp to half the short side).
@@ -571,7 +574,7 @@ Run on this machine with Odin dev-2026-12, on scratch copies. No repository task
 
 | Check | Result |
 | --- | --- |
-| Area tests, `none` and `speed` | pass; at most 7 pieces for two holes |
+| Area tests, `none` and `speed` | pass; at most 7 pieces for two holes on the old half-point grid only (ordered splits can need 9) |
 | `ui` package with the new file, both modes | 47 tests pass |
 | `Areas.lean`, warnings as errors | accepted by `lean`; not yet run through the Raven CLI |
 | Panel pixels at 1x and 2x with Metal validation, `none` | worst difference 1/255 |

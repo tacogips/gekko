@@ -1962,3 +1962,46 @@ rows_match_lines_shaped_alone :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// The spans diff_span finds for these edits are the vectors proved in text_field/History.lean.
+// Each must be a whole number of scalars, or undo and redo cannot address it.
+@(test)
+undo_spans_match_the_model :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:              string,
+		before, value:     string,
+		lo, hi:            int, // selection replaced by value
+		after:             string,
+		at:                int,
+		removed, inserted: string,
+	}
+	cases := [?]Case {
+		{"shared lead byte", "é", "ê", 0, 2, "ê", 0, "é", "ê"},
+		{"shared trailing byte", "é", "©", 0, 2, "©", 0, "é", "©"},
+		{"three bytes", "€x", "₭", 0, 3, "₭x", 0, "€", "₭"},
+		{"unequal, shared trailing byte", "é", "x©", 0, 2, "x©", 0, "é", "x©"},
+		{"unequal, shared lead byte", "é", "êx", 0, 2, "êx", 0, "é", "êx"},
+		{"repeated prefix", "aaa", "a", 0, 0, "aaaa", 3, "", "a"},
+		{"repeated prefix, shorter", "abab", "", 0, 2, "ab", 2, "ab", ""},
+	}
+	for c in cases {
+		r: Rig
+		rig_init(t, &r)
+		defer rig_destroy(t, &r)
+		f: tf.Field
+		open(t, &r, &f, config(&r), c.before)
+		defer close_field(t, &r, &f)
+		testing.expectf(t, tf.select(&f, c.lo, c.hi) == .None, "%s: select", c.name)
+		testing.expectf(t, tf.insert(&f, c.value) == .None, "%s: insert", c.name)
+		testing.expectf(t, tf.text(&f) == c.after, "%s: text %q", c.name, tf.text(&f))
+		if !testing.expectf(t, len(f.history.undo) == 1, "%s: %d entries", c.name, len(f.history.undo)) {continue}
+		e := f.history.undo[0]
+		testing.expectf(t, e.at == c.at && string(e.removed) == c.removed && string(e.inserted) == c.inserted,
+			"%s: entry at %d removed %q inserted %q", c.name, e.at, string(e.removed), string(e.inserted))
+		action(&r, "undo:")
+		testing.expectf(t, tf.text(&f) == c.before, "%s: undo gave %q", c.name, tf.text(&f))
+		action(&r, "redo:")
+		testing.expectf(t, tf.text(&f) == c.after, "%s: redo gave %q", c.name, tf.text(&f))
+		testing.expectf(t, r.refused == 0, "%s: %d refusals", c.name, r.refused)
+	}
+}

@@ -2,8 +2,8 @@
 package window
 
 // Replays the frozen geometry model's startup traces (startupTest, stoppedFrontTest,
-// stoppedSampleTest, stoppedInitialResizeTest) through production `window_go_live` on the
-// fake backend. tests/geometry_startup/check.py exports the ITF traces, writes them as a
+// stoppedSampleTest, stoppedInitialResizeTest, and the startup prefixes of raceTest and
+// failureTest) through production `window_go_live` on the fake backend. tests/geometry_startup/check.py exports the ITF traces, writes them as a
 // flat row file and names it in GEKKO_GEOMETRY_TRACES. Without that variable the test
 // replays GR_BUILTIN, so an ordinary run still observes real rows.
 //
@@ -64,6 +64,9 @@ Gr :: struct {
 	resizes:  int,
 	draws:    int,
 	trailing: bool,
+	// The generation when the sample callout was entered: the model's token. Invalidations
+	// during the callout move the current generation past it.
+	sample_token: int,
 }
 
 gr_check :: proc(g: ^Gr, idx: int, what: string, got, want: int) {
@@ -80,10 +83,13 @@ gr_observe :: proc(g: ^Gr, w: ^Window, idx: int, where_: int) {
 	g.observed += 1
 	gr_check(g, idx, "phase", where_, r.v[GR_PHASE])
 	gr_check(g, idx, "startup guard", int(w.startup_frame_guard), int(where_ < 3))
-	gr_check(g, idx, "token", gen if where_ == 1 else 0, r.v[GR_TOKEN])
+	gr_check(g, idx, "token", g.sample_token if where_ == 1 else 0, r.v[GR_TOKEN])
 	gr_check(g, idx, "gen", gen, r.v[GR_GEN])
 	gr_check(g, idx, "dirty", int(w.dirty), r.v[GR_DIRTY])
 	gr_check(g, idx, "failed", int(w.failure != .None), r.v[GR_FAILED])
+	if r.v[GR_FAILED] == 1 {
+		gr_check(g, idx, "failure is Metrics", int(w.failure == .Metrics), 1)
+	}
 	gr_check(g, idx, "rev", int(w.revision), r.v[GR_REV])
 	gr_check(g, idx, "stale", int(w.metrics_stale), r.v[GR_STALE])
 	gr_check(g, idx, "live", int(!w.stopped), r.v[GR_LIVE])
@@ -102,6 +108,9 @@ gr_observe :: proc(g: ^Gr, w: ^Window, idx: int, where_: int) {
 
 // Runs the rows that belong to the callout on the stack, then returns from it.
 gr_callout :: proc(g: ^Gr, w: ^Window, where_: int) {
+	if where_ == 1 {
+		g.sample_token = 1 + int(w.startup_invalidations)
+	}
 	if g.pending >= 0 {
 		gr_observe(g, w, g.pending, where_)
 		g.pending = -1

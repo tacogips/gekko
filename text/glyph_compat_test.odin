@@ -9,6 +9,7 @@ package gekko_text
 
 import "core:log"
 import "core:math"
+import "core:mem"
 import "core:testing"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
@@ -290,4 +291,77 @@ glyph_compat_diagnosis :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect_value(t, d.equal[0][1], TOTAL) // the copy against itself
+}
+
+// A positive subnormal scale passes validation, and phase / scale overflows to infinity. The
+// position must be refused before anything is allocated or drawn.
+@(test)
+glyph_context_defaults_refuse_an_unrepresentable_position :: proc(t: ^testing.T) {
+	s := CF.StringCreateWithCString(nil, "Helvetica", CF.StringEncoding(CF.StringBuiltInEncodings.UTF8))
+	if !testing.expect(t, s != nil) {return}
+	defer release(rawptr(s))
+	face := CT.FontCreateWithName(s, 16, nil)
+	if !testing.expect(t, face != nil) {return}
+	defer release(rawptr(face))
+	units := [2]CF.UniChar{' ', 'A'}
+	glyphs: [2]CG.Glyph
+	if !testing.expect(t, CT.FontGetGlyphsForCharacters(face, &units[0], &glyphs[0], 2)) {return}
+	space, a := u16(glyphs[0]), u16(glyphs[1])
+	tiny := transmute(f64)u64(1) // 2^-1074
+	white := [4]f32{1, 1, 1, 1}
+
+	attempts := 0
+	counting := mem.Allocator {
+		procedure = proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+			(^int)(data)^ += 1
+			return nil, .Out_Of_Memory
+		},
+		data = &attempts, // lifetime: this frame; the allocator does not outlive the test
+	}
+	Case :: struct {phase, scale: [2]f64}
+	for c in ([3]Case{{{0.5, 0}, {tiny, tiny}}, {{0, 0.5}, {tiny, tiny}}, {{0.5, 0.5}, {tiny, tiny}}}) {
+		attempts = 0
+		bm, err := raster_glyph(face, a, c.phase, c.scale, white, counting, true)
+		testing.expect_value(t, err, Error.Too_Large)
+		testing.expect(t, zero_record(bm), "an error returned a partial bitmap")
+		testing.expect_value(t, attempts, 0)
+		testing.expect_value(t, glyph_live, 0)
+		// A draw would meet the armed fault and answer .Native.
+		glyph_fault = .Color_Space
+		bm, err = raster_glyph(face, a, c.phase, c.scale, white, context.allocator, true)
+		glyph_fault = .None
+		testing.expect_value(t, err, Error.Too_Large)
+		testing.expect(t, zero_record(bm))
+		bitmap_destroy(&bm)
+	}
+
+	// Representable positions reach the allocator: a zero fraction on the tiny axis, and the
+	// default mode, which never divides.
+	Reaches :: struct {phase, scale: [2]f64, defaults: bool}
+	for c in ([3]Reaches{{{}, {tiny, tiny}, true}, {{0.5, 0}, {1, tiny}, true}, {{0.5, 0.5}, {tiny, tiny}, false}}) {
+		attempts = 0
+		_, err := raster_glyph(face, a, c.phase, c.scale, white, counting, c.defaults)
+		testing.expect_value(t, err, Error.Allocation)
+		testing.expect_value(t, attempts, 1)
+		bm, ok_err := raster_glyph(face, a, c.phase, c.scale, white, context.allocator, c.defaults)
+		testing.expect_value(t, ok_err, Error.None)
+		testing.expect(t, bm.pixels != nil)
+		bitmap_destroy(&bm)
+		testing.expect_value(t, glyph_live, 0)
+	}
+
+	// Empty successes come first: transparent and inkless glyphs need no position.
+	Empty :: struct {glyph: u16, alpha: f32}
+	for c in ([2]Empty{{a, 0}, {space, 1}}) {
+		attempts = 0
+		bm, err := raster_glyph(face, c.glyph, {0.5, 0.5}, {tiny, tiny}, {1, 1, 1, c.alpha}, counting, true)
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, bm.pixels == nil)
+		testing.expect_value(t, attempts, 0)
+		bitmap_destroy(&bm)
+	}
+
+	// Validation is unchanged.
+	_, err := raster_glyph(face, a, {0.5, 0}, {0, 1}, white, context.allocator, true)
+	testing.expect_value(t, err, Error.Bad_Input)
 }

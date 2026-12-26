@@ -44,6 +44,31 @@ Sut :: struct {
 	op:      string,
 	arg:     int,
 	commit:  bool,
+	deny:    bool, // the validator refuses commits (a trace input)
+	sending: bool, // an input method message is in flight; the veto leaves it alone
+	done:    bool,
+	refusals: int,
+	reason:  string,
+}
+
+// ---- hooks -------------------------------------------------------------------
+
+validate :: proc(user: rawptr, proposed: string) -> bool {
+	s := (^Sut)(user)
+	return s.sending || !s.deny
+}
+
+refused :: proc(user: rawptr, why: tf.Refusal) {
+	s := (^Sut)(user)
+	s.refusals += 1
+	#partial switch why {
+	case .Rejected:
+		s.reason = "Rejected"
+	case .Allocation:
+		s.reason = "Allocation"
+	case:
+		s.reason = "other"
+	}
 }
 
 g: ^Sut
@@ -96,6 +121,8 @@ send_text :: proc(value: string, is_mark: bool) {
 	str := NS.String.alloc()->initWithBytes(raw_data(value), NS.UInteger(len(value)), NS.UTF8StringEncoding)
 	defer (^NS.Object)(str)->release()
 	missing := NS._NSRange{NS.UInteger(ime.NOT_FOUND), 0}
+	g.sending = true
+	defer g.sending = false
 	if is_mark {
 		units := 0
 		for c in value {
@@ -171,18 +198,21 @@ number_of :: proc(f: ^tf.Field) -> int {
 
 apply :: proc(row: q.Record) {
 	g.op = word(column(row, "op"))
-	g.arg, g.commit = 0, false
+	g.arg, g.commit, g.done = 0, false, false
 	active := tf.slot_active(&g.slot)
 	switch g.op {
+	case "veto":
+		g.commit = flag(column(row, "commit"))
+		g.deny = g.commit
 	case "show", "blur":
 		g.commit = flag(column(row, "commit"))
 		how: tf.Resolve = .Commit if g.commit else .Cancel
 		err: tf.Error
 		if g.op == "show" {
 			g.arg = number(column(row, "arg"))
-			_, err = tf.slot_show(&g.slot, field_of(g.arg), how)
+			g.done, err = tf.slot_show(&g.slot, field_of(g.arg), how)
 		} else {
-			_, err = tf.slot_blur(&g.slot, how)
+			g.done, err = tf.slot_blur(&g.slot, how)
 		}
 		if err != .None {
 			fail("%s failed: %v", g.op, err)
@@ -254,6 +284,12 @@ compare :: proc(row: q.Record) {
 	active := tf.slot_active(&g.slot)
 	compare_int(row, "arg", g.arg)
 	compare_bool(row, "commit", g.commit)
+	compare_bool(row, "deny", g.deny)
+	compare_bool(row, "done", g.done)
+	compare_int(row, "refusals", g.refusals)
+	if expected := word(column(row, "reason")); expected != g.reason {
+		fail("field reason: expected %s, actual %s", expected, g.reason)
+	}
 	compare_int(row, "active", number_of(active))
 	bound := ime.bound_session(g.view)
 	if (active == nil) != (bound == nil) || (active != nil && bound != &active.session) {
@@ -377,7 +413,8 @@ start :: proc(view_class: NS.Class) {
 		return
 	}
 	for &f in g.fields {
-		if tf.init(&f, {limit = 4096, undo_bytes = 8192, resolve = .Commit}, {}, "") != .None {
+		hooks := tf.Hooks{user = g, validate = validate, refused = refused} // lifetime: replay's Sut outlives stop()
+		if tf.init(&f, {limit = 4096, undo_bytes = 8192, resolve = .Commit}, hooks, "") != .None {
 			fail("init")
 			return
 		}
@@ -387,6 +424,7 @@ start :: proc(view_class: NS.Class) {
 	}
 	g.fresh = 1
 	g.op = "init"
+	g.reason = "none"
 }
 
 stop :: proc() {
@@ -429,7 +467,7 @@ replay :: proc(view_class: NS.Class, path: string) -> bool {
 		row := record(s.states[s.at])
 		switch word(column(row, "op")) {
 		case "keyBegin":
-			s.op, s.arg, s.commit = "keyBegin", 0, false
+			s.op, s.arg, s.commit, s.done = "keyBegin", 0, false, false
 			s.key_entries, s.key_start = 0, s.at
 			key_down()
 			if s.key_entries != 1 {
@@ -441,7 +479,7 @@ replay :: proc(view_class: NS.Class, path: string) -> bool {
 			if s.ok && s.at + 1 < len(s.states) {
 				s.at += 1
 				end := record(s.states[s.at])
-				s.op, s.arg, s.commit = "keyEnd", 0, false
+				s.op, s.arg, s.commit, s.done = "keyEnd", 0, false, false
 				if word(column(end, "op")) != "keyEnd" {
 					fail("expected keyEnd")
 				}

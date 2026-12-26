@@ -38,6 +38,7 @@ Sut :: struct {
 	pcap:     ui.ID,
 	pfoc:     ui.ID,
 	pkind:    int,
+	pactive:  bool,
 }
 
 // ---- fixtures -------------------------------------------------------------
@@ -135,6 +136,7 @@ begin_step :: proc(s: ^Sut, op: string, row: q.Row, lo, hi: i64) -> bool {
 	s.pcap = s.w.capture
 	s.pfoc = s.w.focus
 	s.pkind = classify(ui.window_commands(&s.w))
+	s.pactive = s.w.active
 	s.fx = {}
 	s.probe = PROBE_DEFAULT
 	return true
@@ -183,6 +185,7 @@ act_init :: proc(s: ^Sut, row: q.Row) -> bool {
 	s.op = "init"
 	s.arg = 0
 	s.pcap, s.pfoc, s.pkind = 0, 0, 0
+	s.pactive = true
 	s.fx = {}
 	s.probe = PROBE_DEFAULT
 	return true
@@ -224,11 +227,11 @@ act_focus :: proc(s: ^Sut, row: q.Row) -> bool {
 act_deactivate :: proc(s: ^Sut, row: q.Row) -> bool {
 	if !begin_step(s, "deactivate", row, 0, 0) {return false}
 	s.fx = ui.deactivate(&s.w)
-	// Input is suppressed until reactivation; later model events are treated as reactivated.
-	if suppressed := ui.input_down(&s.w, PROBE_DEFAULT); suppressed.count != 0 || s.w.capture != 0 {
-		fmt.eprintln("input was not suppressed while deactivated")
-		return false
-	}
+	return true
+}
+
+act_activate :: proc(s: ^Sut, row: q.Row) -> bool {
+	if !begin_step(s, "activate", row, 0, 0) {return false}
 	ui.activate(&s.w)
 	return true
 }
@@ -304,44 +307,68 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	compare(&ok, row, "pcap", i64(s.pcap))
 	compare(&ok, row, "pfoc", i64(s.pfoc))
 	compare(&ok, row, "pvariant", i64(s.pkind))
+	compare(&ok, row, "active", i64(s.w.active))
+	compare(&ok, row, "pactive", i64(s.pactive))
 	if !check_points(s) {ok = false}
 	return ok
 }
 
 // ---- directed case --------------------------------------------------------
 
-// A alone, pressed at (1,2) and released at (5,3), outside A. The rows are written out in
-// the model's columns and go through the same actions and comparator as a trace.
-check_asymmetric :: proc(model: q.Model(Sut)) -> bool {
-	COLUMNS :: [?]string {
+// Directed rows are written out in the model's columns and go through the same actions and
+// comparator as a trace.
+Step :: struct {
+	op:     string,
+	values: [17]i64,
+}
+
+run_directed :: proc(model: q.Model(Sut), name: string, steps: []Step, fixture: bool) -> bool {
+	COLUMNS :: [17]string {
 		"arg", "frameKind", "cap", "foc", "hit", "n",
-		"k0", "i0", "k1", "i1", "k2", "i2", "pcap", "pfoc", "pvariant",
+		"k0", "i0", "k1", "i1", "k2", "i2", "pcap", "pfoc", "pvariant", "active", "pactive",
 	}
-	Step :: struct {
-		op:     string,
-		values: [15]i64,
-	}
-	steps := [?]Step {
-		{"init", {}},
-		{"commit", {3, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-		{"down", {7, 3, 1, 1, 1, 2, 5, 1, 1, 1, 0, 0, 0, 0, 3}},
-		{"up", {8, 3, 0, 1, 0, 1, 3, 1, 0, 0, 0, 0, 1, 1, 3}},
-	}
-	s := Sut{fixture = true}
+	s := Sut{fixture = fixture}
 	defer destroy(&s)
 	columns := COLUMNS
 	for step, i in steps {
 		row := make(q.Row, context.temp_allocator)
 		row["op"] = step.op
-		for name, j in columns {
-			row[name] = step.values[j]
+		for column, j in columns {
+			row[column] = step.values[j]
 		}
 		if !model.actions[step.op](&s, row) || !model.matches(&s, row) {
-			fmt.eprintfln("FAILED asymmetric case at step %d (%s)", i, step.op)
+			fmt.eprintfln("FAILED %s case at step %d (%s)", name, i, step.op)
 			return false
 		}
 	}
 	return true
+}
+
+// A alone, pressed at (1,2) and released at (5,3), outside A.
+check_asymmetric :: proc(model: q.Model(Sut)) -> bool {
+	steps := [?]Step {
+		{"init", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}},
+		{"commit", {3, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}},
+		{"down", {7, 3, 1, 1, 1, 2, 5, 1, 1, 1, 0, 0, 0, 0, 3, 1, 1}},
+		{"up", {8, 3, 0, 1, 0, 1, 3, 1, 0, 0, 0, 0, 1, 1, 3, 1, 1}},
+	}
+	return run_directed(model, "asymmetric", steps[:], true)
+}
+
+// A whole inactive interval: a commit, a move and a focus request between deactivate and
+// activate emit nothing and own nothing, and the same move is delivered afterwards.
+check_inactive :: proc(model: q.Model(Sut)) -> bool {
+	steps := [?]Step {
+		{"init", {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}},
+		{"commit", {3, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1}},
+		{"deactivate", {0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 1}},
+		{"commit", {1, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0}},
+		{"move", {3, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}},
+		{"focus", {2, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}},
+		{"activate", {0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0}},
+		{"move", {3, 1, 0, 0, 2, 1, 2, 2, 0, 0, 0, 0, 0, 0, 1, 1, 1}},
+	}
+	return run_directed(model, "inactive", steps[:], false)
 }
 
 // External pointer rows carry 0..6 as ui/scene.qnt samples them: 7 and 8 name the fixture
@@ -370,7 +397,7 @@ check_domain :: proc(model: q.Model(Sut)) -> bool {
 // ---- driver ---------------------------------------------------------------
 
 replay_all :: proc(model: q.Model(Sut)) -> int {
-	passed := check_domain(model) && check_asymmetric(model)
+	passed := check_domain(model) && check_asymmetric(model) && check_inactive(model)
 	free_all(context.temp_allocator)
 	if !passed {
 		return 1
@@ -408,6 +435,7 @@ main :: proc() {
 			"cancel" = act_cancel,
 			"focus" = act_focus,
 			"deactivate" = act_deactivate,
+			"activate" = act_activate,
 			"commit" = act_commit,
 			"commit_dup" = act_commit_dup,
 		},

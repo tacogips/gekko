@@ -34,7 +34,8 @@ import shared_build  # noqa: E402
 MODES = check_modes.modes()
 SEED, TRACES, STEPS = 12345, 100, 60
 SPEC = "text_field/slot.qnt"
-DIRECTED = ["deferredSwapTest", "commitOnSwapTest", "cancelOnBlurTest", "latestSwapWinsTest"]
+DIRECTED = ["deferredSwapTest", "commitOnSwapTest", "cancelOnBlurTest", "latestSwapWinsTest",
+            "acceptedDeferredCommitTest", "vetoedDeferredCommitTest"]
 TEST_FLAGS = [
     "-vet",
     "-define:ODIN_TEST_THREADS=1",

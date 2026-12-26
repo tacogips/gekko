@@ -158,6 +158,7 @@ areas_partition :: proc(t: ^testing.T) {
 		}}}}
 	}}}}
 	testing.expect_value(t, cases, 390625)
+	// The maximum on this grid only: areas_two_holes_need_nine_pieces needs nine.
 	testing.expect_value(t, most, 7)
 }
 
@@ -189,4 +190,59 @@ areas_segment :: proc(t: ^testing.T) {
 		}}}}
 	}}}}
 	testing.expect_value(t, cases, 331776)
+}
+
+// Applying two holes in order can need nine pieces: the second hole splits the first split's
+// above and below pieces into three each, the left piece into two, and leaves the right one.
+@(test)
+areas_two_holes_need_nine_pieces :: proc(t: ^testing.T) {
+	c := Corners{0, 0, 6, 6}
+	holes := [2]Corners{{3, 2, 5, 4}, {1, 1, 2, 5}}
+	out: [16]Corners
+	for capacity in ([2]int{7, 8}) {
+		n, ok := area_outside_all(c, holes[:], out[:capacity])
+		testing.expectf(t, !ok && n == 0, "capacity %d gave %d %v", capacity, n, ok)
+	}
+	n, ok := area_outside_all(c, holes[:], out[:9])
+	testing.expect(t, ok)
+	testing.expect_value(t, n, 9)
+	cells := 0
+	for y in 0 ..< 6 {
+		for x in 0 ..< 6 {
+			px, py := f64(x) + 0.5, f64(y) + 0.5
+			cover := 0
+			for p in out[:n] {
+				if area_contains(p, px, py) {cover += 1}
+			}
+			want := 0 if area_contains(holes[0], px, py) || area_contains(holes[1], px, py) else 1
+			testing.expectf(t, cover == want, "cell %d %d covered %d times", x, y, cover)
+			cells += cover
+		}
+	}
+	testing.expect_value(t, cells, 28)
+}
+
+// An inset that is not empty in f64 can be empty once its edges are converted to the
+// rectangle's own type. Success means the returned rectangle holds a point.
+@(test)
+areas_inset_checks_the_returned_type :: proc(t: ^testing.T) {
+	// At 2^24 the f32 spacing is 2: 16777217.5 and 16777218.5 both become 16777218.
+	big := Corners32{16777216, 0, 16777220, 8}
+	r, ok := area_inset(big, 1.5)
+	testing.expectf(t, !ok && r == Corners32{}, "collapsed inset gave %v %v", r, ok)
+	l, lok := area_inset(LTWH{16777216, 0, 4, 8}, 1.5)
+	testing.expectf(t, !lok && l == LTWH{}, "collapsed inset gave %v %v", l, lok)
+	wide, wok := area_inset(Corners{16777216, 0, 16777220, 8}, 1.5)
+	testing.expect(t, wok && wide == Corners{16777217.5, 1.5, 16777218.5, 6.5})
+	// Below the spacing change f32 holds the half points.
+	mid, mok := area_inset(Corners32{4194304, 0, 4194308, 8}, 1.5)
+	testing.expect(t, mok && mid == Corners32{4194305.5, 1.5, 4194306.5, 6.5})
+	low, sok := area_inset(Corners32{0, 0, 4, 8}, 1.5)
+	testing.expect(t, sok && low == Corners32{1.5, 1.5, 2.5, 6.5})
+	// Growth and infinite edges keep succeeding.
+	grown, gok := area_inset(big, -2)
+	testing.expect(t, gok && grown == Corners32{16777214, -2, 16777222, 10})
+	inf := math.inf_f32(1)
+	all, aok := area_inset(Corners32{-inf, -inf, inf, inf}, 1)
+	testing.expect(t, aok && all == Corners32{-inf, -inf, inf, inf})
 }

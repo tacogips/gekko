@@ -6,8 +6,10 @@ package ui
 // edge, is empty: it holds nothing, meets nothing and outputs nothing. Infinite edges are
 // allowed and an extent that overflows counts as infinite. Calculations use f64; the far
 // edge is summed first in the rectangle's own type, so f32 edges agree with what is drawn.
-// {x0, y0, x1, y1} results are exact; results with an extent can move the far edge by one
-// rounding step and are exact on a dyadic grid such as half points.
+// Results are exact where the rectangle's own type can represent them. A computed edge that it
+// cannot represent is rounded: {x0, y0, x1, y1} edges to the nearest value, and results with
+// an extent can also move the far edge by one rounding step; they are exact on a dyadic grid
+// such as half points while the magnitudes stay within the type's precision.
 
 import "base:intrinsics"
 
@@ -95,13 +97,16 @@ area_intersect :: proc "contextless" (a, b: $R) -> (r: R, ok: bool) {
 }
 
 // Moves every edge inward by d; negative d grows. An empty input stays empty. A frame of
-// width w is area_outside(r, area_inset(r, w)); if the inset fails the frame fills r.
+// width w is area_outside(r, area_inset(r, w)); if the inset fails the frame fills r. A success
+// is never empty: a result that collapses when converted to r's own type fails as zero.
 area_inset :: proc "contextless" (r: $R, d: f64) -> (out: R, ok: bool) {
 	e := edges_of(r)
 	if !edges_some(e) {return}
 	e = {e[0] + d, e[1] + d, e[2] - d, e[3] - d}
 	if !edges_some(e) {return}
-	return area_of(R, e), true
+	converted := area_of(R, e)
+	if area_empty(converted) {return}
+	return converted, true
 }
 
 // r without hole, as disjoint pieces: above, below, left, right. Empty pieces are left out.
@@ -114,7 +119,8 @@ area_outside :: proc "contextless" (r, hole: $R) -> (out: [4]R, n: int) {
 }
 
 // r without every hole, applying holes in order. If out is too small: n = 0, ok = false, and
-// out may be partly written. Two holes need at most 7 entries. Recursion depth is len(holes).
+// out may be partly written. Each hole splits a piece into at most 4, so two holes need at most
+// 16 entries (9 occur); a smaller buffer can fail. Recursion depth is len(holes).
 area_outside_all :: proc "contextless" (r: $R, holes: []R, out: []R) -> (n: int, ok: bool) {
 	put :: proc "contextless" (c: Edges, holes, out: []R, n: ^int) -> bool {
 		if len(holes) == 0 {

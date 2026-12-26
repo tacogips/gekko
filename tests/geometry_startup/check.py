@@ -14,9 +14,11 @@ Checks, in order:
   frozen-models        window/geometry/{Geometry.lean,geometry.qnt} are unmodified
   lean-prove           .raven/raven lean prove window/geometry/Geometry.lean
   quint-check          .raven/raven quint check window/geometry/geometry.qnt
-  itf:<name>           quint test exports exactly the four startup traces, with the exact ops
+  itf:<name>           quint test exports the four startup traces and the race and failure
+                       scripts, each with its full exact ops
   window-tests         the focused geometry_startup_* window tests and the replay pass
-  replay:<name>        each exported trace replayed row by row through production
+  replay:<name>        each exported trace (the race and failure ones up to the end of
+                       their sample callout) replayed row by row through production
                        window_go_live on the fake backend (window/geometry_startup_replay_test.odin)
   control:<id>:pristine / :mutated / :restored
                        negative controls on isolated copies, never on the checkout
@@ -43,14 +45,24 @@ TIMEOUT = 1800
 
 COLS = ["phase", "token", "dirty", "failed", "rev", "stale", "live", "gen", "fronts", "samples",
         "resizes", "borrows", "acquisitions", "abandons", "draws", "attaches", "submitted", "negative"]
-# The four traces and their exact rows (op, arg). Any other shape is a failure.
+# The traces and their exact rows (op, arg). Any other shape is a failure.
 TRACES = {
     "startupTest": [("init", 0), ("request", 0), ("frame", 0), ("front", 0), ("frame", 0), ("sample", 1),
                     ("notify", 0), ("frame", 0), ("resize_return", 0)],
     "stoppedFrontTest": [("init", 0), ("stop", 0), ("front", 0)],
     "stoppedSampleTest": [("init", 0), ("front", 0), ("stop", 0), ("sample", 0)],
     "stoppedInitialResizeTest": [("init", 0), ("front", 0), ("sample", 1), ("stop", 0), ("resize_return", 0)],
+    "raceTest": [("init", 0), ("front", 0), ("notify", 0), ("sample", 1), ("frame", 0), ("renderer_return", 0),
+                 ("drawable_return", 1), ("abandon_return", 0), ("resize_return", 0), ("retry", 0),
+                 ("renderer_return", 0), ("drawable_return", 1)],
+    "failureTest": [("init", 0), ("front", 0), ("notify", 0), ("sample", 0), ("frame", 0)],
 }
+# Scripts that run past startup: only their rows up to the end of the sample callout are replayed.
+PREFIX = {"raceTest": 4, "failureTest": 4}
+
+
+def replayed_rows(name):
+    return PREFIX.get(name, len(TRACES[name]))
 # Window tests that must exist and run (scanned from the test files, never silently shorter).
 REQUIRED_TESTS = [
     "geometry_startup_front_defers_nested_frame",
@@ -235,7 +247,7 @@ def export_traces(out_dir):
             report(f"itf:{n}", False, f"expected one non-empty trace, found {len(files)}")
         else:
             try:
-                rows_by_name[n] = load_rows(files[0], n)
+                rows_by_name[n] = load_rows(files[0], n)[:replayed_rows(n)]
                 report(f"itf:{n}", True, f"{len(rows_by_name[n])} rows")
             except (ValueError, KeyError, json.JSONDecodeError) as e:
                 report(f"itf:{n}", False, str(e))
@@ -324,7 +336,7 @@ def check_window_tests(rows_file, pristine):
     lines = replay_lines(out)
     for name in TRACES:
         got = lines.get(name)
-        want_rows = len(TRACES[name])
+        want_rows = replayed_rows(name)
         report(f"replay:{name}", rc == 0 and got == (want_rows, "PASS"),
                f"{got[0]} rows {got[1]}" if got else "no replay line (trace missing or not run)")
 

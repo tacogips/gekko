@@ -485,6 +485,12 @@ equals applying both, the limit rule never grows an oversized text, eviction fit
 keeps the newest entries, and any single edit fits `2 * limit`. The draft compiles. UTF-16 range
 arithmetic is already proved in `ime/Range.lean`. Neither covers AppKit, allocation or Odin itself.
 
+The appendices are the first drafts. The current files add: in `slot.qnt`, a validator veto of commits (the deferred
+or immediate unmark is refused once as `Rejected` and the composition cancelled), the returned `done` flag and the
+refusal count, and two directed runs of the deferred commit, accepted and vetoed (six directed runs in all). In
+`History.lean`, the `diff_span` scans and retreats with in-bounds scalar endpoints, exact splice and inverse, and
+byte vectors that `undo_spans_match_the_model` compares with the staged Odin entries.
+
 ## Acceptance tests
 
 Tests in `tests/text_field` are an external package. They send real Objective-C messages to an

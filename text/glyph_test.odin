@@ -68,7 +68,7 @@ independent :: proc(face: CT.FontRef, glyph: u16, phase, scale: [2]f64, rgba: [4
 	return
 }
 
-@(private = "file")
+@(private)
 zero_record :: proc(bm: Bitmap) -> bool {
 	return bm.allocator.procedure == nil && bm.pixels == nil && bm.stride == 0 && bm.width == 0 &&
 		bm.height == 0 && bm.scale == {} && bm.left == 0 && bm.top == 0

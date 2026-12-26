@@ -129,7 +129,9 @@ glyph_draw :: proc(
 // By default the fraction reaches the pixels unrounded. `context_defaults` leaves the context's
 // subpixel positioning and quantization as CoreGraphics creates them and offsets the glyph by
 // phase_px / scale, which is what a host drawing into a fresh bitmap context with
-// CTFontDrawGlyphs sees. Box, validation, opacity and ownership are the same either way.
+// CTFontDrawGlyphs sees. Box, validation, opacity and ownership are the same either way, except
+// that with `context_defaults` an inked glyph whose position phase_px / scale is not a finite
+// number on either axis is `.Too_Large`, before anything is allocated or drawn.
 raster_glyph :: proc(
 	face: CT.FontRef,
 	glyph_id: u16,
@@ -171,6 +173,10 @@ raster_glyph :: proc(
 	}
 	if width == 0 {
 		return bm, .None
+	}
+	// A positive subnormal scale can make phase / scale overflow to infinity.
+	if context_defaults && (!finite(phase_px.x / scale.x) || !finite(phase_px.y / scale.y)) {
+		return {}, .Too_Large
 	}
 	pixels, alloc_err := make([]byte, width * height * 4, allocator)
 	if alloc_err != nil {
