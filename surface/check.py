@@ -37,6 +37,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 PKG_NAME = "gekko_surface"
@@ -135,6 +137,7 @@ class Harness:
         self.notes = {}
         self.counter = 0
         self.odin_root = None
+        self.builds = shared_build.Builds()
 
     # ---- command runner -------------------------------------------------------------------
     def run(self, name, argv, mode=None, seed=None, expect_fail=False, env=None, timeout=3600, stdout_to=None):
@@ -496,15 +499,35 @@ def gate_normal_builds(h):
             raise Gate(f"negative {case}: no diagnostic naming {needle}")
 
 
-def run_tests(h, mode, oracle, label, pkg="surface", names=None, expect_fail=False, expected=None):
-    exe = fresh(h.evidence / "bin" / label)
-    dep = exe.with_suffix(".deps.json")
-    extra = list(TEST_DEFINES)
-    if names:
-        extra.append(f"-define:ODIN_TEST_NAMES={names}")
+def run_tests(h, mode, oracle, label, root=REPO, names=None, expect_fail=False):
+    """Runs the surface test binary of `root`, all of it or the qualified-by-package `names`.
+
+    Equal sources and flags share one build; returns the run log and that build's deps file."""
+    def build():
+        exe = fresh(h.evidence / "bin" / label)
+        dep = exe.with_suffix(".deps.json")
+        h.run(f"{label}-build", odin_cmd("build", root / "surface", mode, exe, dep,
+                                         ["-build-mode:test", *TEST_DEFINES]), mode=mode)
+        return exe, dep
+
+    exe, dep = h.builds.get(root, "surface", ["test", mode, *TEST_DEFINES], build)
+    argv = gate_verdicts.selection_argv(exe, PKG_NAME, names) if names is not None else [exe]
     env = dict(h.env, SURFACE_GEOMETRY_ORACLE=str(oracle))
-    return h.run(label, odin_cmd("test", pkg, mode, exe, dep, extra), mode=mode, env=env,
-                 expect_fail=expect_fail), dep
+    log = h.run(label, argv, mode=mode, env=env, expect_fail=expect_fail)
+    if names is not None:
+        gate_verdicts.tests_ran(log, names)
+    return log, dep
+
+
+def replay_binary(h, root, mode, label):
+    """The replay of `root` with hooks; equal sources and flags share one build."""
+    def build():
+        exe = fresh(h.evidence / "bin" / label)
+        dep = exe.with_suffix(".deps.json")
+        h.run(f"{label}-build", odin_cmd("build", root / "surface/replay", mode, exe, dep, [HOOKS]), mode=mode)
+        return exe, dep
+
+    return h.builds.get(root, "surface/replay", ["build", mode, HOOKS], build)
 
 
 def gate_tests_and_replay(h, oracle, traces):
@@ -513,9 +536,7 @@ def gate_tests_and_replay(h, oracle, traces):
         check_test_log(log, h.test_count, f"unit-{mode}")
         check_closure(h, dep, "test", f"test-{mode}", test_files_expected=True)
         h.coverage[f"tests_{mode}"] = h.test_count
-        exe = fresh(h.evidence / "bin" / f"replay-{mode}")
-        dep = exe.with_suffix(".deps.json")
-        h.run(f"replay-build-{mode}", odin_cmd("build", "surface/replay", mode, exe, dep, [HOOKS]), mode=mode)
+        exe, dep = replay_binary(h, REPO, mode, f"replay-{mode}")
         check_closure(h, dep, "replay", f"replay-{mode}")
         check_otool(h, exe, f"replay-{mode}")
         startup = fresh(h.evidence / "bin" / f"replay-init-{mode}")
@@ -534,7 +555,7 @@ def gate_tests_and_replay(h, oracle, traces):
                 raise Gate(f"replay-{kind}-{mode}: Metal validation diagnostics")
             h.coverage[f"replayed_{kind}_{mode}"] = states
         replay_negatives(h, exe, traces["directed"][0], mode)
-    h.replay_exe = h.evidence / "bin" / "replay-none"
+    h.replay_exe = replay_binary(h, REPO, "none", "replay-none")[0]
 
 
 def replay_negatives(h, exe, directed_files, mode):
@@ -588,14 +609,12 @@ def control(h, case, oracle, test, edits, needles, hooks_run=True):
     """Unchanged copy passes first with the same flags and selection; then one mutation must fail
     that very selection with the named diagnostic (never a build error, crash or timeout)."""
     root = mutation_copy(h, case)
-    pkg = root / "surface"
     mode = "none"
-    names = f"{PKG_NAME}.{test}"
-    log, _ = run_tests(h, mode, oracle, f"control-{case}-baseline", pkg=pkg, names=names)
+    log, _ = run_tests(h, mode, oracle, f"control-{case}-baseline", root=root, names=[test])
     check_test_log(log, 1, f"control-{case}-baseline")
     for rel, old, new in edits:
         apply_once(root, rel, old, new)
-    log, _ = run_tests(h, mode, oracle, f"control-{case}-mutant", pkg=pkg, names=names, expect_fail=True)
+    log, _ = run_tests(h, mode, oracle, f"control-{case}-mutant", root=root, names=[test], expect_fail=True)
     if not re.search(r"Finished 1 tests?", log):
         raise Gate(f"control {case}: the mutant did not reach the test summary (build error or crash)")
     for needle in needles:
@@ -635,9 +654,7 @@ def gate_controls(h, oracle, traces):
     for stage in ("baseline", "mutant"):
         if stage == "mutant":
             apply_once(root, *DISPOSAL_LEAK)
-        exe = fresh(h.evidence / "bin" / f"control-disposal-replay-{stage}")
-        h.run(f"control-disposal-replay-build-{stage}", odin_cmd(
-            "build", root / "surface" / "replay", "none", exe, exe.with_suffix(".deps.json"), [HOOKS]))
+        exe, _ = replay_binary(h, root, "none", f"control-disposal-replay-{stage}")
         out = h.run(f"control-disposal-replay-{stage}", [exe, abandoned], expect_fail=stage == "mutant")
     if "abandoned work reached the caller" not in out:
         raise Gate("control disposal-replay: the replay did not report the abandoned handler")
@@ -690,7 +707,7 @@ def gate_controls(h, oracle, traces):
         raise Gate("control missing-oracle-row: the row to delete was not found exactly once")
     corrupted = odir / "oracle.txt"
     corrupted.write_text("".join(keep))
-    names = f"{PKG_NAME}.oracle_probe"
+    names = ["oracle_probe"]
     log, _ = run_tests(h, "none", oracle, "control-oracle-baseline", names=names)
     check_test_log(log, 1, "control-oracle-baseline")
     log, _ = run_tests(h, "none", corrupted, "control-oracle-mutant", names=names, expect_fail=True)

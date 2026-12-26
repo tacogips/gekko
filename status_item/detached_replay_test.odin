@@ -6,7 +6,8 @@ package status_item
 // via the menu probe) in a fresh accessory process. check.py converts one ITF trace to a
 // line file (`ROW <n> <op> <a> | 17 expected columns`) and passes its path as the single
 // positional argument; the @(init) below saves it and shortens os.args before core:testing parses
-// the command line. Flags such as -tests: are left for the test runner. Only `op` and `a` drive execution. Every expected column is compared with
+// the command line. Flags such as -tests: stay for the test runner, before or after the path.
+// Only `op` and `a` drive execution. Every expected column is compared with
 // what the production registry and the native graph table hold after the step; nothing is
 // restored from the expected row. Output: one `STEP` line per row, `MISMATCH` lines, and a final
 // `DETACHED_REPLAY rows=<n> mismatches=<m>` marker. Without a path the test prints
@@ -21,11 +22,45 @@ import st "state"
 
 g_replay_paths: []string
 
+// Moves the program name and every flag to the front of `args`, in order, and returns how many
+// stay for the test runner; the trace paths follow them.
+replay_split :: proc "contextless" (args: []string) -> (kept: int) {
+	kept = min(len(args), 1)
+	for i in kept ..< len(args) {
+		arg := args[i]
+		if len(arg) > 0 && arg[0] == '-' {
+			copy(args[kept + 1:i + 1], args[kept:i]) // overlapping: the paths shift right
+			args[kept] = arg
+			kept += 1
+		}
+	}
+	return
+}
+
 @(init)
 replay_save_args :: proc "contextless" () {
-	if len(os.args) > 1 && (len(os.args[1]) == 0 || os.args[1][0] != '-') {
-		g_replay_paths = os.args[1:]
-		os.args = os.args[:1]
+	kept := replay_split(os.args)
+	g_replay_paths = os.args[kept:]
+	os.args = os.args[:kept]
+}
+
+@(test)
+detached_replay_args_keep_the_selector :: proc(t: ^testing.T) {
+	cases := [?]struct {
+		given: [3]string,
+		paths: string,
+	} {
+		{{"bin", "-tests:status_item.detached_replay", "a.rows"}, "a.rows"},
+		{{"bin", "a.rows", "-tests:status_item.detached_replay"}, "a.rows"},
+	}
+	for c in cases {
+		args := c.given
+		kept := replay_split(args[:])
+		testing.expect_value(t, kept, 2)
+		testing.expect_value(t, args[0], "bin")
+		testing.expect_value(t, args[1], "-tests:status_item.detached_replay")
+		testing.expect_value(t, len(args[kept:]), 1)
+		testing.expect_value(t, args[len(args) - 1], c.paths)
 	}
 }
 

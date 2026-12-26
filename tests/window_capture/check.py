@@ -11,7 +11,20 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / 'scripts'))
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 os.chdir(ROOT)
+
+
+def capture_selections(run, env, names, binary='.raven/window-capture-layout'):
+    """One window test binary; each capture test then runs alone in its own process."""
+    run('capture-test-build', ['odin', 'build', 'window', '-vet', '-o:none', '-build-mode:test',
+                               '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
+                               '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:' + binary], env=env)
+    for name in names:
+        out = run(name, gate_verdicts.selection_argv(binary, 'window', [name]), env=env)
+        gate_verdicts.tests_ran(out, [name])
 
 
 def main():
@@ -24,8 +37,10 @@ def main():
             print(message, flush=True)
             print(message, file=output, flush=True)
 
-        def run(name, args, timeout=300, env=None, expect_failure=False):
+        def run(name, args, timeout=shared_build.CHILD_SECONDS, env=None, expect_failure=False):
             say(f'[{name}] $ ' + ' '.join(map(str, args)))
+            output.flush()
+            offset = log.stat().st_size
             proc = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
                                     env=env)
             try:
@@ -58,6 +73,9 @@ def main():
                 output.flush()
                 print(log.read_text(errors='replace'), file=sys.stderr, flush=True)
                 raise RuntimeError(f'{name} failed with exit {code}')
+            with log.open('rb') as written:
+                written.seek(offset)
+                return written.read().decode(errors='replace')
 
         try:
             root_result = subprocess.run([sys.executable, '-B', 'scripts/odin_paths.py'],
@@ -90,10 +108,7 @@ def main():
                 names.extend(re.findall(r'@\(test\)\s*(\w+)\s*::\s*proc', source.read_text()))
             if not names or 'capture_replay_publication_and_identity' not in names:
                 raise RuntimeError('capture tests or replay witness missing')
-            for name in names:
-                run(name, ['odin', 'test', 'window', '-vet', '-define:ODIN_TEST_INLINE=true',
-                           '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_NAMES=window.' + name,
-                           '-out:.raven/window-capture-layout'], env=env)
+            capture_selections(run, env, names)
             run('lean', ['.raven/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
             run('quint-check', ['.raven/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
             with socket.socket() as listener:
@@ -102,7 +117,7 @@ def main():
             model = str(ROOT / 'window/capture/lifecycle.qnt')
             run('quint-verify', [str(ROOT / '.raven/raven'), 'quint', 'verify', model,
                                  '--backend', 'tlc', '--max-steps', '10', '--invariant', 'safe',
-                                 '--server-endpoint', f'localhost:{port}'], env=env, timeout=900)
+                                 '--server-endpoint', f'localhost:{port}'], env=env)
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
             declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)
@@ -117,7 +132,7 @@ def main():
         except KeyboardInterrupt:
             result = 130
             say('FAIL: interrupted')
-        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        except (OSError, subprocess.SubprocessError, RuntimeError, gate_verdicts.Reject) as exc:
             say(f'FAIL: {exc}')
         finally:
             if scratch:

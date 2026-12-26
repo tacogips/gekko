@@ -95,7 +95,11 @@ REQUIRED_TESTS = [
     "batch_boundary_quads", "batch_boundary_labels", "native_check_rows", "alloc_warm_paths_tracked",
     "stability_repeat_100", "stability_independent_inputs", "stability_resize_roundtrip",
     "stability_staged_vs_committed", "hit_edges_before_after_paint", "hit_vs_pixel_coverage",
+    "cache_lookup_is_linear_at_2048", "cache_lookup_is_linear_at_1024",
+    "cache_colliding_keys_keep_pixels_and_ownership",
 ]
+# Independent jobs of one step that may run at once.
+WIDTH = 2
 # Directed Quint runs and coverage; the Odin replay and painter.qnt must agree.
 DIRECTED = [
     "failedAndDoubleInitTest", "emptyAndAtLimitTest", "staleEqualityAndMaxGenerationTest",
@@ -1010,7 +1014,8 @@ def tests_and_replay_mode(h, mode, oracle, traces):
 
 
 def gate_tests_and_replay(h, oracle, traces):
-    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES])
+    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES],
+                          width=WIDTH)
 
 
 def drain_fault_controls(h, name, argv, mode):
@@ -1270,12 +1275,13 @@ def run_smoke(h, exe, mode, timeout=120):
     raise Gate(f"{mode}: missing or invalid smoke evidence: {evidence_error}; log {log}") from evidence_error
 
 
-def gate_smoke_and_bench(h):
+def gate_smoke(h):
+    """The native window smoke. It shows a window, so only `--smoke` reaches it."""
     with check_runner.exclusive("screen"):
-        smoke_and_bench(h)
+        smoke(h)
 
 
-def smoke_and_bench(h):
+def smoke(h):
     for mode in MODES:
         exe = build_exe(h, mode, "smoke", f"{PKG}/smoke", "smoke")
         check_otool(h, exe, f"smoke-{mode}", True)
@@ -1289,6 +1295,18 @@ def smoke_and_bench(h):
         if not m or int(m.group(2)) < 3 or int(m.group(3)) < 2:
             raise Gate(f"smoke-{mode}: {m.group(0) if m else 'no SMOKE line'}")
         h.coverage[f"smoke_submitted_{mode}"] = int(m.group(2))
+
+
+def gate_bench(h):
+    """Offscreen only. The release timing takes the screen lock so that no window run disturbs it."""
+    if check_modes.release():
+        with check_runner.exclusive("screen"):
+            bench(h)
+    else:
+        bench(h)
+
+
+def bench(h):
     # Benchmarks: uninstrumented speed numbers (release check only), then a separate counted (hook) run.
     machine = machine_identity(h)
     bench_env = dict(h.env, BENCH_MACHINE=machine)
@@ -1443,7 +1461,7 @@ def gate_controls(h, oracle, traces):
     jobs = [(c[0], lambda c=c: control(h, c[0], oracle, c[1], c[2], c[3], baseline)) for c in cases]
     jobs += [("theorem", lambda: control_theorem(h)), ("itf-expectation", lambda: control_itf(h, traces)),
              ("missing-oracle-row", lambda: control_oracle_row(h, oracle))]
-    h.coverage["controls"] = check_runner.parallel(jobs)
+    h.coverage["controls"] = check_runner.parallel(jobs, width=WIDTH)
     if len(h.coverage["controls"]) != 11:
         raise Gate(f"expected 11 negative controls, ran {h.coverage['controls']}")
 
@@ -1528,7 +1546,22 @@ def control_oracle_row(h, oracle):
     return "missing-oracle-row"
 
 
-def main():
+def headless(h):
+    """Everything that needs no window: the default of `mise run test:scene-paint`."""
+    oracle, traces, _ = check_runner.parallel(
+        [("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))],
+        width=WIDTH)
+    gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
+    h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)
+    gate_bench(h)
+    gate_controls(h, oracle, traces)
+
+
+def main(argv=()):
+    if list(argv) not in ([], ["--smoke"]):
+        print("usage: check.py [--smoke]", file=sys.stderr)
+        return 2
+    smoke_only = list(argv) == ["--smoke"]
     h = None
     ok, error, exit_status = False, None, None
     try:
@@ -1541,17 +1574,16 @@ def main():
         gate_tools(h)
         check_hygiene(h)
         odin_root(h)
-        oracle, traces, _ = check_runner.parallel(
-            [("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))])
-        gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
-        h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=600)
-        gate_smoke_and_bench(h)
-        gate_controls(h, oracle, traces)
+        if smoke_only:
+            h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)
+            gate_smoke(h)
+        else:
+            headless(h)
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")
         h.coverage["pinned_sources"] = len(pinned)
-        for key in ("device_memory_architecture", "unexercised_hardware_paths", "machine"):
+        for key in () if smoke_only else ("device_memory_architecture", "unexercised_hardware_paths", "machine"):
             if not h.notes.get(key):
                 raise Gate(f"missing evidence: {key} was not recorded in the manifest")
         ok = True
@@ -1576,4 +1608,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

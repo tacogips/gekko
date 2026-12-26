@@ -5,7 +5,7 @@ Gates in order, stopping at the first failure: tools and source hygiene; Lean pr
 and executable plan rows; the pure and native tests at each selected mode (-o:none; -o:speed only in the release check) plus the
 public-API consumer (no Metal or window framework linked); the device upload test
 alone; mutation controls on private copies; unchanged sources. Independent builds,
-tests and controls run at most four at a time, each with its own log and output.
+tests and controls run at most two at a time, each with its own log and output.
 
 Bounds checks stay on in every build. -sanitize:address is not used: it does not link
 with the pinned Odin on macOS arm64.
@@ -31,8 +31,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 MODES = check_modes.modes()
-JOBS = 4
+JOBS = shared_build.WIDTH
 HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 MEMORY = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -98,15 +100,17 @@ class Harness:
         for sub in ("logs", "bin", "lean", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.builds = shared_build.Builds()
         self.lock = threading.Lock()
 
-    def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=900):
+    def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=shared_build.CHILD_SECONDS):
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            with shared_build.SLOTS:
+                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
@@ -232,13 +236,21 @@ def check_test_log(log, expected, label):
     scan_diagnostics(log, label)
 
 
-def test_command(package, mode, exe, extra=()):
-    return ["odin", "test", package, "-vet", f"-o:{mode}", *MEMORY, *extra, f"-out:{exe}"]
+def test_binary(h, root, package, mode, label, extra=()):
+    """The test binary of one package; equal sources and flags share one build."""
+    flags = ["-vet", f"-o:{mode}", *MEMORY, *extra]
+
+    def build():
+        exe = h.evidence / "bin" / label
+        h.run(f"{label}-build", ["odin", "build", root / package, "-build-mode:test", *flags, f"-out:{exe}"])
+        return exe
+
+    return h.builds.get(root, package, flags, build)
 
 
 def run_test(h, package, mode, env, extra=()):
     label = f"test-{package.replace('/', '-')}-{mode}"
-    log = h.run(label, test_command(package, mode, h.evidence / "bin" / label, extra), env=env)
+    log = h.run(label, [test_binary(h, REPO, package, mode, label, extra)], env=env)
     count = test_count(package)
     check_test_log(log, count, label)
     h.coverage[label] = count
@@ -292,9 +304,11 @@ def named_test(h, root, label, test, rows, expect_fail):
     env = dict(h.env, IMAGE_CODEC_PLAN_ORACLE=str(rows))
     package, name = test
     prefix = "gekko_image_container" if package == CONTAINER else "image_codec_tests"
-    extra = [HOOKS, f"-define:ODIN_TEST_NAMES={prefix}.{name}"]
-    return h.run(label, test_command(root / package, "none", h.evidence / "bin" / label, extra),
-                 env=env, expect_fail=expect_fail)
+    binary = test_binary(h, root, package, "none", label, [HOOKS])
+    argv = gate_verdicts.selection_argv(binary, prefix, [name])
+    log = h.run(label, argv, env=env, expect_fail=expect_fail)
+    gate_verdicts.tests_ran(log, [name])
+    return log
 
 
 def expect_mutant_failure(case, log, needle):

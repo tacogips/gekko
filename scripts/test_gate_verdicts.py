@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import gate_verdicts as gv
+import shared_build  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -213,6 +214,9 @@ class Publication(unittest.TestCase):
             ("no late write", {"tests": self.TESTS.replace("p.worker_late = 420", "")}),
             ("join first", {"tests": self.TESTS.replace("done := retirement_progress(rep.owner)\n\tfor",
                                                         "thread.join(th)\n\tdone := retirement_progress(rep.owner)\n\tfor")}),
+            ("late worker not joined", {"tests": self.TESTS.replace(
+                "\tthread.join(th)\n\tthread.destroy(th)\n\tp.main_synced = true", "\tp.main_synced = true")}),
+            ("late worker not waited for", {"tests": self.TESTS.replace("if !ind_await_worker(", "if false && !(")}),
             ("late value unchecked", {"tests": self.TESTS.replace("p.late_seen_at_release, i64(430)", "p.releases, 1")}),
         ]
         for label, sources in faults:
@@ -314,6 +318,7 @@ class SharedBuilds(unittest.TestCase):
 
         class Double:
             evidence, coverage, lock = self.root, {}, None
+            builds = shared_build.Builds()
 
             def run(self, name, argv, expect_fail=False, timeout=900):
                 argv = [str(a) for a in argv]
@@ -324,8 +329,11 @@ class SharedBuilds(unittest.TestCase):
 
         def small_copy(h, case):
             root = self.root / "mut" / case
-            for rel in ("accessibility", "text", "image_codec"):
-                shutil.copytree(ROOT / rel, root / rel)
+            packages = [d.name for d in ROOT.iterdir()
+                        if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor")]
+            for rel in (*packages, "tests/image_codec", "tests/consumer_gaps/consumer", gaps.RUNNER):
+                shutil.copytree(ROOT / rel, root / rel, dirs_exist_ok=True,
+                                ignore=shutil.ignore_patterns("__pycache__", "lean-odin", "*.olean"))
             return root
 
         gaps.mutation_copy = small_copy
@@ -350,7 +358,7 @@ class SharedBuilds(unittest.TestCase):
                           and any(k in n for k in ("flat-children", "late-parent", "blind-group", "identity"))])
         for case, selected in (("flat-children", "group_tree"), ("late-parent", "parent_validation"),
                                ("blind-group", "group_hit_and_press"), ("identity-unchecked", "press_decisions")):
-            built = [(argv, fail) for n, argv, fail in self.calls if n == f"control-{case}-build"]
+            built = [(argv, fail) for n, argv, fail in self.calls if n == f"build-control-{case}-mutant"]
             ran = [(argv, fail) for n, argv, fail in self.calls if n == f"control-{case}-mutant"]
             self.assertEqual((len(built), len(ran)), (1, 1), case)
             self.assertEqual(built[0][0][:2], ["odin", "build"])
@@ -359,12 +367,13 @@ class SharedBuilds(unittest.TestCase):
             self.assertTrue(ran[0][1])
         self.assertEqual(len(h.coverage["controls"]), gaps.CONTROLS)
 
-    def test_unattended_window_builds_then_selects_twenty_tests(self):
+    def test_unattended_window_builds_then_selects_every_test(self):
         window = driver("tests/unattended_window/check.py")
         test = self
 
         class Double:
             bin = self.root
+            builds = shared_build.Builds()
 
             def run(self, name, argv, **kwargs):
                 test.calls.append((name, [str(a) for a in argv], False))
@@ -381,7 +390,7 @@ class SharedBuilds(unittest.TestCase):
             self.assertEqual(len(run), 2, "a window binary is never run unfiltered")
             self.assertIn(f"-out:{run[0]}", build)
             self.assertEqual(run[1], "-tests:" + ",".join(f"window.{n}" for n in window.UNIT_TESTS))
-        self.assertEqual(len(set(window.UNIT_TESTS)), 20)
+        self.assertEqual(len(set(window.UNIT_TESTS)), 24)
 
 
 if __name__ == "__main__":

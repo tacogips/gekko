@@ -26,7 +26,7 @@ native objects. Gates, in order (missing evidence is a failure, never a skip):
   consumer  the public non-test consumer, each selected mode
   controls  a truncated trace and a corrupted post-state must each fail the replay
 
-Every child is a direct supervised child with a timeout (30 s native, 300 s build or check); the
+Every child is a direct supervised child with a timeout (30 s native, 1800 s build or check); the
 task has a limit. Evidence (argv, exit, complete logs) lives in a unique `.raven/unattended-status-item.*`
 directory; the summary is published as `.raven/unattended-status-item-check.log` on every outcome.
 Scratch is under the supplied TMPDIR. Nothing is deleted here.
@@ -48,14 +48,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 TESTS = REPO / "tests" / "unattended_status_item"
 PKG = REPO / "status_item"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
        "-define:ODIN_TEST_CLIPBOARD=false"]
 NATIVE_TIMEOUT = 30
-OTHER_TIMEOUT = 300
-TASK_LIMIT = 1800
+OTHER_TIMEOUT = shared_build.CHILD_SECONDS
+TASK_LIMIT = 4 * shared_build.CHILD_SECONDS
 QUINT_SEED = 20261221
 RANDOM_TRACES = 8
 RANDOM_STEPS = 30
@@ -120,6 +122,7 @@ class Harness:
         self.bin.mkdir()
         self.summary = []
         self.coverage = {}
+        self.builds = shared_build.Builds()
         lean_key = next(k for k in tomllib.loads((REPO / "mise.toml").read_text())["tools"] if k.endswith("/lean4"))
         # The pinned mise install must win over any PATH shim (an elan shim without a default
         # toolchain resolves on PATH yet cannot run), so mise is always consulted first.
@@ -378,10 +381,27 @@ def build_bundle(h, exe, label):
     return binary
 
 
-def odin_test_exe(pkg, mode, out, names, inline=True):
+def odin_test_exe(pkg, mode, out, inline=True):
     return ["odin", "build", pkg, "-build-mode:test", "-vet", *MODES[mode], *MEM,
-            f"-define:ODIN_TEST_INLINE={'true' if inline else 'false'}", f"-define:ODIN_TEST_NAMES={names}",
-            f"-out:{out}"]
+            f"-define:ODIN_TEST_INLINE={'true' if inline else 'false'}", f"-out:{out}"]
+
+
+def test_binary(h, mode, label, inline=True):
+    """The status_item test binary of one configuration, built once and selected at run time."""
+    def build():
+        exe = h.bin / label
+        h.run(f"build-{label}", odin_test_exe("status_item", mode, exe, inline))
+        return exe
+
+    return h.builds.get(REPO, "status_item", ["test", *MODES[mode], *MEM, inline], build)
+
+
+def run_selected(h, label, binary, name, args=(), expect_fail=False):
+    """Runs exactly the one test `name`; `args` are the positional arguments it takes."""
+    argv = gate_verdicts.selection_argv(binary, "status_item", [name])
+    out, err = h.run(label, [*argv, *args], env=h.native_env, timeout=NATIVE_TIMEOUT, expect_fail=expect_fail)
+    gate_verdicts.tests_ran(out + err, [name])
+    return out, err
 
 
 def check_test_log(text, expected, label):
@@ -417,15 +437,13 @@ def zero_registration(m, label, need_button=True):
 def gate_native(h):
     for mode in MODES:
         # the worker rejection runs on a non-main thread and has no application
-        exe = h.bin / f"worker-{mode}"
-        h.run(f"build-worker-{mode}", odin_test_exe("status_item", mode, exe, "status_item.detached_worker_rejection", inline=False))
-        out, err = h.run(f"test-worker-{mode}", [exe], env=h.native_env, timeout=NATIVE_TIMEOUT)
+        exe = test_binary(h, mode, f"worker-{mode}", inline=False)
+        out, err = run_selected(h, f"test-worker-{mode}", exe, "detached_worker_rejection")
         check_test_log(out + err, 1, f"worker-{mode}")
         for scenario, floor in (("detached_lifecycle", 0), ("detached_faults", 10), ("detached_capacity", 0)):
-            exe = h.bin / f"{scenario}-{mode}"
-            h.run(f"build-{scenario}-{mode}", odin_test_exe("status_item", mode, exe, f"status_item.{scenario}"))
+            exe = test_binary(h, mode, f"inline-{mode}")
             binary = build_bundle(h, exe, f"{scenario}-{mode}")
-            out, err = h.run(f"test-{scenario}-{mode}", [binary], env=h.native_env, timeout=NATIVE_TIMEOUT)
+            out, err = run_selected(h, f"test-{scenario}-{mode}", binary, scenario)
             check_test_log(out + err, 1, f"{scenario}-{mode}")
             ms = markers(out + err, scenario)
             key = scenario.split("_", 1)[1]
@@ -441,9 +459,7 @@ def gate_native(h):
 def gate_replay(h, traces, controls=True):
     exes = {}
     for mode in MODES:
-        exe = h.bin / f"replay-{mode}"
-        h.run(f"build-replay-{mode}", odin_test_exe("status_item", mode, exe, "status_item.detached_replay"))
-        exes[mode] = build_bundle(h, exe, f"replay-{mode}")
+        exes[mode] = build_bundle(h, test_binary(h, mode, f"inline-{mode}"), f"replay-{mode}")
     rows_dir = h.evidence / "rows"
     rows_dir.mkdir()
     total = 0
@@ -452,7 +468,7 @@ def gate_replay(h, traces, controls=True):
         file = rows_dir / f"{name}.rows"
         file.write_text(rows_text(rows))
         for mode, binary in exes.items():
-            out, err = h.run(f"replay-{name}-{mode}", [binary, file], env=h.native_env, timeout=NATIVE_TIMEOUT)
+            out, err = run_selected(h, f"replay-{name}-{mode}", binary, "detached_replay", [file])
             check_test_log(out + err, 1, f"replay-{name}-{mode}")
             m = re.search(r"^DETACHED_REPLAY rows=(\d+) mismatches=(\d+)$", out, re.M)
             if not m or int(m.group(1)) != len(rows) or int(m.group(2)) != 0:
@@ -482,8 +498,8 @@ def gate_replay(h, traces, controls=True):
     corrupted = rows_dir / "corrupted.rows"
     corrupted.write_text(rows_text(corrupt_rows))
     for mode, binary in exes.items():
-        out, err = h.run(f"control-corrupt-{mode}", [binary, corrupted], env=h.native_env, timeout=NATIVE_TIMEOUT,
-                         expect_fail=True)
+        out, err = run_selected(h, f"control-corrupt-{mode}", binary, "detached_replay", [corrupted],
+                                expect_fail=True)
         if not re.search(r"^MISMATCH row=\d+ op=\w+ field=\w+ expected=\d+ actual=\d+$", out, re.M):
             raise Gate(f"control-corrupt-{mode}: no explicit MISMATCH line")
     h.coverage["controls"] = ["corrupted post-state", "truncated trace"]

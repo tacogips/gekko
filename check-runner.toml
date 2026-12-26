@@ -12,7 +12,7 @@ timeout_minutes = 90
 store_gib = 6
 
 # screen: tasks that run a window through window/backend.odin or add a menu bar item.
-# test:scene-paint and test:status-item take the screen themselves, around native runs only.
+# smoke:scene-paint and test:status-item take the screen themselves, around native runs only.
 [tasks."test:window"]
 exclusive = ["screen"]
 [tasks."verify:resident-window"]

@@ -148,6 +148,11 @@ State :: struct {
 	next:           []int,
 	label_slot:     []int,
 	staged:         []int,
+	// Open-addressed lookup of the occupied slots by key hash, holding slot + 1 (0 empty).
+	// It only finds slots: drawing and eviction follow `active`.
+	index:          []int,
+	// First slot the current staging has not yet found used. Slots only fill while staging.
+	spare_at:       int,
 	active_n:       int,
 	staged_n:       int,
 	label_n:        int,
@@ -231,6 +236,8 @@ init :: proc(p: ^Painter, config: Config, allocator := context.allocator) -> Err
 	st.next = region(raw, plan.next, int, config.max_labels)
 	st.label_slot = region(raw, plan.label_slot, int, config.max_labels)
 	st.staged = region(raw, plan.staged, int, config.max_labels)
+	entries, _ := index_capacity(config.max_labels) // plan_storage checked it
+	st.index = region(raw, plan.index, int, entries)
 	p.state = raw
 	return .None
 }
@@ -537,6 +544,10 @@ unbind :: proc(st: ^State) {
 		hook_count(.Unbind)
 	}
 	st.active_n, st.staged_n, st.label_n = 0, 0, 0
+	st.spare_at = 0
+	for &e in st.index {
+		e = 0
+	}
 	st.mode, st.adapter = .Unbound, false
 	st.generation, st.pixel_w, st.pixel_h = 0, 0, 0
 	st.renderer, st.device, st.queue = nil, nil, nil
@@ -581,7 +592,7 @@ key_of :: proc(l: Label, scale: [2]f64) -> Key {
 		tint   = {canon_f32(l.tint[0]), canon_f32(l.tint[1]), canon_f32(l.tint[2]), canon_f32(l.tint[3])},
 		scale  = {canon_f64(scale.x), canon_f64(scale.y)},
 	}
-	k.hash = key_hash(k)
+	k.hash = hook_hash(key_hash(k))
 	return k
 }
 
@@ -591,20 +602,50 @@ key_equal :: proc(a, b: Key) -> bool {
 	return a.hash == b.hash && a.size == b.size && a.tint == b.tint && a.scale == b.scale && a.text == b.text && a.family == b.family
 }
 
-// Active slots first, then slots staged by this call.
+@(private)
+index_at :: proc(st: ^State, hash: u64) -> int {
+	return int((hash ~ (hash >> 32)) & u64(len(st.index) - 1))
+}
+
+// The slot holding this key, active or staged by this call, or -1.
 @(private)
 find_key :: proc(st: ^State, k: Key) -> int {
+	if len(st.index) == 0 {
+		return -1
+	}
+	for at := index_at(st, k.hash);; at = (at + 1) & (len(st.index) - 1) {
+		hook_count(.Key_Probe)
+		e := st.index[at]
+		if e == 0 {
+			return -1
+		}
+		hook_count(.Key_Compare)
+		if key_equal(st.slots[e - 1].key, k) {
+			return e - 1
+		}
+	}
+}
+
+// Enters an occupied slot whose key is not yet in the index.
+@(private)
+index_insert :: proc(st: ^State, slot: int) {
+	at := index_at(st, st.slots[slot].key.hash)
+	for st.index[at] != 0 {
+		at = (at + 1) & (len(st.index) - 1)
+	}
+	st.index[at] = slot + 1
+}
+
+// After slots were freed: an open-addressed entry cannot just be cleared, so the index is
+// entered again from the published list. Compares no keys.
+@(private)
+index_rebuild :: proc(st: ^State) {
+	for &e in st.index {
+		e = 0
+	}
 	for i in 0 ..< st.active_n {
-		if key_equal(st.slots[st.active[i]].key, k) {
-			return st.active[i]
-		}
+		index_insert(st, st.active[i])
 	}
-	for i in 0 ..< st.staged_n {
-		if key_equal(st.slots[st.staged[i]].key, k) {
-			return st.staged[i]
-		}
-	}
-	return -1
 }
 
 @(private)
@@ -697,7 +738,10 @@ build_sprite :: proc(st: ^State, l: Label, scale: [2]f64) -> (sp: txt.Sprite, er
 @(private)
 stage_miss :: proc(st: ^State, l: Label, key: Key, scale: [2]f64) -> (idx: int, err: Error) {
 	idx = -1
-	for i in 0 ..< len(st.slots) {
+	for st.spare_at < len(st.slots) {
+		i := st.spare_at
+		st.spare_at += 1
+		hook_count(.Spare_Scan)
 		if !st.slots[i].used {
 			idx = i
 			break
@@ -731,6 +775,7 @@ stage_miss :: proc(st: ^State, l: Label, key: Key, scale: [2]f64) -> (idx: int, 
 	}
 	st.staged[st.staged_n] = idx
 	st.staged_n += 1
+	index_insert(st, idx)
 	hook_count(.Sprite_New)
 	return idx, .None
 }
@@ -740,6 +785,7 @@ stage_miss :: proc(st: ^State, l: Label, key: Key, scale: [2]f64) -> (idx: int, 
 @(private)
 stage_labels :: proc(st: ^State, labels: []Label, scale: [2]f64) -> Error {
 	st.staged_n = 0
+	st.spare_at = 0
 	st.label_n = len(labels)
 	for l, i in labels {
 		key := key_of(l, scale)
@@ -761,10 +807,14 @@ stage_labels :: proc(st: ^State, labels: []Label, scale: [2]f64) -> Error {
 // Drops only the new owners; the previously published cache is untouched.
 @(private)
 rollback_stage :: proc(st: ^State) {
+	if st.staged_n == 0 {
+		return
+	}
 	for i in 0 ..< st.staged_n {
 		slot_free(st, st.staged[i])
 	}
 	st.staged_n = 0
+	index_rebuild(st)
 }
 
 // After a successful encode: the unique slots of this call become the active list in
@@ -782,10 +832,12 @@ commit_stage :: proc(st: ^State) {
 		}
 	}
 	old := st.active_n
+	evicted := false
 	for i in 0 ..< old {
 		a := st.active[i]
 		if st.slots[a].mark != st.txn {
 			slot_free(st, a)
+			evicted = true
 		}
 	}
 	for i in 0 ..< n {
@@ -796,6 +848,9 @@ commit_stage :: proc(st: ^State) {
 	}
 	st.active_n = n
 	st.staged_n = 0
+	if evicted {
+		index_rebuild(st)
+	}
 }
 
 // Ordered placements for the labels that survive: zero-area clips draw nothing.

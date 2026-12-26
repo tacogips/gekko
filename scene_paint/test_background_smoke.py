@@ -1247,14 +1247,13 @@ class GateEvidenceTests(unittest.TestCase):
             with self.subTest(out=out, err=err):
                 h = SimpleNamespace(coverage={})
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
-                     mock.patch('check.run_smoke', return_value=(out, err)), \
-                     mock.patch('check.machine_identity', side_effect=RuntimeError('bench reached')):
+                     mock.patch('check.run_smoke', return_value=(out, err)):
                     if accepted:
-                        with self.assertRaisesRegex(RuntimeError, 'bench reached'):
-                            check.gate_smoke_and_bench(h)
+                        check.gate_smoke(h)
+                        self.assertEqual(h.coverage['smoke_submitted_debug'], 3)
                     else:
                         with self.assertRaisesRegex(check.Gate, 'missing foreground PID or Metal validation'):
-                            check.gate_smoke_and_bench(h)
+                            check.gate_smoke(h)
 
     def test_metal_diagnostics_in_either_child_stream_fail(self, _waitid):
         from types import SimpleNamespace
@@ -1269,7 +1268,7 @@ class GateEvidenceTests(unittest.TestCase):
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
                      mock.patch('check.run_smoke', return_value=(out, err)):
                     with self.assertRaisesRegex(check.Gate, 'Metal validation diagnostics'):
-                        check.gate_smoke_and_bench(h)
+                        check.gate_smoke(h)
 
     def test_gate_rejects_incomplete_or_inconsistent_child_evidence(self, _waitid):
         from types import SimpleNamespace

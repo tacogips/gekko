@@ -29,11 +29,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 CONSUMER = "tests/draw_helpers/consumer"
 MODES = check_modes.modes()
 SCENARIOS = ("visibility", "rows")
 SCENARIO_TIMEOUT = 20
-POOL = 4
+POOL = shared_build.WIDTH
 LEAN = "ui/Areas.lean"
 THEOREMS = ("meet_exact", "empty_iff", "cover", "disjoint")
 EVENTS = ("System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/"
@@ -88,31 +90,33 @@ class Harness:
         for sub in ("logs", "bin", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.builds = shared_build.Builds()
         self.lock = threading.Lock()
         self.native = threading.Lock()  # one native window process at a time
 
-    def run(self, name, argv, timeout=900):
+    def run(self, name, argv, timeout=shared_build.CHILD_SECONDS):
         """Runs one child in its own process group. Returns (exit, output); 124 is a timeout."""
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
-        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, start_new_session=True)
-        try:
-            out, err = child.communicate(timeout=timeout)
-            rc = child.returncode
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            out, err = child.communicate()
-            rc = 124
+        with shared_build.SLOTS:
+            child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, start_new_session=True)
+            try:
+                out, err = child.communicate(timeout=timeout)
+                rc = child.returncode
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                out, err = child.communicate()
+                rc = 124
         out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         log.write_text("$ " + " ".join(argv) + "\n" + out + err + f"\n--- EXIT {rc} ---\n")
         with self.lock:
             self.commands.append({"name": name, "argv": argv, "log": str(log), "exit": rc})
         return rc, out + err
 
-    def ok(self, name, argv, timeout=900):
+    def ok(self, name, argv, timeout=shared_build.CHILD_SECONDS):
         rc, out = self.run(name, argv, timeout=timeout)
         if rc != 0:
             raise Gate(f"{name}: exit {rc}, see {self.evidence / 'logs'}")
@@ -209,20 +213,32 @@ def test_names(files):
     return names
 
 
-def build_test(h, root, package, selected, label, flags):
-    exe = h.evidence / "bin" / label
-    h.ok(f"{label}-build", ["odin", "build", root / package, "-build-mode:test", *flags,
-                            "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-                            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                            f"-define:ODIN_TEST_NAMES={','.join(selected)}", f"-out:{exe}"])
-    return exe
+def build_test(h, root, package, label, flags):
+    """The test binary of one package; equal sources and flags share one build."""
+    flags = ["-build-mode:test", *flags, "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+
+    def build():
+        exe = h.evidence / "bin" / label
+        h.ok(f"{label}-build", ["odin", "build", root / package, *flags, f"-out:{exe}"])
+        return exe
+
+    return h.builds.get(root, package, flags, build)
 
 
-def run_test(h, exe, label, count):
-    out = h.ok(f"{label}-run", [exe])
-    m = re.search(r"Finished (\d+) tests?", out)
-    if not m or int(m.group(1)) != count or not re.search(r"(All tests were|The test was) successful\.", out):
-        raise Gate(f"{label}: expected {count} passing tests")
+def selection(exe, selected):
+    """argv that runs exactly the qualified `selected` tests; an empty selection is refused."""
+    package = selected[0].split(".", 1)[0] if selected else ""
+    names = [n.split(".", 1)[1] for n in selected]
+    return gate_verdicts.selection_argv(exe, package, names), names
+
+
+def run_test(h, exe, label, selected):
+    argv, names = selection(exe, selected)
+    out = h.ok(f"{label}-run", argv)
+    gate_verdicts.tests_ran(out, names)
+    if not re.search(r"(All tests were|The test was) successful\.", out):
+        raise Gate(f"{label}: expected {len(names)} passing tests")
     if re.search(r"(?i)memory leak|bad free|incorrect free|skipp", out):
         raise Gate(f"{label}: memory or skip diagnostics")
 
@@ -231,8 +247,8 @@ def gate_tests(h):
     def one(package, mode):
         names = test_names(TESTS[package])
         label = f"test-{package}-{mode}"
-        exe = build_test(h, REPO, package, names, label, ["-vet", f"-o:{mode}"])
-        run_test(h, exe, label, len(names))
+        exe = build_test(h, REPO, package, label, ["-vet", f"-o:{mode}"])
+        run_test(h, exe, label, names)
         return len(names)
 
     jobs = [lambda p=p, m=m: one(p, m) for p in TESTS for m in MODES]
@@ -241,10 +257,14 @@ def gate_tests(h):
 
 
 def build_example(h, root, mode, label):
-    exe = h.evidence / "bin" / label
-    h.ok(f"{label}-build", ["odin", "build", root / CONSUMER, "-vet", f"-o:{mode}",
-                            "-define:AX_TEST_POSTS=true", f"-out:{exe}"])
-    return exe
+    flags = ["-vet", f"-o:{mode}", "-define:AX_TEST_POSTS=true"]
+
+    def build():
+        exe = h.evidence / "bin" / label
+        h.ok(f"{label}-build", ["odin", "build", root / CONSUMER, *flags, f"-out:{exe}"])
+        return exe
+
+    return h.builds.get(root, CONSUMER, flags, build)
 
 
 def scenario(h, label, exe, name):
@@ -332,12 +352,12 @@ def control(h, name):
             raise Gate(f"control {name}: the scenario must fail hearing Covered, exit {rc}")
         return name
     root = copy_tree(h, name, (package,))
-    base = build_test(h, root, package, [test], f"{label}-baseline", [])
-    run_test(h, base, f"{label}-baseline", 1)
+    base = build_test(h, root, package, f"{label}-baseline", ["-o:none"])
+    run_test(h, base, f"{label}-baseline", [test])
     mutate(root, name, rel, old, new)
     # The build must succeed, so the failure below comes from behavior.
-    mutant = build_test(h, root, package, [test], f"{label}-mutant", [])
-    rc, out = h.run(f"{label}-mutant-run", [mutant])
+    mutant = build_test(h, root, package, f"{label}-mutant", ["-o:none"])
+    rc, out = h.run(f"{label}-mutant-run", selection(mutant, [test])[0])
     short = test.split(".", 1)[1]
     if rc == 0 or not re.search(r"Finished 1 test\b.*The test failed", out) or f"{short}" not in out:
         raise Gate(f"control {name}: {test} must fail, exit {rc}")

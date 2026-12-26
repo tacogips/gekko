@@ -32,6 +32,8 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import gate_verdicts  # noqa: E402
 RAVEN = REPO / ".raven" / "raven"
 LEAN_FILE = "window/geometry/Geometry.lean"
 QNT_FILE = "window/geometry/geometry.qnt"
@@ -85,8 +87,12 @@ CONTROLS = [
      "if w.startup_invalidations != inv0 && false {",
      "geometry_startup_control_publish_raced_sample"),
 ]
-FULL_TIMEOUT = 900     # all window tests on the pristine tree
-CONTROL_TIMEOUT = 240  # one focused control test, including its compile
+# Process limits, not deadlines of the behaviour under test: a loaded machine compiles slowly.
+BUILD_TIMEOUT = 1800
+TEST_TIMEOUT = 1800
+# Every test binary of this driver, pristine or mutated.
+BUILD_FLAGS = ["-vet", "-o:none", "-build-mode:test", "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+               "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 
 results = []  # (name, ok, detail)
 logs = []
@@ -256,16 +262,33 @@ def test_names():
     return found
 
 
-def odin_test(name, root, names, rows_file, bin_dir, timeout=FULL_TIMEOUT):
+def odin_build(name, root, out):
+    """Compile the window test binary of the sources under `root`. Nothing runs."""
+    out.unlink(missing_ok=True)  # a failed build must never leave an earlier binary to run
+    return run(name, ["odin", "build", "window", *BUILD_FLAGS, f"-out:{out}"], cwd=root, timeout=BUILD_TIMEOUT)
+
+
+def odin_select(name, root, binary, names, rows_file):
+    """Run exactly `names` of a built binary."""
     env = dict(os.environ)
     if rows_file is not None:
         env["GEKKO_GEOMETRY_TRACES"] = str(rows_file)
     else:
         env.pop("GEKKO_GEOMETRY_TRACES", None)
-    sel = ",".join(f"window.{n}" for n in names)
-    return run(name, ["odin", "test", "window", "-vet", f"-define:ODIN_TEST_NAMES={sel}",
-                      "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-                      f"-out:{bin_dir}/geometry-startup-test"], cwd=root, env=env, timeout=timeout)
+    argv = gate_verdicts.selection_argv(binary, "window", names)
+    rc, out, log = run(name, argv, cwd=root, env=env, timeout=TEST_TIMEOUT)
+    if rc == 0:
+        try:
+            gate_verdicts.tests_ran(out, names)
+        except gate_verdicts.Reject as e:
+            rc, out = 1, f"{out}\n{e}"
+    return rc, out, log
+
+
+def sources(root):
+    """Digest of every source the window binary of `root` is compiled from."""
+    return {str(p.relative_to(root)): sha256(p) for d in odin_closure() for p in sorted((root / d).rglob("*"))
+            if p.is_file() and not {".raven", ".git", "_apalache-out"} & set(p.relative_to(root).parts)}
 
 
 def finished_count(out):
@@ -281,7 +304,7 @@ def replay_lines(out):
             for m in re.finditer(r"GEOMETRY_REPLAY (\w+) rows=(\d+) (PASS|FAIL)", out)}
 
 
-def check_window_tests(rows_file, bin_dir):
+def check_window_tests(rows_file, pristine):
     names = test_names()
     missing = [n for n in REQUIRED_TESTS if n not in names]
     if missing:
@@ -292,7 +315,9 @@ def check_window_tests(rows_file, bin_dir):
         report("window-tests", False, "no traces to replay, replay test would be skipped")
         report_replay_missing("no traces")
         return
-    rc, out, log = odin_test("window-tests", REPO, names, rows_file, bin_dir)
+    rc, out, log = pristine.built
+    if rc == 0:
+        rc, out, log = odin_select("window-tests", REPO, pristine.binary, names, rows_file)
     n = finished_count(out)
     ok = rc == 0 and n == len(names) and not COMPILE_ERROR.search(out)
     report("window-tests", ok, f"{n} of {len(names)} tests finished, exit {rc}, log {rel(log)}")
@@ -363,7 +388,16 @@ def control_failure(cid, test, rc, out):
     return d.group(1) if d else None
 
 
-def run_control(cid, relfile, old, new, test, rows_file, ctl_dir):
+class Pristine:
+    """The one binary of the unaltered checkout, and the source digests it was compiled from."""
+
+    def __init__(self, bin_dir):
+        self.binary = bin_dir / "geometry-startup-test"
+        self.sources = sources(REPO)
+        self.built = odin_build("build-pristine", REPO, self.binary)
+
+
+def run_control(cid, relfile, old, new, test, rows_file, ctl_dir, pristine):
     names = test_names()
     if rows_file is None or any(n not in names for n in REQUIRED_TESTS):
         for phase in ("pristine", "mutated", "restored"):
@@ -375,10 +409,20 @@ def run_control(cid, relfile, old, new, test, rows_file, ctl_dir):
     bin_dir = ctl_dir / "bin"
     bin_dir.mkdir(exist_ok=True)
 
-    def focused(label):
-        return odin_test(f"control-{cid}-{label}", root, [test], rows_file, bin_dir, CONTROL_TIMEOUT)
+    def reused(label):
+        """The pristine binary, only for a tree whose bytes equal the ones it was built from."""
+        if pristine.built[0] != 0:
+            return pristine.built
+        if sources(root) != pristine.sources:
+            return 1, "the copy differs from the sources of the pristine binary", ctl_dir / cid
+        return odin_select(f"control-{cid}-{label}", root, pristine.binary, [test], rows_file)
 
-    rc, out, log = focused("pristine")
+    def mutant():
+        binary = bin_dir / f"mutant-{cid}"
+        built = odin_build(f"control-{cid}-build", root, binary)
+        return built if built[0] != 0 else odin_select(f"control-{cid}-mutated", root, binary, [test], rows_file)
+
+    rc, out, log = reused("pristine")
     report(f"control:{cid}:pristine", control_clean(rc, out), f"{test} exit {rc}, log {rel(log)}")
     if original.count(old) != 1:
         report(f"control:{cid}:mutated", False, f"mutation target found {original.count(old)} times in {relfile}")
@@ -386,7 +430,7 @@ def run_control(cid, relfile, old, new, test, rows_file, ctl_dir):
         return
     try:
         target.write_text(original.replace(old, new))
-        rc, out, log = focused("mutated")
+        rc, out, log = mutant()
     finally:
         target.write_text(original)
     field = control_failure(cid, test, rc, out)
@@ -394,7 +438,7 @@ def run_control(cid, relfile, old, new, test, rows_file, ctl_dir):
            f"{test} failed its assertion as expected ({field}), exit {rc}, log {rel(log)}" if field
            else f"{test} must exit nonzero with a `CONTROL {cid}: field=value` assertion diagnostic "
                 f"(timeouts, signals, compile errors, unrelated failures do not count); exit {rc}, log {rel(log)}")
-    rc, out, log = focused("restored")
+    rc, out, log = reused("restored")
     report(f"control:{cid}:restored", control_clean(rc, out), f"{test} exit {rc}, log {rel(log)}")
 
 
@@ -424,9 +468,10 @@ def main():
         report("lean-prove", False, "no raven CLI")
         report("quint-check", False, "no raven CLI")
     rows_file = export_traces(state["run_dir"] / "traces")
-    check_window_tests(rows_file, state["run_dir"] / "bin")
+    pristine = Pristine(state["run_dir"] / "bin")
+    check_window_tests(rows_file, pristine)
     for cid, relfile, old, new, test in CONTROLS:
-        run_control(cid, relfile, old, new, test, rows_file, state["run_dir"] / "controls")
+        run_control(cid, relfile, old, new, test, rows_file, state["run_dir"] / "controls", pristine)
     failed = [n for n, ok, _ in results if not ok]
     expected = 3 + 1 + len(TRACES) + 1 + len(TRACES) + 3 * len(CONTROLS)
     if len(results) != expected:

@@ -193,6 +193,12 @@ def publication_audit(frame, tests, workers):
             raise Reject(f"{name} must load finished with Acquire")
         if first_result in body and body.index(load) > body.index(first_result):
             raise Reject(f"{name} reads a result before the Acquire load")
+    # A worker that starts late is released and joined before anything reads what it writes.
+    wait = _body(tests, "ind_await_worker")
+    seen, allow, join, destroy = (wait.find(n) for n in ("p.main_synced = true", "sync.atomic_store(&p.worker_allow",
+                                                         "thread.join(th)", "thread.destroy(th)"))
+    if not (0 <= seen < allow < join < destroy and "p.main_synced = true" in wait[destroy:]):
+        raise Reject("ind_await_worker must release, join and destroy a late worker before it reports it")
     for test, worker in workers.items():
         body = _body(tests, worker)
         allow, late, done = (body.find(n) for n in ("&p.worker_allow", "p.worker_late =", "gpu_record("))
@@ -201,6 +207,9 @@ def publication_audit(frame, tests, workers):
         body = _body(tests, test)
         store, progress, join = (body.find(n) for n in
                                  ("sync.atomic_store(&p.worker_allow", "done := retirement_progress(", "thread.join("))
+        waited, mid = (body.find(n) for n in ("if !ind_await_worker(", "mid := retirement_progress("))
+        if not 0 <= waited < mid:
+            raise Reject(f"{test} must wait for the worker's start before its first progress turn")
         if not 0 <= store < progress < join:
             raise Reject(f"{test} must discharge by progress before it joins")
         if "p.late_seen_at_release" not in body[join:]:

@@ -9,6 +9,7 @@ package window
 // When the scripted actions are exhausted every turn, Ended included, answers Quit.
 
 import "base:intrinsics"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -39,6 +40,7 @@ Sc :: struct {
 	t0:             time.Tick,
 	t_end:          time.Tick,
 	early:          bool,
+	delay:          time.Duration,
 }
 
 @(private = "file")
@@ -614,61 +616,125 @@ resident_drain_timeout_keeps_the_earlier_error :: proc(t: ^testing.T) {
 
 @(private = "file")
 Completer :: struct {
-	w:  ^Window,
-	th: ^thread.Thread,
+	w:         ^Window,
+	th:        ^thread.Thread,
+	latched:   sync.Sema, // posted by the owner after window_drain_timeout
+	completed: sync.Sema, // posted by the completion thread after fake_complete
+	budget:    time.Duration, // watchdog only: never the expected path
+	watchdog:  bool, // written by the completion thread; read after the join
+	hooked:    bool, // set before the thread exists; false: the watchdog is what completes
+	no_thread: bool, // owner thread: the completion thread could not be created
+	stuck:     bool, // owner thread: the watchdog completion never arrived
+	flag_seen: bool, // owner thread: drain_timed_out as the handoff saw it
+	posts:     int, // owner thread
 }
 
-// Plays the Metal completion thread: finishes the outstanding frame once the driver latched
-// its drain timeout (or after a bounded wait).
+// Plays the Metal completion thread: finishes the outstanding frame only after the owner handed
+// over, once window_drain_timeout had run. The watchdog only unsticks a broken run and records
+// that it did, so the test fails on it instead of mistaking it for the timeout.
 @(private = "file")
 sc_completer :: proc(cm: ^Completer) {
-	for _ in 0 ..< 3000 {
-		if intrinsics.volatile_load(&cm.w.drain_timed_out) {
-			break
-		}
-		time.sleep(time.Millisecond)
+	if !sync.sema_wait_with_timeout(&cm.latched, cm.budget) {
+		cm.watchdog = true
 	}
 	fake_complete(cm.w, true)
+	sync.sema_post(&cm.completed)
 }
 
-@(test)
-resident_quit_mid_drain_reuses_the_clock :: proc(t: ^testing.T) {
-	sc := Sc{acts = []Resident_Action{.Open}}
+@(private = "file")
+sc_drain_latched :: proc(w: ^Window) {
+	cm := (^Completer)(fake_of(w.b).user)
+	cm.flag_seen = w.drain_timed_out
+	cm.posts += 1
+	sync.sema_post(&cm.latched)
+}
+
+// A quit during the drain, with completion held until the handoff. `delay` holds the one
+// draining turn back. Without a hook the watchdog is what completes, and that turn waits for it
+// before the deadline is backdated, so the timeout cannot win however late the thread runs.
+@(private = "file")
+sc_quit_mid_drain :: proc(t: ^testing.T, sc: ^Sc, comp: ^Completer, hooked: bool, delay: time.Duration) -> (r: Result, rs: Res_State) {
+	sc.acts = []Resident_Action{.Open}
+	defer sc.acts = nil // the literal lives in this frame
 	fk: Fake
 	fake_init(&fk)
-	defer sc_free(&sc, &fk)
-	comp: Completer
-	fk.user = &comp
+	defer fake_destroy(&fk)
+	comp.hooked = hooked
+	fk.user = comp
+	drain_latched_hook = sc_drain_latched if hooked else nil
+	defer drain_latched_hook = nil
 	fk.b.detach = proc(b: ^Backend, w: ^Window) {
 		fake_note(fake_of(b), .Detach)
 		cm := (^Completer)(fake_of(b).user)
 		cm.w = w
+		// lifetime: comp and the driver's window outlive the thread, which is joined below.
 		cm.th = thread.create_and_start_with_poly_data(cm, sc_completer)
+		if cm.th == nil {
+			cm.no_thread = true
+			fake_complete(w, true) // nobody else can: settle it, or the drain never ends
+		}
 	}
+	sc.delay = delay
 	sc.step = proc(sc: ^Sc, ev: Resident_Event) -> (Resident_Action, bool) {
 		#partial switch ev.phase {
 		case .Live:
 			sc_submit(sc)
 			return .Close, true
 		case .Draining:
+			time.sleep(sc.delay) // a late turn
+			sc.early = !gpu_outstanding(&sc.d.w.gpu)
+			cm := (^Completer)(sc.f.user)
+			if !cm.hooked && cm.th != nil {
+				cm.stuck = !sync.sema_wait_with_timeout(&cm.completed, 60 * time.Second)
+			}
 			sc.d.drain_t0 = sc_past()
 			sc.t0 = sc.d.drain_t0
 			return .Quit, true
 		}
 		return .Wait, false
 	}
-	r, rs := sc_run(&sc, &fk)
+	r, rs = sc_run(sc, &fk)
+	sc.f = nil // fk ends here
 	if comp.th != nil {
 		thread.join(comp.th)
 		thread.destroy(comp.th)
 	}
-	testing.expect(t, comp.th != nil)
+	testing.expect(t, !comp.no_thread, "the completion thread could not be created")
+	testing.expect(t, !comp.stuck, "fixture failure: the watchdog never completed the frame")
+	return
+}
+
+@(test)
+resident_quit_mid_drain_reuses_the_clock :: proc(t: ^testing.T) {
+	comp := Completer{budget = 60 * time.Second}
+	sc: Sc
+	r, rs := sc_quit_mid_drain(t, &sc, &comp, true, 50 * time.Millisecond)
+	defer delete(sc.phases)
+	defer delete(sc.results)
+	testing.expect(t, !comp.watchdog, "the watchdog completed the frame: the handoff never came")
+	testing.expect(t, comp.flag_seen, "the timeout reported without latching drain_timed_out")
+	testing.expect_value(t, comp.posts, 1)
+	testing.expect(t, !sc.early, "completion was held across the delayed turn")
 	testing.expect_value(t, sc.turns[.Draining], 1) // no application turn after the quit
 	testing.expect(t, sc.t0 == sc.t_end, "the drain clock was reused, never restarted")
 	testing.expect_value(t, r.failure, Failure.Drain_Timeout)
 	testing.expect_value(t, r.reason, Reason.Requested)
 	testing.expect_value(t, rs.ended, 1)
 	testing.expect_value(t, len(sc.results), 1)
+	testing.expect_value(t, r.gpu.finished, u32(1))
+}
+
+// The watchdog on its own: with no handoff it completes, and says so.
+@(test)
+resident_quit_watchdog_is_reported :: proc(t: ^testing.T) {
+	comp := Completer{budget = 10 * time.Millisecond}
+	sc: Sc
+	r, _ := sc_quit_mid_drain(t, &sc, &comp, false, 0)
+	defer delete(sc.phases)
+	defer delete(sc.results)
+	testing.expect(t, comp.watchdog)
+	testing.expect_value(t, comp.posts, 0)
+	testing.expect_value(t, r.failure, Failure.None)
 	testing.expect_value(t, r.gpu.finished, u32(1))
 }
 

@@ -551,6 +551,18 @@ boundary_storage_plan :: proc(t: ^testing.T) {
 		testing.expectf(t, ends[i] <= limit, "region %d overlaps the next", i)
 	}
 	testing.expect(t, p.total % 16 == 0)
+	// The index holds four entries per label, after the staged list.
+	entries, iok := index_capacity(2)
+	testing.expect(t, iok && entries == 8)
+	testing.expect(t, p.index % 16 == 0 && p.index >= ends[6] && p.index + entries * size_of(int) <= p.triangles)
+	entries, iok = index_capacity(3)
+	testing.expect(t, iok && entries == 16)
+	entries, iok = index_capacity(0)
+	testing.expect(t, iok && entries == 0)
+	_, iok = index_capacity(max(int) / 4 + 1)
+	testing.expect(t, !iok)
+	_, iok = index_capacity(max(int) / 4) // the next power of two does not fit
+	testing.expect(t, !iok)
 	// Checked arithmetic: each overflow reports failure instead of a wrapped size.
 	_, ok = plan_storage(hdr, qs, ds, ss, max(int), 0)
 	testing.expect(t, !ok)

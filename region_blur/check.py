@@ -26,6 +26,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 MODES = check_modes.modes()
 HOOKS = "-define:REGION_BLUR_TEST_HOOKS=true"
 DEFINES = [
@@ -92,13 +94,15 @@ class Harness:
         for sub in ("logs", "bin", "lean", "quint", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.builds = shared_build.Builds()
 
-    def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=900):
+    def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=shared_build.CHILD_SECONDS):
         self.counter += 1
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            with shared_build.SLOTS:
+                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
@@ -223,8 +227,16 @@ def scan_diagnostics(log, label):
         raise Gate(f"{label}: memory, validation or skip diagnostics")
 
 
-def test_command(package, mode, exe, extra=()):
-    return ["odin", "test", package, "-vet", f"-o:{mode}", *DEFINES, *extra, f"-out:{exe}"]
+def test_binary(h, root, package, mode, label, extra=()):
+    """The test binary of one package; equal sources and flags share one build."""
+    flags = ["-vet", f"-o:{mode}", *DEFINES, *extra]
+
+    def build():
+        exe = h.evidence / "bin" / label
+        h.run(f"{label}-build", ["odin", "build", root / package, "-build-mode:test", *flags, f"-out:{exe}"])
+        return exe
+
+    return h.builds.get(root, package, flags, build)
 
 
 def gate_tests(h, rows):
@@ -232,7 +244,7 @@ def gate_tests(h, rows):
     for mode in MODES:
         for package in TEST_PACKAGES:
             label = f"test-{package.replace('/', '-')}-{mode}"
-            log = h.run(label, test_command(package, mode, h.evidence / "bin" / label), env=env)
+            log = h.run(label, [test_binary(h, REPO, package, mode, label)], env=env)
             count = test_count(package)
             check_test_log(log, count, label)
             h.coverage[label] = count
@@ -277,9 +289,11 @@ def named_test(h, root, label, test, rows, expect_fail):
     env = dict(h.env, REGION_BLUR_PLAN_ORACLE=str(rows))
     package, name = test
     prefix = "gekko_region_blur" if package == "region_blur" else "region_blur_tests"
-    return h.run(label, test_command(root / package, "none", h.evidence / "bin" / label,
-                                     [f"-define:ODIN_TEST_NAMES={prefix}.{name}"]),
-                 env=env, expect_fail=expect_fail)
+    binary = test_binary(h, root, package, "none", label)
+    argv = gate_verdicts.selection_argv(binary, prefix, [name])
+    log = h.run(label, argv, env=env, expect_fail=expect_fail)
+    gate_verdicts.tests_ran(log, [name])
+    return log
 
 
 def expect_mutant_failure(case, log, needle):

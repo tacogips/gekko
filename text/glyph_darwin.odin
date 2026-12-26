@@ -65,6 +65,7 @@ glyph_draw :: proc(
 	left, top, width, height: int,
 	phase, scale: [2]f64,
 	rgb: [3]f32,
+	context_defaults: bool,
 ) -> Error {
 	space: CG.ColorSpaceRef
 	if glyph_fault != .Color_Space {
@@ -91,18 +92,26 @@ glyph_draw :: proc(
 		glyph_live -= 1
 	}
 	coverage_settings(ctx)
-	// The pen fraction must reach the pixels unrounded.
-	CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
-	CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
-	CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
-	CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
 	CG.ContextSetRGBFillColor(ctx, CG.Float(rgb[0]), CG.Float(rgb[1]), CG.Float(rgb[2]), 1)
 	// The context is y up from the bottom left. The pen sits `phase` device pixels right of and
 	// below the pixel corner at column -left, row -top.
-	CG.ContextTranslateCTM(ctx, CG.Float(f64(-left) + phase.x), CG.Float(f64(height + top) - phase.y))
+	offset := phase // device pixels that the translation carries
+	pen := CG.Point{0, 0}
+	if context_defaults {
+		// The fraction goes into the glyph position, divided by the scale, and CoreGraphics'
+		// own subpixel positioning and quantization apply to it.
+		offset = {}
+		pen = {CG.Float(phase.x / scale.x), CG.Float(-phase.y / scale.y)}
+	} else {
+		// The pen fraction must reach the pixels unrounded.
+		CG.ContextSetAllowsFontSubpixelPositioning(ctx, true)
+		CG.ContextSetShouldSubpixelPositionFonts(ctx, true)
+		CG.ContextSetAllowsFontSubpixelQuantization(ctx, false)
+		CG.ContextSetShouldSubpixelQuantizeFonts(ctx, false)
+	}
+	CG.ContextTranslateCTM(ctx, CG.Float(f64(-left) + offset.x), CG.Float(f64(height + top) - offset.y))
 	CG.ContextScaleCTM(ctx, CG.Float(scale.x), CG.Float(scale.y))
 	g := glyph
-	pen := CG.Point{0, 0}
 	CT.FontDrawGlyphs(face, &g, &pen, 1, ctx)
 	CG.ContextFlush(ctx)
 	return .None
@@ -116,12 +125,18 @@ glyph_draw :: proc(
 // the whole pen pixel. A glyph without ink, or zero alpha, is a successful empty bitmap. On
 // error the result is zero and nothing is allocated; otherwise the caller releases it with one
 // `bitmap_destroy`, which uses `allocator`.
+//
+// By default the fraction reaches the pixels unrounded. `context_defaults` leaves the context's
+// subpixel positioning and quantization as CoreGraphics creates them and offsets the glyph by
+// phase_px / scale, which is what a host drawing into a fresh bitmap context with
+// CTFontDrawGlyphs sees. Box, validation, opacity and ownership are the same either way.
 raster_glyph :: proc(
 	face: CT.FontRef,
 	glyph_id: u16,
 	phase_px, scale: [2]f64,
 	rgba: [4]f32,
 	allocator := context.allocator,
+	context_defaults := false,
 ) -> (
 	Bitmap,
 	Error,
@@ -161,7 +176,7 @@ raster_glyph :: proc(
 	if alloc_err != nil {
 		return {}, .Allocation
 	}
-	if err := glyph_draw(pixels, face, glyph, left, top, width, height, phase_px, scale, rgba.rgb); err != .None {
+	if err := glyph_draw(pixels, face, glyph, left, top, width, height, phase_px, scale, rgba.rgb, context_defaults); err != .None {
 		delete(pixels, allocator)
 		return {}, err
 	}

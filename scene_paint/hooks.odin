@@ -49,6 +49,9 @@ when SCENE_PAINT_TEST_HOOKS {
 		Wait,
 		Drop, // a command that was created but never committed
 		Unbind, // a cold binding rolled back or destroyed
+		Key_Compare, // full key comparisons of the sprite cache lookup
+		Key_Probe, // index positions examined, including the empty one that ends a miss
+		Spare_Scan, // slots examined while looking for a spare one
 	}
 
 	Mode_Observed :: enum {
@@ -87,6 +90,9 @@ when SCENE_PAINT_TEST_HOOKS {
 	hook_armed: Site
 	@(private)
 	hook_counts: [Event]int
+	// Fault injection: every key hashes alike, so that only full comparison tells keys apart.
+	@(private)
+	hook_collide: bool
 
 	// Arm one failure at the next occurrence of the named site.
 	hooks_arm :: proc(s: Site) {
@@ -100,6 +106,11 @@ when SCENE_PAINT_TEST_HOOKS {
 	hooks_reset :: proc() {
 		hook_armed = .None
 		hook_counts = {}
+		hook_collide = false
+	}
+
+	hooks_collide :: proc(on: bool) {
+		hook_collide = on
 	}
 
 	hooks_counts :: proc() -> [Event]int {
@@ -161,6 +172,11 @@ when SCENE_PAINT_TEST_HOOKS {
 	hook_count :: proc(e: Event) {
 		hook_counts[e] += 1
 	}
+
+	@(private)
+	hook_hash :: proc(h: u64) -> u64 {
+		return 0 if hook_collide else h
+	}
 } else {
 	@(private)
 	Site :: enum {
@@ -199,6 +215,9 @@ when SCENE_PAINT_TEST_HOOKS {
 		Wait,
 		Drop,
 		Unbind,
+		Key_Compare,
+		Key_Probe,
+		Spare_Scan,
 	}
 
 	@(private)
@@ -208,4 +227,9 @@ when SCENE_PAINT_TEST_HOOKS {
 
 	@(private)
 	hook_count :: #force_inline proc(e: Event) {}
+
+	@(private)
+	hook_hash :: #force_inline proc(h: u64) -> u64 {
+		return h
+	}
 }

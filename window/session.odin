@@ -744,6 +744,12 @@ window_drain_done :: proc(w: ^Window) -> bool {
 	return !gpu_outstanding(&w.gpu)
 }
 
+when ODIN_TEST {
+	// Test seam on the owner thread: the last step of window_drain_timeout.
+	@(private, thread_local)
+	drain_latched_hook: proc(w: ^Window)
+}
+
 // At the drain deadline: sticky failure; resources stay retained until completion.
 window_drain_timeout :: proc(w: ^Window) {
 	if w.phase != .Draining || !gpu_outstanding(&w.gpu) {
@@ -755,6 +761,11 @@ window_drain_timeout :: proc(w: ^Window) {
 		msg := "timed out waiting for in-flight GPU work"
 		copy(w.diag[:], msg)
 		w.diag_len = len(msg)
+	}
+	when ODIN_TEST {
+		if drain_latched_hook != nil {
+			drain_latched_hook(w)
+		}
 	}
 }
 

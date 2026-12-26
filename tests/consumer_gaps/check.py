@@ -33,10 +33,11 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 CONSUMER = "tests/consumer_gaps/consumer"
 RUNNER = "vendor/raven/quint-odin"
 MODES = check_modes.modes()
-POOL = 4
+POOL = shared_build.WIDTH
 DUPLICATE = "Duplicate declaration of 'package quint_odin'"
 MEMORY = ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1"]
 INLINE = "-define:ODIN_TEST_INLINE=true"  # AppKit objects need the main thread
@@ -113,23 +114,25 @@ class Harness:
         for sub in ("logs", "bin", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.builds = shared_build.Builds()
         self.lock = threading.Lock()
 
-    def run(self, name, argv, expect_fail=False, timeout=900):
+    def run(self, name, argv, expect_fail=False, timeout=shared_build.CHILD_SECONDS):
         """Runs one child in its own process group; 124 is a timeout."""
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
-        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            out, _ = child.communicate(timeout=timeout)
-            rc = child.returncode
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            out, _ = child.communicate()
-            rc = 124
+        with shared_build.SLOTS:
+            child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                out, _ = child.communicate(timeout=timeout)
+                rc = child.returncode
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                out, _ = child.communicate()
+                rc = 124
         out = out.decode("utf-8", "replace")
         log.write_text("$ " + " ".join(argv) + "\n" + out + f"\n--- EXIT {rc} ---\n")
         with self.lock:
@@ -187,11 +190,37 @@ def gate_static(h):
     h.coverage["public_packages"] = len(packages)
 
 
-def consumer_command(h, root, mode, label):
+def consumer_command(h, root, mode, label, binary):
+    """The consumer beside a private copy of the runner under a second collection name."""
     runner = h.evidence / "runner" / label
     shutil.copytree(REPO / RUNNER, runner / "quint-odin")
-    return ["odin", "test", root / CONSUMER, f"-o:{mode}", f"-collection:gekko={root}",
-            f"-collection:raven={runner}", *MEMORY, f"-out:{h.evidence / 'bin' / label}"]
+    return ["odin", "build", root / CONSUMER, "-build-mode:test", f"-o:{mode}", f"-collection:gekko={root}",
+            f"-collection:raven={runner}", *MEMORY, f"-out:{binary}"]
+
+
+def require_same_runner(folder):
+    """`folder` holds exactly the file names and bytes of the runner that gets copied to compile."""
+    def files(top):
+        return {p.relative_to(top).as_posix(): p.read_bytes() for p in Path(top).rglob("*") if p.is_file()}
+
+    if files(folder) != files(REPO / RUNNER):
+        raise Gate(f"the runner in {folder} differs from {REPO / RUNNER}")
+
+
+def consumer_binary(h, root, mode, label):
+    """The compiler reads a private copy of the runner, byte equal for every label. The digest
+    reads the runner at the same place under every root, so equal trees share one build."""
+    require_same_runner(root / RUNNER)
+
+    def build():
+        binary = h.evidence / "bin" / label
+        h.run(f"{label}-build", consumer_command(h, root, mode, label, binary))
+        require_same_runner(h.evidence / "runner" / label / "quint-odin")
+        require_same_runner(root / RUNNER)
+        return binary
+
+    return h.builds.get(root, CONSUMER, ["consumer", mode, *MEMORY], build,
+                        collections={"gekko": root, "raven": root / "vendor/raven"})
 
 
 def new_names(key):
@@ -222,6 +251,16 @@ def build_command(root, directory, extra, mode, binary):
             f"-out:{binary}"]
 
 
+def test_binary(h, root, directory, extra, mode, label):
+    """The test binary of one configuration; equal sources and flags share one build."""
+    def build():
+        binary = h.evidence / "bin" / label
+        h.run(f"build-{label}", build_command(root, directory, extra, mode, binary))
+        return binary
+
+    return h.builds.get(root, directory, ["test", mode, *MEMORY, *extra], build)
+
+
 def run_selected(h, label, binary, key, names, expect_fail=False):
     package = NEW_TESTS[key][1]
     log = h.run(label, gate_verdicts.selection_argv(binary, package, names), expect_fail=expect_fail)
@@ -229,30 +268,22 @@ def run_selected(h, label, binary, key, names, expect_fail=False):
     return log
 
 
-def test_command(h, root, key, mode, label, names=None):
-    directory, package, _, extra, _ = NEW_TESTS[key]
-    if names is None:
-        names = new_names(key)
-    selected = ",".join(f"{package}.{name}" for name in names)
-    return ["odin", "test", root / directory, "-vet", f"-o:{mode}", *MEMORY, *extra,
-            f"-define:ODIN_TEST_NAMES={selected}", f"-out:{h.evidence / 'bin' / label}"], len(names)
-
-
 def gate_tests(h):
     def consumer(mode):
         label = f"consumer-{mode}"
-        check_tests(h.run(label, consumer_command(h, REPO, mode, label)), 1, label)
+        check_tests(h.run(label, [consumer_binary(h, REPO, mode, label)]), 1, label)
         h.coverage[label] = 1
 
     def new(key, mode):
         label = f"test-{key}-{mode}"
-        argv, count = test_command(h, REPO, key, mode, label)
-        check_tests(h.run(label, argv), count, label)
-        h.coverage[label] = count
+        directory, _, _, extra, _ = NEW_TESTS[key]
+        names = new_names(key)
+        binary = test_binary(h, REPO, directory, extra, mode, label)
+        check_tests(run_selected(h, label, binary, key, names), len(names), label)
+        h.coverage[label] = len(names)
 
     def shared(directory, extra, keys, mode):
-        binary = h.evidence / "bin" / f"test-{'-'.join(keys)}-{mode}"
-        h.run(f"build-{'-'.join(keys)}-{mode}", build_command(REPO, directory, extra, mode, binary))
+        binary = test_binary(h, REPO, directory, extra, mode, f"test-{'-'.join(keys)}-{mode}")
         for key in keys:
             label = f"test-{key}-{mode}"
             names = new_names(key)
@@ -280,8 +311,7 @@ def gate_press(h):
     same traces against mutated copies of the press package."""
     run = h.evidence / "press-run"
     run.mkdir()
-    out = h.run("press-model", ["env", f"RAVEN_RUN_DIR={run}", "sh", "tests/accessibility/verify_press.sh"],
-                timeout=1800)
+    out = h.run("press-model", ["env", f"RAVEN_RUN_DIR={run}", "sh", "tests/accessibility/verify_press.sh"])
     if "press replay succeeded: 256 traces, 3 witnesses and all coverage cases" not in out:
         raise Gate("the press replay reported no success")
     for name, old, new, evidence in PRESS_MUTATIONS:
@@ -323,8 +353,7 @@ def shared_control(h, case, key, test, rel, old, new):
     root = mutation_copy(h, case)
     apply_once(root / rel, old, new)
     directory, _, _, extra, _ = NEW_TESTS[key]
-    binary = h.evidence / "bin" / f"control-{case}-mutant"
-    h.run(f"control-{case}-build", build_command(root, directory, extra, "none", binary))
+    binary = test_binary(h, root, directory, extra, "none", f"control-{case}-mutant")
     log = run_selected(h, f"control-{case}-mutant", binary, key, [test], expect_fail=True)
     if f"{test}()" not in log:
         raise Gate(f"control {case}: no assertion failure in {test} (crash)")
@@ -335,20 +364,24 @@ def control(h, case, key, test, rel, old, new):
     if any(key in keys for keys in shared_builds().values()):
         return shared_control(h, case, key, test, rel, old, new)
     root = mutation_copy(h, case)
+    baseline = f"control-{case}-baseline"
+    mutant = f"control-{case}-mutant"
     if key is None:  # the consumer build
-        base = consumer_command(h, root, "none", f"control-{case}-baseline")
-        mutant = consumer_command(h, root, "none", f"control-{case}-mutant")
-    else:
-        base, _ = test_command(h, root, key, "none", f"control-{case}-baseline", [test])
-        mutant, _ = test_command(h, root, key, "none", f"control-{case}-mutant", [test])
-    check_tests(h.run(f"control-{case}-baseline", base), 1, f"control-{case}-baseline")
-    apply_once(root / rel, old, new)
-    log = h.run(f"control-{case}-mutant", mutant, expect_fail=True)
-    if key is None:
+        check_tests(h.run(baseline, [consumer_binary(h, root, "none", baseline)]), 1, baseline)
+        apply_once(root / rel, old, new)
+        log = h.run(mutant, consumer_command(h, root, "none", mutant, h.evidence / "bin" / mutant),
+                    expect_fail=True)
         if DUPLICATE not in log:
             raise Gate(f"control {case}: expected diagnostic {DUPLICATE!r} missing")
-    elif not re.search(r"Finished 1 tests?", log) or f"{test}()" not in log:
-        raise Gate(f"control {case}: no assertion failure in {test} (build error or crash)")
+    else:
+        directory, _, _, extra, _ = NEW_TESTS[key]
+        binary = test_binary(h, root, directory, extra, "none", baseline)
+        check_tests(run_selected(h, baseline, binary, key, [test]), 1, baseline)
+        apply_once(root / rel, old, new)
+        binary = test_binary(h, root, directory, extra, "none", mutant)
+        log = run_selected(h, mutant, binary, key, [test], expect_fail=True)
+        if f"{test}()" not in log:
+            raise Gate(f"control {case}: no assertion failure in {test} (crash)")
     h.coverage.setdefault("controls", []).append(case)
 
 

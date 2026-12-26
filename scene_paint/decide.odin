@@ -195,7 +195,7 @@ capture_axis :: proc(dim, scale: f64) -> (px: int, ok: bool) {
 
 @(private)
 Plan :: struct {
-	quads, draws, slots, active, next, label_slot, staged, triangles: int, // byte offsets
+	quads, draws, slots, active, next, label_slot, staged, index, triangles: int, // byte offsets
 	total:                                                  int,
 }
 
@@ -219,6 +219,28 @@ align_ok :: proc(v, a: int) -> (int, bool) {
 		return 0, false
 	}
 	return t / a * a, true
+}
+
+// Entries of the sprite index: the power of two at least 4 * max_labels, so that the at most
+// 2 * max_labels occupied slots load it half or less and a probe sequence always ends. Zero
+// without labels. ok is false when that power of two would overflow.
+@(private)
+index_capacity :: proc(max_labels: int) -> (n: int, ok: bool) {
+	if max_labels <= 0 {
+		return 0, true
+	}
+	want, k := mul_ok(4, max_labels)
+	if !k {
+		return 0, false
+	}
+	n = 1
+	for n < want {
+		n, k = mul_ok(n, 2)
+		if !k {
+			return 0, false
+		}
+	}
+	return n, true
 }
 
 // Byte offsets of the disjoint arrays inside the single backing block, each aligned to
@@ -249,6 +271,9 @@ plan_storage :: proc(header, quad_size, draw_size, slot_size, max_quads, max_lab
 	if !next_region(&cursor, &p.next, max_labels, size_of(int)) {return {}, false}
 	if !next_region(&cursor, &p.label_slot, max_labels, size_of(int)) {return {}, false}
 	if !next_region(&cursor, &p.staged, max_labels, size_of(int)) {return {}, false}
+	entries, k5 := index_capacity(max_labels)
+	if !k5 {return {}, false}
+	if !next_region(&cursor, &p.index, entries, size_of(int)) {return {}, false}
 	if !next_region(&cursor, &p.triangles, max_quads, size_of(metal.Triangle)) {return {}, false}
 	total, k4 := align_ok(cursor, 16)
 	if !k4 {return {}, false}

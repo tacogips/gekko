@@ -90,6 +90,12 @@ description = "Verify text composition, capture, native presentation and scene p
 depends = ["build:raven"]
 run = ["python -B tests/scene_closure.py", "python -B scene_paint/check.py"]
 
+[tasks."smoke:scene-paint"]
+description = "Run the scene painter's native window smoke (shows a window)"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B scene_paint/check.py --smoke"
+
 [tasks."test:layout"]
 depends = ["build:raven"]
 run = "python -B layout/check.py"
@@ -158,7 +164,7 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
 # The caret verifier invokes test:text. Run it after the other Raven users finish.
 run = "mise run verify:window-text"
 
@@ -255,9 +261,12 @@ depends = ["build:raven"]
 run = "python -B tests/resident_window/check.py"
 
 [tasks."verify:unattended-window"]
-description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (ten-minute limit)"
+description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (two-hour limit), then the geometry startup gate"
 depends = ["build:raven"]
-run = "python -B tests/unattended_window/check.py"
+run = [
+  "python -B tests/unattended_window/check.py",
+  ".raven/raven builds run -- python -B tests/geometry_startup/check.py",
+]
 
 [tasks."verify:resident-unattended"]
 description = "Verify run_resident_unattended: never-visible native Metal sequences, recovery, scope bounds, quarantine, Lean and Quint replay, controls (25-minute limit)"
@@ -494,6 +503,9 @@ description = "Check that only the release setting compiles optimized checks, wi
 run = [
   "python3 -B tests/check_modes/test_check.py",
   "python3 -B tests/check_modes/check.py",
+  "python3 -B scripts/test_gate_verdicts.py",
+  "python3 -B tests/driver_controls/test_drivers.py",
+  "python3 -B tests/build_once/test_build_once.py",
 ]
 
 [tasks."test:release"]

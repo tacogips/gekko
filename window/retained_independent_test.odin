@@ -101,6 +101,13 @@ Ind_Probe :: struct {
 	late_seen_at_release: i64,
 	worker_started:   i64,
 	worker_allow:     i64,
+	// The worker waits here before it writes anything: held closed to force a late start.
+	worker_gate:      i64,
+	// Main thread only. True once the worker's earlier writes are ordered before this thread
+	// (start store observed, or the worker joined). Until then no hook may read them.
+	main_synced:      bool,
+	guard_reads:      bool,
+	unsynced_reads:   int,
 }
 
 ind_note :: proc(p: ^Ind_Probe, code: int) {
@@ -210,6 +217,9 @@ ind_p_reconcile :: proc(user: rawptr, renderer: ^gm.Renderer, snap: Gpu_Snapshot
 	p.recons += 1
 	ind_note(p, 5)
 	p.recon_renderer = renderer
+	if p.guard_reads && !p.main_synced {
+		p.unsynced_reads += 1
+	}
 	p.owner_at_recon = g_ret_owner
 	p.alloc_data_recon = context.allocator.data
 	p.worker_seen_at_recon = p.worker_payload
@@ -895,11 +905,83 @@ ind_sat_predraw_loop :: proc(w: ^Window, f: ^Fake) {
 	request_close(w)
 }
 
+// Waits for the worker's start store. When it does not come within `polls`, the worker is
+// released, joined and destroyed here, so that every later read of the probe is ordered after
+// it. False: the thread is gone; the caller fails, settles the pending owner and returns.
+ind_await_worker :: proc(p: ^Ind_Probe, th: ^thread.Thread, polls: int) -> bool {
+	for _ in 0 ..< polls {
+		if sync.atomic_load(&p.worker_started) != 0 {
+			p.main_synced = true
+			return true
+		}
+		time.sleep(time.Millisecond)
+	}
+	sync.atomic_store(&p.worker_gate, i64(1))
+	sync.atomic_store(&p.worker_allow, i64(1))
+	thread.join(th)
+	thread.destroy(th)
+	p.main_synced = true
+	return false
+}
+
+// Forces the late start (the gate stays closed through the whole wait) for one completion
+// outcome. No hook may read the probe before the join, and the pending owner still settles.
+ind_late_start :: proc(t: ^testing.T, worker: proc(p: ^Ind_Probe), payload, late: i64, ok: bool) {
+	fk: Fake
+	p: Ind_Probe
+	p.loop_draws = 1
+	p.guard_reads = true
+	cfg, hooks := ind_setup(&fk, &p)
+	defer fake_destroy(&fk)
+	rep := run_retained(cfg, hooks, &p, 0)
+	testing.expect_value(t, rep.status, Retirement_Status.Pending)
+	// lifetime: p and the borrowed p.win outlive the thread; ind_await_worker joins it.
+	th := thread.create_and_start_with_poly_data(&p, worker)
+	if th == nil {
+		testing.expect(t, false)
+		fake_complete(p.win, ok)
+		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
+		return
+	}
+	testing.expect_value(t, p.recons, 0)
+	started := ind_await_worker(&p, th, 3)
+	testing.expect(t, !started, "the closed gate must make the start late")
+	if started {
+		sync.atomic_store(&p.worker_gate, i64(1))
+		sync.atomic_store(&p.worker_allow, i64(1))
+		thread.join(th)
+		thread.destroy(th)
+	}
+	done := retirement_progress(rep.owner)
+	testing.expect_value(t, done.status, Retirement_Status.Done)
+	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout) // the first failure stays
+	testing.expect_value(t, done.result.gpu.completed, u32(1 if ok else 0))
+	testing.expect_value(t, done.result.gpu.failed, u32(0 if ok else 1))
+	testing.expect_value(t, p.unsynced_reads, 0)
+	testing.expect_value(t, p.worker_seen_at_release, payload)
+	testing.expect_value(t, p.late_seen_at_release, late)
+	testing.expect_value(t, p.releases, 1)
+	testing.expect_value(t, fk.counts[.Release], 5)
+}
+
+@(test)
+retained_independent_late_worker_start_ok :: proc(t: ^testing.T) {
+	ind_late_start(t, ind_worker_main, 42, 420, true)
+}
+
+@(test)
+retained_independent_late_worker_start_gpu_error :: proc(t: ^testing.T) {
+	ind_late_start(t, ind_worker_error_main, 43, 430, false)
+}
+
 // Worker thread for the concurrent-publication test: publishes a plain
 // payload, signals, waits until the main thread has taken a progress turn
 // with the completion still outstanding, then records completion exactly as
 // a Metal handler would (Release RMW on `finished` last).
 ind_worker_main :: proc(p: ^Ind_Probe) {
+	for sync.atomic_load(&p.worker_gate) == 0 {
+		time.sleep(time.Millisecond)
+	}
 	p.worker_payload = 42
 	sync.atomic_store(&p.worker_started, i64(1))
 	for sync.atomic_load(&p.worker_allow) == 0 {
@@ -914,11 +996,15 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 	fk: Fake
 	p: Ind_Probe
 	p.loop_draws = 1
+	p.worker_gate = 1
+	p.guard_reads = true
 	cfg, hooks := ind_setup(&fk, &p)
 	defer fake_destroy(&fk)
 	rep := run_retained(cfg, hooks, &p, 0)
 	testing.expect_value(t, rep.status, Retirement_Status.Pending)
 	testing.expect(t, rep.timed_out)
+	// lifetime: p, its Fake and the borrowed p.win outlive the thread; every path joins it
+	// (ind_await_worker on a late start, the test itself otherwise) before they end.
 	th := thread.create_and_start_with_poly_data(&p, ind_worker_main)
 	if th == nil {
 		testing.expect(t, false)
@@ -926,15 +1012,11 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
 		return
 	}
-	started := false
-	for _ in 0 ..< 10000 {
-		if sync.atomic_load(&p.worker_started) != 0 {
-			started = true
-			break
-		}
-		time.sleep(time.Millisecond)
+	if !ind_await_worker(&p, th, 10000) {
+		testing.expect(t, false, "the worker did not report its start")
+		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
+		return
 	}
-	testing.expect(t, started)
 	// The worker is mid-callback: payload written, `finished` not yet
 	// released. A progress turn must stay Pending and release nothing.
 	mid := retirement_progress(rep.owner)
@@ -965,6 +1047,7 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 	testing.expect_value(t, done.result.failure, Failure.Drain_Timeout)
 	testing.expect_value(t, done.result.gpu.finished, u32(1))
 	testing.expect_value(t, done.result.gpu.completed, u32(1))
+	testing.expect_value(t, p.unsynced_reads, 0)
 	// After Done the worker's pre-`finished` writes are observed safely.
 	testing.expect_value(t, p.worker_seen_at_recon, i64(42))
 	testing.expect_value(t, p.worker_seen_at_release, i64(42))
@@ -1426,6 +1509,9 @@ retained_independent_gpu_error_on_discharging_sample_keeps_diag :: proc(t: ^test
 }
 
 ind_worker_error_main :: proc(p: ^Ind_Probe) {
+	for sync.atomic_load(&p.worker_gate) == 0 {
+		time.sleep(time.Millisecond)
+	}
 	p.worker_payload = 43
 	sync.atomic_store(&p.worker_started, i64(1))
 	for sync.atomic_load(&p.worker_allow) == 0 {
@@ -1446,11 +1532,15 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 	fk: Fake
 	p: Ind_Probe
 	p.loop_draws = 1
+	p.worker_gate = 1
+	p.guard_reads = true
 	cfg, hooks := ind_setup(&fk, &p)
 	defer fake_destroy(&fk)
 	rep := run_retained(cfg, hooks, &p, 0)
 	testing.expect_value(t, rep.status, Retirement_Status.Pending)
 	testing.expect_value(t, rep.result.failure, Failure.Drain_Timeout)
+	// lifetime: p, its Fake and the borrowed p.win outlive the thread; every path joins it
+	// (ind_await_worker on a late start, the test itself otherwise) before they end.
 	th := thread.create_and_start_with_poly_data(&p, ind_worker_error_main)
 	if th == nil {
 		testing.expect(t, false)
@@ -1458,15 +1548,11 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
 		return
 	}
-	started := false
-	for _ in 0 ..< 10000 {
-		if sync.atomic_load(&p.worker_started) != 0 {
-			started = true
-			break
-		}
-		time.sleep(time.Millisecond)
+	if !ind_await_worker(&p, th, 10000) {
+		testing.expect(t, false, "the worker did not report its start")
+		testing.expect_value(t, retirement_progress(rep.owner).status, Retirement_Status.Done)
+		return
 	}
-	testing.expect(t, started)
 	mid := retirement_progress(rep.owner)
 	testing.expect_value(t, mid.status, Retirement_Status.Pending)
 	testing.expect_value(t, mid.result.gpu.finished, u32(0))
@@ -1497,6 +1583,7 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 	testing.expect_value(t, done.result.gpu.finished, u32(1))
 	testing.expect_value(t, done.result.gpu.completed, u32(0))
 	testing.expect_value(t, done.result.gpu.failed, u32(1))
+	testing.expect_value(t, p.unsynced_reads, 0)
 	testing.expect_value(t, p.worker_seen_at_release, i64(43))
 	testing.expect_value(t, p.late_seen_at_release, i64(430))
 	testing.expect_value(t, p.releases, 1)

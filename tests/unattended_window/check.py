@@ -49,12 +49,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 TESTS = REPO / "tests" / "unattended_window"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 NATIVE_TIMEOUT = 60
-OTHER_TIMEOUT = 300
-TASK_LIMIT = 600
+OTHER_TIMEOUT = shared_build.CHILD_SECONDS
+TASK_LIMIT = 4 * shared_build.CHILD_SECONDS
 QUINT_SEED = 20261221
 QUINT_TRACES = 60
 QUINT_STEPS = 24
@@ -64,6 +65,8 @@ UNIT_TESTS = [
     "unattended_text_client_keeps_ordinary_validation", "unattended_singleton_decisions",
     "unattended_turn_decisions", "unattended_stall_bound", "unattended_release_barrier",
     "unattended_path_selection_is_final", "unattended_fake_session_never_fronts",
+    "retained_independent_late_worker_start_ok", "retained_independent_late_worker_start_gpu_error",
+    "resident_quit_mid_drain_reuses_the_clock", "resident_quit_watchdog_is_reported",
     "unattended_model_stop_with_debt_blocks_cleanup", "unattended_model_stall_fails_never_closes_cleanly",
     "unattended_service_eligibility_exclusions", "unattended_service_model_polls_make_no_progress",
     "unattended_service_polling_then_stall",
@@ -134,6 +137,7 @@ class Harness:
         self.bin.mkdir()
         self.summary = []
         self.notes = {}
+        self.builds = shared_build.Builds()
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
@@ -251,12 +255,22 @@ def gate_hygiene(h):
     h.note("ok   hygiene")
 
 
+def window_test_binary(h, root, mode, label):
+    """The window test binary of `root`; equal sources and flags share one build."""
+    flags = ["-vet", *MODES[mode], *MEM, "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1"]
+
+    def build():
+        binary = f"{h.bin}/{label}"
+        package = "window" if root == REPO else root / "window"
+        h.run(f"build-{label}", ["odin", "build", package, "-build-mode:test", *flags, f"-out:{binary}"])
+        return binary
+
+    return h.builds.get(root, "window", flags, build)
+
+
 def gate_unit(h):
     for mode in MODES:
-        binary = f"{h.bin}/unit-{mode}"
-        h.run(f"unit-build-{mode}", ["odin", "build", "window", "-build-mode:test", "-vet", *MODES[mode], *MEM,
-                                     "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-                                     f"-out:{binary}"])
+        binary = window_test_binary(h, REPO, mode, f"unit-{mode}")
         o, e = h.run(f"unit-{mode}", gate_verdicts.selection_argv(binary, "window", UNIT_TESTS))
         gate_verdicts.tests_ran(o + e, UNIT_TESTS)
         if "All tests were successful" not in o + e:
@@ -494,10 +508,8 @@ def mutation_control(h, mutation):
         if source.count(old) != 1:
             raise Gate(f"control {name}: expected exactly one anchor in {rel}: {old!r}")
         target.write_text(source.replace(old, new))
-    names = ",".join(f"window.{n}" for n in (TABLE, STRICT, ONCE))
-    o, e = h.run(f"control-facts-{name}", ["odin", "test", "window", "-vet", *MODES["checked"], *MEM,
-                                           "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-                                           f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/facts-{name}"],
+    binary = window_test_binary(h, root, "checked", f"facts-{name}")
+    o, e = h.run(f"control-facts-{name}", gate_verdicts.selection_argv(binary, "window", [TABLE, STRICT, ONCE]),
                  cwd=root, expect_fail=bool(failing))
     text = re.sub(r"\x1b\[[0-9;]*m", "", o + e)
     m = re.search(r"Finished (\d+) tests?", text)

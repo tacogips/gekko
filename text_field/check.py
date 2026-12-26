@@ -29,6 +29,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import shared_build  # noqa: E402
 MODES = check_modes.modes()
 SEED, TRACES, STEPS = 12345, 100, 60
 SPEC = "text_field/slot.qnt"
@@ -88,15 +90,17 @@ class Harness:
         for sub in ("logs", "bin", "lean", "quint", "mut"):
             (self.evidence / sub).mkdir()
         self.commands, self.coverage, self.counter = [], {}, 0
+        self.builds = shared_build.Builds()
         self.lock = threading.Lock()
 
-    def run(self, name, argv, expect_fail=False, env=None, timeout=900):
+    def run(self, name, argv, expect_fail=False, env=None, timeout=shared_build.CHILD_SECONDS):
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            with shared_build.SLOTS:
+                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             combined = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
@@ -191,15 +195,23 @@ def check_test_log(log, expected, label):
         raise Gate(f"{label}: memory or skip diagnostics")
 
 
-def test_command(root, package, mode, exe, extra=()):
-    return ["odin", "test", root / package if root else package, *TEST_FLAGS, f"-o:{mode}", *extra, f"-out:{exe}"]
+def test_binary(h, root, package, mode, label, extra=()):
+    """The test binary of one package; equal sources and flags share one build."""
+    flags = [*TEST_FLAGS, f"-o:{mode}", *extra]
+
+    def build():
+        exe = h.evidence / "bin" / label
+        h.run(f"{label}-build", ["odin", "build", root / package, "-build-mode:test", *flags, f"-out:{exe}"])
+        return exe
+
+    return h.builds.get(root, package, flags, build)
 
 
 def lane_tests(h, package):
     count = test_count(package)
     for mode in MODES:
         label = f"test-{package.replace('/', '-')}-{mode}"
-        log = h.run(label, test_command(None, package, mode, h.evidence / "bin" / label))
+        log = h.run(label, [test_binary(h, REPO, package, mode, label)])
         check_test_log(log, count, label)
         h.coverage[label] = count
 
@@ -208,7 +220,7 @@ def lane_consumer(h):
     for mode in MODES:
         exe = h.evidence / "bin" / f"consumer-{mode}"
         h.run(f"consumer-build-{mode}", ["odin", "build", "text_field/consumer", "-vet", f"-o:{mode}", f"-out:{exe}"])
-        out = h.run(f"consumer-run-{mode}", [exe], timeout=120)
+        out = h.run(f"consumer-run-{mode}", [exe])
         if not re.search(r"^CONSUMER ok=1 frames=1 code=0$", out, re.M):
             raise Gate(f"consumer-{mode}: no passing CONSUMER line")
         h.coverage[f"consumer-{mode}"] = 1
@@ -232,13 +244,15 @@ def apply_once(path, old, new):
 
 def control(h, case, test, rel, old, new, needle):
     root = mutation_copy(h, case)
-    extra = [f"-define:ODIN_TEST_NAMES=text_field_tests.{test}"]
 
     def named(label, expect_fail):
-        cmd = test_command(root, "tests/text_field", "none", h.evidence / "bin" / label, extra)
-        return h.run(label, cmd, expect_fail=expect_fail)
+        binary = test_binary(h, root, "tests/text_field", "none", label)
+        argv = gate_verdicts.selection_argv(binary, "text_field_tests", [test])
+        return h.run(label, argv, expect_fail=expect_fail)
 
-    check_test_log(named(f"control-{case}-baseline", False), 1, f"control-{case}-baseline")
+    log = named(f"control-{case}-baseline", False)
+    gate_verdicts.tests_ran(log, [test])
+    check_test_log(log, 1, f"control-{case}-baseline")
     apply_once(root / rel, old, new)
     log = named(f"control-{case}-mutant", True)
     if not re.search(r"Finished 1 tests?", log):
@@ -283,7 +297,7 @@ CONTROLS = [
 
 
 def gate_controls(h, replay, directed, errors):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
         jobs = {pool.submit(control, h, *case): case[0] for case in CONTROLS}
         jobs[pool.submit(control_trace, h, replay, directed)] = "corrupt-trace"
         done = []
@@ -305,7 +319,7 @@ def pinned_sources():
 
 
 def gate_lanes(h, errors):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
         jobs = {pool.submit(lane_raven, h): "raven", pool.submit(lane_consumer, h): "consumer"}
         for package in TEST_PACKAGES:
             jobs[pool.submit(lane_tests, h, package)] = package

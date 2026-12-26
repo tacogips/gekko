@@ -21,7 +21,8 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
   ordered, clipped text labels in one render pass. Window presentation and
   offscreen capture share the same rendering path. See the
   [consumer example](scene_paint/consumer/main.odin) and run
-  `mise run test:scene-paint` to verify the painter.
+  `mise run test:scene-paint` to verify the painter headlessly (`mise run
+  smoke:scene-paint` opens its native window smoke).
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.
