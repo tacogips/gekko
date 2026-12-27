@@ -201,30 +201,42 @@ def check_frozen():
 
 # ---- ITF export -----------------------------------------------------------------------
 
-def itf_val(v):
-    if isinstance(v, dict) and "#bigint" in v:
+# The columns the model declares as bool; every other column and each row argument is an integer.
+BOOL_COLS = {"dirty", "failed", "stale", "live"}
+DECIMAL = re.compile(r"-?(0|[1-9][0-9]*)")
+
+
+def itf_int(v, where):
+    """A JSON integer or an ITF tagged decimal string. Nothing else is converted."""
+    if type(v) is int:  # not bool, which is a subclass
+        return v
+    if isinstance(v, dict) and set(v) == {"#bigint"} and isinstance(v["#bigint"], str) \
+            and DECIMAL.fullmatch(v["#bigint"]):
         return int(v["#bigint"])
-    return v
+    raise ValueError(f"{where}: not an integer: {v!r}")
+
+
+def itf_bool(v, where):
+    if type(v) is bool:
+        return int(v)
+    raise ValueError(f"{where}: not a bool: {v!r}")
 
 
 def load_rows(path, name):
     doc = json.loads(Path(path).read_text())
     states = doc.get("states", [])
-    while states and itf_val(states[0].get("op", "")) != "init":
+    while states and states[0].get("op", "") != "init":
         states = states[1:]  # a pre-init state carries no row
     want = TRACES[name]
     if len(states) != len(want):
         raise ValueError(f"{name}: {len(states)} rows, expected {len(want)}")
     rows = []
     for i, (st, (op, arg)) in enumerate(zip(states, want)):
-        got = (itf_val(st["op"]), int(itf_val(st["arg"])))
+        got = (st["op"], itf_int(st["arg"], f"{name} row {i} arg"))
         if got != (op, arg):
             raise ValueError(f"{name} row {i}: {got}, expected {(op, arg)}")
         s = st["s"]
-        vals = []
-        for c in COLS:
-            v = itf_val(s[c])
-            vals.append(int(v))
+        vals = [(itf_bool if c in BOOL_COLS else itf_int)(s[c], f"{name} row {i} {c}") for c in COLS]
         rows.append((op, arg, vals))
     return rows
 

@@ -38,11 +38,11 @@ staged copy where the single `generalPasteboard` lookup is replaced by a bound
 | Lean | `.raven/raven lean prove pasteboard/Bounds.lean`, axiom audit, theorem count, then table evaluation | `lean-*` |
 | Quint | Rust backend, `directed` seed 1 (20 steps) and `random` seed 12345 (60 traces × 40 steps), `--invariant safe`, ITF out | `quint-run-*` |
 | Unit | `odin test -vet`, both modes, `ODIN_TEST_TRACK_MEMORY` and `ODIN_TEST_FAIL_ON_BAD_MEMORY=true`; 8 tests | `unit-*` |
-| Native | 12 cases on private boards, both modes | `native-run-*` |
+| Native | 14 cases on private boards, both modes; the measured `ROW publish` and `ROW balance` lines equal the Lean rows | `native-run-*` |
 | Consumer | Public API only, on a bound private board, with a tracking allocator | `consumer-run-*` |
-| Compare | Odin classifier table equals the Lean table row for row | `compare-*-run` |
+| Compare | Odin classifier table equals the Lean table row for row (its read counts are decided by the classifiers, not measured) | `compare-*-run` |
 | Replay | Directed and random ITF replayed through production; negative traces must fail with a named diagnostic | `replay-*` |
-| Mutants | Baseline must pass first, then four mutants must each fail for the specific reason: `strict-cap` (cap row `n=16777216` differs from Lean), `empty-as-absent` (`present empty` assertion), `leaked-retain` and `leaked-data` (`peak RSS grew` in `ownership_churn`) | `mutant-*` |
+| Mutants | Baseline must pass first, then seven mutants must each fail for the specific reason: `short-unfreed`, `invalid-unfreed` and `publish-ignored` (one measured row differs while the classifier table still agrees), `strict-cap` (cap row `n=16777216` differs from Lean), `empty-as-absent` (`present empty` assertion), `leaked-retain` and `leaked-data` (`peak RSS grew` in `ownership_churn`) | `mutant-*` |
 | Source pin | The sources are byte-identical after all gates | `coverage.pinned_sources` |
 
 ## Native cases and what they pin
@@ -55,6 +55,7 @@ staged copy where the single `generalPasteboard` lookup is replaced by a bound
 | `oracle_interop` | `ime.ns_to_utf8` of `stringForType:` equals the written value, and `setString:forType:` input reads back exactly |
 | `mutation_independence` | The caller's buffer is copied, so later mutation does not change the board |
 | `lifetime` | Two reads survive the autorelease pool, the board's global release and a later write. One copy is mutated without affecting the other |
+| `read_balance` | Success, absence, emptiness, allocator refusal, nil block, short block and invalid UTF-8 through `read_from`: measured acquisitions, local frees and transfer, exact sizes and allocator. The counting allocator releases with its saved backing length, never the caller's size. A second size checker under it covers the short block on the rejection and leftover-cleanup paths |
 | `allocation` | First-allocation failure, a zero allocator, a nil block and a short block each return `.Allocation` without leaking. Absence and emptiness never call the allocator |
 | `invalid_and_caps` | Six invalid sequences are rejected on write with the change count, types and other-type bytes unchanged, and on read with no leak. The cap bytes `-1/0/+1`, and multibyte boundaries, behave as designed |
 | `thread_rejection` | A worker thread gets `Wrong_Thread` for every operation and makes 0 board lookups. Synthetic thread results `-1`, `0`, `2` are refused |

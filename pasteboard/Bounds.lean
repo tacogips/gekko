@@ -89,7 +89,9 @@ theorem write_clear_iff (main : Bool) (n : Nat) (valid board ty data : Bool) :
   cases hc : capOk n <;> cases main <;> cases valid <;> cases board <;> cases ty <;>
     cases data <;> simp [writeChain, clearPermitted, hc]
 
-theorem write_error_never_clears (main : Bool) (n : Nat) (valid board ty data : Bool)
+/-- Scope: the PREFLIGHT decision only. `writeChain` stops at data readiness; a publication
+    that fails after the clear is `writeBoard` below. -/
+theorem write_preflight_error_never_clears (main : Bool) (n : Nat) (valid board ty data : Bool)
     (h : (writeChain main n valid board ty data).1 ≠ 0) :
     (writeChain main n valid board ty data).2 = false := by
   cases hc : capOk n <;> cases main <;> cases valid <;> cases board <;> cases ty <;>
@@ -100,6 +102,51 @@ theorem write_success_iff (main : Bool) (n : Nat) (valid board ty data : Bool) :
       clearPermitted main (capOk n) valid board ty data = true := by
   cases hc : capOk n <;> cases main <;> cases valid <;> cases board <;> cases ty <;>
     cases data <;> simp [writeChain, clearPermitted, hc]
+
+/-! ## The whole write: preflight, clear, publication
+
+`text` is the text on the board (0 none, else a tag of one value) and `other` says whether
+another type is there too. The clear removes every type before the setter runs, and nothing
+restores them when the setter fails. -/
+
+structure Board where
+  text : Nat
+  other : Bool
+  deriving DecidableEq
+
+structure Written where
+  err : Nat
+  cleared : Bool
+  published : Bool
+  board : Board
+  deriving DecidableEq
+
+def writeBoard (main : Bool) (n : Nat) (valid board ty data publishOk : Bool) (value : Nat)
+    (before : Board) : Written :=
+  if (writeChain main n valid board ty data).2 = false then
+    ⟨(writeChain main n valid board ty data).1, false, false, before⟩
+  else if publishOk = true then ⟨0, true, true, ⟨value, false⟩⟩
+  else ⟨5, true, false, ⟨0, false⟩⟩
+
+/-- A preflight rejection keeps its own error (whatever the setter would have done), and
+    changes nothing. -/
+theorem write_preflight_rejection_preserves (main : Bool) (n : Nat)
+    (valid board ty data publishOk : Bool) (value : Nat) (before : Board)
+    (h : (writeChain main n valid board ty data).1 ≠ 0) :
+    writeBoard main n valid board ty data publishOk value before =
+      ⟨(writeChain main n valid board ty data).1, false, false, before⟩ := by
+  have hc := write_preflight_error_never_clears main n valid board ty data h
+  simp [writeBoard, hc]
+
+theorem write_publish_failure_clears (main : Bool) (n : Nat) (valid board ty data : Bool)
+    (value : Nat) (before : Board) (h : (writeChain main n valid board ty data).2 = true) :
+    writeBoard main n valid board ty data false value before = ⟨5, true, false, ⟨0, false⟩⟩ := by
+  simp [writeBoard, h]
+
+theorem write_publish_success (main : Bool) (n : Nat) (valid board ty data : Bool)
+    (value : Nat) (before : Board) (h : (writeChain main n valid board ty data).2 = true) :
+    writeBoard main n valid board ty data true value before = ⟨0, true, true, ⟨value, false⟩⟩ := by
+  simp [writeBoard, h]
 
 /-! ## Read decision and ownership balance -/
 

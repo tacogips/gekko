@@ -5,8 +5,10 @@ package gekko_scene_paint
 
 // The sprite cache lookup: its cost on warm frames, and its behaviour when every key collides.
 
+import "base:runtime"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:testing"
 import ui "../ui"
 
@@ -21,29 +23,95 @@ when SCENE_PAINT_TEST_HOOKS {
 		return {cnt(.Key_Compare), cnt(.Key_Probe), cnt(.Spare_Scan), cnt(.Hit), cnt(.Miss)}
 	}
 
+	// What a lookup fixture owns. Release it with lookup_destroy, which accepts a partial setup.
+	@(private = "file")
+	Lookup_Fixture :: struct {
+		w:         ui.Window,
+		texts:     []string,
+		labels:    []Label,
+		allocator: runtime.Allocator, // of texts, every key and labels
+	}
+
+	@(private = "file")
+	lookup_destroy :: proc(fx: ^Lookup_Fixture) {
+		for s in fx.texts {delete(s, fx.allocator)}
+		delete(fx.texts, fx.allocator)
+		delete(fx.labels, fx.allocator)
+		scene_destroy(&fx.w)
+		fx^ = {}
+	}
+
+	// Commits the scene and makes n distinct labels. An empty result is success; otherwise it
+	// names what could not be set up, and nothing may be drawn.
+	@(private = "file")
+	lookup_prepare :: proc(fx: ^Lookup_Fixture, n: int, viewport: ui.Rect, allocator: runtime.Allocator) -> (problem: string) {
+		fx.allocator = allocator
+		fills := std_fills()
+		if !commit_fills(&fx.w, viewport, fills[:]) {
+			return "the scene did not commit"
+		}
+		err: runtime.Allocator_Error
+		if fx.texts, err = make([]string, n, allocator); err != nil {
+			return "no key list"
+		}
+		if fx.labels, err = make([]Label, n, allocator); err != nil {
+			return "no label list"
+		}
+		expected: [32]u8
+		for i in 0 ..< n {
+			fx.texts[i] = fmt.aprintf("k%d", i, allocator = allocator)
+			if fx.texts[i] != fmt.bprintf(expected[:], "k%d", i) {
+				return "a key was not stored"
+			}
+			fx.labels[i] = lbl(fx.texts[i])
+		}
+		return ""
+	}
+
+	// Every setup step can fail, is reported by name and leaves nothing behind.
+	@(test)
+	cache_fixture_setup_failures_are_explicit :: proc(t: ^testing.T) {
+		Case :: struct {
+			viewport: ui.Rect,
+			fail_at:  int, // the allocation that fails, 0 none
+			want:     string,
+		}
+		cases := [?]Case {
+			{{0, 0, -1, -1}, 0, "the scene did not commit"},
+			{STD_VIEWPORT, 1, "no key list"},
+			{STD_VIEWPORT, 2, "no label list"},
+			{STD_VIEWPORT, 3, "a key was not stored"},
+			{STD_VIEWPORT, 0, ""},
+		}
+		for c, i in cases {
+			track: mem.Tracking_Allocator
+			mem.tracking_allocator_init(&track, context.allocator)
+			defer mem.tracking_allocator_destroy(&track)
+			// lifetime: fa and track outlive the fixture, which is destroyed in this iteration.
+			fa := Fail_Alloc{backing = mem.tracking_allocator(&track), fail_at = c.fail_at}
+			fx: Lookup_Fixture
+			problem := lookup_prepare(&fx, 8, c.viewport, fail_alloc(&fa))
+			testing.expectf(t, problem == c.want, "case %d: %q, want %q", i, problem, c.want)
+			testing.expectf(t, fa.failed == (1 if c.fail_at != 0 else 0), "case %d: %d injected failures", i, fa.failed)
+			lookup_destroy(&fx)
+			testing.expectf(t, len(track.allocation_map) == 0 && len(track.bad_free_array) == 0,
+			                "case %d: %d leaks, %d bad frees", i, len(track.allocation_map), len(track.bad_free_array))
+		}
+	}
+
 	// n distinct labels, captured cold and then warm and unchanged.
 	@(private = "file")
 	lookup_fixture :: proc(t: ^testing.T, n: int) {
-		w: ui.Window
-		if !commit_std(&w) {return}
-		defer scene_destroy(&w)
-		texts := make([]string, n)
-		labels := make([]Label, n)
-		defer {
-			for s in texts {delete(s)}
-			delete(texts)
-			delete(labels)
-		}
-		for i in 0 ..< n {
-			texts[i] = fmt.aprintf("k%d", i)
-			labels[i] = lbl(texts[i])
-		}
+		fx: Lookup_Fixture
+		defer lookup_destroy(&fx)
+		problem := lookup_prepare(&fx, n, STD_VIEWPORT, context.allocator)
+		if !testing.expectf(t, problem == "", "lookup fixture: %s", problem) {return}
 		p: Painter
 		if !init_ok(t, &p, 16, n) {return}
 		defer destroy(&p)
 
 		reset_hooks()
-		cold_px, ce := capture(&p, mk_scene(&w, 1, labels))
+		cold_px, ce := capture(&p, mk_scene(&fx.w, 1, fx.labels))
 		if !testing.expect_value(t, ce, Error.None) {return}
 		defer release(&cold_px)
 		cold := lookup_counts()
@@ -51,7 +119,7 @@ when SCENE_PAINT_TEST_HOOKS {
 		testing.expect_value(t, cold.hits, 0)
 
 		reset_hooks()
-		warm_px, we := capture(&p, mk_scene(&w, 2, labels))
+		warm_px, we := capture(&p, mk_scene(&fx.w, 2, fx.labels))
 		if !testing.expect_value(t, we, Error.None) {return}
 		defer release(&warm_px)
 		warm := lookup_counts()
@@ -95,8 +163,8 @@ when SCENE_PAINT_TEST_HOOKS {
 		reset_hooks()
 		defer reset_hooks()
 		w: ui.Window
-		if !commit_std(&w) {return}
 		defer scene_destroy(&w)
+		if !testing.expect(t, commit_std(&w), "the scene did not commit") {return}
 		first := [?]Label{lbl("A", 1), lbl("B", 5), lbl("A", 9), lbl("C", 12)}
 		second := [?]Label{lbl("B", 5), lbl("D", 1)}
 		third := [?]Label{lbl("E", 9), lbl("B", 5)}

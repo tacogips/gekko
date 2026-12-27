@@ -23,6 +23,11 @@ OPS :: [5]string{"begin", "complete", "poll", "cancel", "close"}
 @(rodata)
 OWNERS := [4]int{0, 101, 202, 303}
 
+// The pin state the host holds between claim, publish and unpin; ITF only, not in the vectors.
+Held :: struct {
+	pins, claimed: [2]i64,
+}
+
 Proj :: struct {
 	slot: [2][7]i64, // ph st ln ob sh id ow
 	glob: [5]i64, // last accS relS accO relO
@@ -90,6 +95,15 @@ in_range :: proc(v, lo, hi: i64) -> bool {
 	return v >= lo && v <= hi
 }
 
+held :: proc(t: ^st.Table) -> Held {
+	h: Held
+	for i in 0 ..< 2 {
+		h.pins[i] = i64(t.rec[i].pins)
+		h.claimed[i] = 1 if t.rec[i].claimed else 0
+	}
+	return h
+}
+
 // The begin tail of the host for each mode (0 normal, 1 inline completion, 2 failure before the
 // sheet start, 3 parent closed during setup), with the same primitives in the same order.
 begin_op :: proc(s: ^Sut, o, valid, main, mode: i64) {
@@ -133,7 +147,7 @@ begin_op :: proc(s: ^Sut, o, valid, main, mode: i64) {
 
 // One production transition. Returns false for an out-of-domain stimulus.
 apply :: proc(s: ^Sut, op: string, a, b, c, d: i64) -> bool {
-	before := proj(&s.t)
+	before, before_held := proj(&s.t), held(&s.t)
 	s.code, s.aux = 0, 0
 	switch op {
 	case "begin":
@@ -187,10 +201,42 @@ apply :: proc(s: ^Sut, op: string, a, b, c, d: i64) -> bool {
 			s.aux = 1 if rv.end_sheet else 0
 			st.settle(&s.t, slot)
 		}
+	case "claim":
+		tok, ok := tok_of(s, a)
+		if !ok {
+			return false
+		}
+		if _, claimed := st.claim(&s.t, tok); claimed {
+			s.code = 1
+		}
+	case "publish":
+		tok, ok := tok_of(s, a)
+		if !ok || !in_range(b, 1, 3) || !in_range(c, 0, 4096) {
+			return false
+		}
+		// a pinned record keeps its id, so this is the slot the claim returned
+		if slot := st.find(&s.t, tok); slot >= 0 {
+			bytes: [st.MAX_PATH]u8
+			for i in 0 ..< len(bytes) {
+				bytes[i] = 'x'
+			}
+			if st.publish(&s.t, slot, tok, st.Status(b), bytes[:c]) {
+				s.code = 1
+			}
+		}
+	case "unpin":
+		tok, ok := tok_of(s, a)
+		if !ok {
+			return false
+		}
+		if slot := st.find(&s.t, tok); slot >= 0 && s.t.rec[slot].pins > 0 {
+			st.unpin(&s.t, slot)
+			s.code = 1
+		}
 	case:
 		return false
 	}
-	s.unch = 1 if proj(&s.t) == before else 0
+	s.unch = 1 if proj(&s.t) == before && held(&s.t) == before_held else 0
 	for name, i in OPS {
 		if name == op && s.code >= 0 && s.code < 6 {
 			g_pairs[i][s.code] += 1
@@ -299,6 +345,9 @@ act_complete :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "complete",
 act_poll :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "poll", row)}
 act_cancel :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "cancel", row)}
 act_close :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "close", row)}
+act_claim :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "claim", row)}
+act_publish :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "publish", row)}
+act_unpin :: proc(s: ^Sut, row: q.Row) -> bool {return run_row(s, "unpin", row)}
 
 cmp_int :: proc(ok: ^bool, row: q.Row, key: string, got: i64) {
 	want, parsed := q.integer(row[key])
@@ -321,6 +370,11 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 		cmp_int(&ok, row, fmt.tprintf("%s0", k), p.slot[0][j])
 		cmp_int(&ok, row, fmt.tprintf("%s1", k), p.slot[1][j])
 	}
+	h := held(&s.t)
+	cmp_int(&ok, row, "pins0", h.pins[0])
+	cmp_int(&ok, row, "pins1", h.pins[1])
+	cmp_int(&ok, row, "cl0", h.claimed[0])
+	cmp_int(&ok, row, "cl1", h.claimed[1])
 	for k, j in GLOB_KEYS {
 		cmp_int(&ok, row, k, p.glob[j])
 	}
@@ -337,7 +391,7 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 itf :: proc(paths: []string) -> int {
 	model := q.Model(Sut) {
 		selector = "op",
-		actions = {"init" = act_init, "begin" = act_begin, "complete" = act_complete, "poll" = act_poll, "cancel" = act_cancel, "close" = act_close},
+		actions = {"init" = act_init, "begin" = act_begin, "complete" = act_complete, "poll" = act_poll, "cancel" = act_cancel, "close" = act_close, "claim" = act_claim, "publish" = act_publish, "unpin" = act_unpin},
 		matches = matches,
 	}
 	defer delete(model.actions)

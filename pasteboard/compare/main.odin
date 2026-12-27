@@ -10,8 +10,11 @@ package main
 //   ROW cap n=.. | ok=.. signed=.. last=..
 //   ROW gate main=.. bounded=.. valid=.. board=.. type=.. data=.. | clear=..
 //   ROW write main=.. n=.. valid=.. board=.. type=.. data=.. | err=.. clear=..
-//   ROW read meta=.. dnil=.. n=.. bnil=.. proc=.. alloc=.. valid=.. |
+//   ROW classify_read meta=.. dnil=.. n=.. bnil=.. proc=.. alloc=.. valid=.. |
 //       step=.. err=.. present=.. acq=.. freed=.. trans=..
+// The classify_read counts are what the classifiers decide, not allocations seen: they are
+// filled in by the probe. The measured `ROW balance` and `ROW publish` rows come from the
+// native fixture, which drives read_from and write_text on a disposable board.
 // Booleans are 0/1. err uses the package Error order.
 
 import "core:fmt"
@@ -76,7 +79,7 @@ main :: proc() {
 				for alloc in 0 ..< 4 {
 					r := pb.fixture_probe_read(meta, dnil, n, bnil, has_proc, alloc, valid)
 					fmt.printfln(
-						"ROW read meta=%d dnil=%d n=%d bnil=%d proc=%d alloc=%d valid=%d | step=%d err=%d present=%d acq=%d freed=%d trans=%d",
+						"ROW classify_read meta=%d dnil=%d n=%d bnil=%d proc=%d alloc=%d valid=%d | step=%d err=%d present=%d acq=%d freed=%d trans=%d",
 						meta,
 						b2i(dnil),
 						n,

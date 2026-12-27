@@ -53,7 +53,13 @@ segment_joint_samples_belong_to_one_side :: proc(t: ^testing.T) {
 					for cmd in window_commands(&w) {
 						r := cmd.rect
 						if point.x >= r.left && point.x < r.left + r.width && point.y >= r.top && point.y < r.top + r.height {
-							painted[cmd.color == red ? 0 : 1] += 1
+							if cmd.color == red {
+								painted[0] += 1
+							} else if cmd.color == green {
+								painted[1] += 1
+							} else {
+								testing.expectf(t, false, "joint %v vertical %v flip %d center %v painted in %v", joint, vertical, flip, center, cmd.color)
+							}
 						}
 					}
 					want := [2]int{1, 0} if center < joint else [2]int{0, 1}

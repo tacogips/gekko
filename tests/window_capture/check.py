@@ -27,6 +27,14 @@ def capture_selections(run, env, names, binary='.raven/window-capture-layout'):
         gate_verdicts.tests_ran(out, [name])
 
 
+def witness_tests(run, env):
+    """The witness predicate of the consumer, with its own binary."""
+    run('witness-test', ['odin', 'test', 'tests/window_capture', '-vet',
+                         '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
+                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                         '-out:.raven/window-capture-witness-tests'], env=env)
+
+
 def main():
     evidence = Path('.raven')
     log = evidence / 'window-capture-gate.log'
@@ -100,9 +108,7 @@ def main():
             run('consumer-build', ['odin', 'build', 'tests/window_capture', '-vet',
                                    '-define:CAPTURE_NATIVE_TEST_HOOKS=true',
                                    '-out:.raven/window-capture-probe'], env=env)
-            run('witness-test', ['odin', 'test', 'tests/window_capture', '-vet',
-                                 '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
-                                 '-out:.raven/window-capture-witness-tests'], env=env)
+            witness_tests(run, env)
             names = []
             for source in sorted(Path('window').glob('capture*_test.odin')):
                 names.extend(re.findall(r'@\(test\)\s*(\w+)\s*::\s*proc', source.read_text()))

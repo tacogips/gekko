@@ -67,6 +67,7 @@ UNIT_TESTS = [
     "unattended_path_selection_is_final", "unattended_fake_session_never_fronts",
     "retained_independent_late_worker_start_ok", "retained_independent_late_worker_start_gpu_error",
     "resident_quit_mid_drain_reuses_the_clock", "resident_quit_watchdog_is_reported",
+    "resident_quit_refused_completer_settles_once",
     "unattended_model_stop_with_debt_blocks_cleanup", "unattended_model_stall_fails_never_closes_cleanly",
     "unattended_service_eligibility_exclusions", "unattended_service_model_polls_make_no_progress",
     "unattended_service_polling_then_stall",

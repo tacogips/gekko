@@ -623,7 +623,14 @@ Completer :: struct {
 	budget:    time.Duration, // watchdog only: never the expected path
 	watchdog:  bool, // written by the completion thread; read after the join
 	hooked:    bool, // set before the thread exists; false: the watchdog is what completes
+	refuse:    bool, // set before the run: the launch at detach answers nil
 	no_thread: bool, // owner thread: the completion thread could not be created
+	launch_failures: int, // owner thread
+	fallbacks: int, // owner thread: synchronous settlements by detach itself
+	settled:   bool, // owner thread: nothing was outstanding once detach returned
+	pending:   bool, // owner thread: a frame was outstanding when the launch was tried
+	stranded:  bool, // owner thread: a refused launch left the frame for the drain to find
+	joins:     int, // owner thread
 	stuck:     bool, // owner thread: the watchdog completion never arrived
 	flag_seen: bool, // owner thread: drain_timed_out as the handoff saw it
 	posts:     int, // owner thread
@@ -668,10 +675,14 @@ sc_quit_mid_drain :: proc(t: ^testing.T, sc: ^Sc, comp: ^Completer, hooked: bool
 		cm := (^Completer)(fake_of(b).user)
 		cm.w = w
 		// lifetime: comp and the driver's window outlive the thread, which is joined below.
-		cm.th = thread.create_and_start_with_poly_data(cm, sc_completer)
+		cm.pending = gpu_outstanding(&w.gpu)
+		cm.th = nil if cm.refuse else thread.create_and_start_with_poly_data(cm, sc_completer)
 		if cm.th == nil {
 			cm.no_thread = true
+			cm.launch_failures += 1
+			cm.fallbacks += 1
 			fake_complete(w, true) // nobody else can: settle it, or the drain never ends
+			cm.settled = !gpu_outstanding(&w.gpu)
 		}
 	}
 	sc.delay = delay
@@ -684,6 +695,12 @@ sc_quit_mid_drain :: proc(t: ^testing.T, sc: ^Sc, comp: ^Completer, hooked: bool
 			time.sleep(sc.delay) // a late turn
 			sc.early = !gpu_outstanding(&sc.d.w.gpu)
 			cm := (^Completer)(sc.f.user)
+			// Guard of the refused launch: a missing fallback is recorded, then settled here so
+			// that the drain cannot strand.
+			if cm.refuse && gpu_outstanding(&sc.d.w.gpu) {
+				cm.stranded = true
+				fake_complete(&sc.d.w, true)
+			}
 			if !cm.hooked && cm.th != nil {
 				cm.stuck = !sync.sema_wait_with_timeout(&cm.completed, 60 * time.Second)
 			}
@@ -697,9 +714,10 @@ sc_quit_mid_drain :: proc(t: ^testing.T, sc: ^Sc, comp: ^Completer, hooked: bool
 	sc.f = nil // fk ends here
 	if comp.th != nil {
 		thread.join(comp.th)
+		comp.joins += 1
 		thread.destroy(comp.th)
 	}
-	testing.expect(t, !comp.no_thread, "the completion thread could not be created")
+	testing.expect(t, comp.no_thread == comp.refuse, "the completion thread could not be created")
 	testing.expect(t, !comp.stuck, "fixture failure: the watchdog never completed the frame")
 	return
 }
@@ -736,6 +754,29 @@ resident_quit_watchdog_is_reported :: proc(t: ^testing.T) {
 	testing.expect_value(t, comp.posts, 0)
 	testing.expect_value(t, r.failure, Failure.None)
 	testing.expect_value(t, r.gpu.finished, u32(1))
+}
+
+// The launch itself is refused with one frame outstanding: detach settles it, once and at once,
+// there is no thread to join and the drain ends without a timeout.
+@(test)
+resident_quit_refused_completer_settles_once :: proc(t: ^testing.T) {
+	comp := Completer{budget = 60 * time.Second, refuse = true}
+	sc: Sc
+	r, rs := sc_quit_mid_drain(t, &sc, &comp, false, 0)
+	defer delete(sc.phases)
+	defer delete(sc.results)
+	testing.expect(t, comp.pending, "no frame was outstanding at the refused launch")
+	testing.expect_value(t, comp.launch_failures, 1)
+	testing.expect_value(t, comp.fallbacks, 1)
+	testing.expect(t, comp.settled, "detach returned with the frame outstanding")
+	testing.expect(t, !comp.stranded, "the refused launch left the frame to the drain")
+	testing.expect_value(t, comp.joins, 0)
+	testing.expect(t, comp.th == nil && !comp.watchdog)
+	testing.expect_value(t, r.failure, Failure.None)
+	testing.expect_value(t, r.gpu.submitted, u32(1))
+	testing.expect_value(t, r.gpu.finished, u32(1))
+	testing.expect_value(t, rs.ended, 1)
+	testing.expect_value(t, len(sc.results), 1)
 }
 
 @(test)

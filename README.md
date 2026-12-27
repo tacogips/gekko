@@ -22,7 +22,8 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
   offscreen capture share the same rendering path. See the
   [consumer example](scene_paint/consumer/main.odin) and run
   `mise run test:scene-paint` to verify the painter headlessly (`mise run
-  smoke:scene-paint` opens its native window smoke).
+  smoke:scene-paint` runs that headless check first, then opens the native window smoke and
+  indexes it in `.raven/scene-paint-smoke.log`).
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.

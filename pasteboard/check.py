@@ -39,11 +39,19 @@ TEST_DEFINES = [
 UNIT_TESTS = 10
 CASE_NAMES = [
     "absent", "ownership_churn", "empty_and_values", "oracle_interop", "png", "mutation_independence", "lifetime",
-    "allocation", "invalid_and_caps", "thread_rejection", "failed_publication",
+    "allocation", "read_balance", "invalid_and_caps", "thread_rejection", "failed_publication",
     "classifier_probes", "nil_board",
 ]
 LENGTHS = [0, 1, 16777215, 16777216, 16777217, 2**63 - 1, 2**63, 2**64 - 1]
 CAP = 1 << 24
+# The measured rows of the native fixture, written from the read and write contracts, not from
+# Bounds.lean: (step, acquired, freed, transferred) per read case, and per publication step
+# (err, cleared, published, contents, other type).
+BALANCE_ROWS = [(0, 1, 0, 1), (1, 0, 0, 0), (2, 0, 0, 0), (5, 0, 0, 0), (5, 0, 0, 0), (5, 1, 1, 0), (6, 1, 1, 0)]
+PUBLISH_ROWS = [(2, 0, 0, 1, 1), (5, 1, 0, 0, 0), (0, 1, 1, 3, 0)]
+BALANCE_COLUMNS = ("step", "acq", "freed", "trans")
+PUBLISH_COLUMNS = ("err", "cleared", "published", "contents", "other")
+MEASURED = ("balance", "publish")
 DIRECTED_SEED = 1
 RANDOM_SEED = 12345
 RANDOM_TRACES = 60
@@ -485,8 +493,14 @@ def expected_keys():
                     for hp in (0, 1):
                         for al in range(4):
                             for v in (0, 1):
-                                keys.add(("read", f"meta={meta} dnil={dn} n={n} bnil={bn} proc={hp} alloc={al} valid={v}"))
+                                keys.add(("classify_read", f"meta={meta} dnil={dn} n={n} bnil={bn} proc={hp} alloc={al} valid={v}"))
+    keys |= measured_keys()
     return keys
+
+
+def measured_keys():
+    return ({("balance", f"case={i}") for i in range(len(BALANCE_ROWS))}
+            | {("publish", f"step={i}") for i in range(len(PUBLISH_ROWS))})
 
 
 def parse_rows(text, label):
@@ -544,8 +558,9 @@ def read_model(kv):
     return (6, 1, 1, 0)  # invalid after the copy: freed locally
 
 
-def check_table_shape(rows, label):
-    keys = expected_keys()
+def check_table_shape(rows, label, measured=True):
+    """`measured` is false for the classifier table of the compare driver."""
+    keys = expected_keys() if measured else expected_keys() - measured_keys()
     got = set(rows)
     if got != keys:
         raise Gate(f"{label}: row keys differ: missing {len(keys - got)}, extra {len(got - keys)}")
@@ -576,7 +591,15 @@ def check_table_shape(rows, label):
             want = {"err": err, "clear": int(err == 0)}
             if vals != want:
                 raise Gate(f"{label}: write row {key}: {vals} != {want}")
-        elif kind == "read":
+        elif kind == "balance":
+            want = dict(zip(BALANCE_COLUMNS, BALANCE_ROWS[int(kv["case"])]))
+            if vals != want:
+                raise Gate(f"{label}: balance row {key}: {vals} != {want}")
+        elif kind == "publish":
+            want = dict(zip(PUBLISH_COLUMNS, PUBLISH_ROWS[int(kv["step"])]))
+            if vals != want:
+                raise Gate(f"{label}: publish row {key}: {vals} != {want}")
+        elif kind == "classify_read":
             if vals["acq"] != vals["freed"] + vals["trans"] or vals["trans"] != int(vals["step"] == 0):
                 raise Gate(f"{label}: read row {key} violates ownership balance: {vals}")
             want = read_model(kv)
@@ -585,11 +608,22 @@ def check_table_shape(rows, label):
                 raise Gate(f"{label}: read row {key}: {got} != independent model {want}")
 
 
+def compare_measured(lean_rows, native_rows, label):
+    """The measured rows of one native run that differ from the Lean rows. Every measured row
+    must be present."""
+    want = {k: v for k, v in lean_rows.items() if k[0] in MEASURED}
+    if set(native_rows) != set(want):
+        raise Gate(f"{label}: measured row keys {sorted(native_rows)} differ from {sorted(want)}")
+    return [(key, value, native_rows[key]) for key, value in want.items() if native_rows[key] != value]
+
+
 def compare_tables(lean_rows, odin_rows, label):
     problems = []
     for key, lv in lean_rows.items():
+        if key[0] in MEASURED:
+            continue
         ov = odin_rows[key]
-        if key[0] == "read":
+        if key[0] == "classify_read":
             step = ov["step"]
             if ov.get("err") != STEP_ERR[step] or ov.get("present") != int(step in (0, 2)):
                 problems.append((key, "derived", ov))
@@ -795,11 +829,15 @@ def write_negative_traces(h, directed_file):
     return cases
 
 
-def run_native(h, stage, mode):
+def run_native(h, stage, mode, lean_rows):
     exe = h.evidence / "bin" / f"native-{mode}"
     odin_build(h, f"native-build-{mode}", stage.pkg / "native", mode, exe, stage, "pasteboard/native", extras=["ime"])
     out = h.run(f"native-run-{mode}", [exe], mode=mode)
     check_native_output(out, f"native-{mode}")
+    problems = compare_measured(lean_rows, parse_rows(out, f"native-{mode}"), f"native-{mode}")
+    if problems:
+        raise Gate(f"Lean and the measured native rows differ in {mode}: {problems}")
+    h.coverage[f"measured_rows_{mode}"] = len(BALANCE_ROWS) + len(PUBLISH_ROWS)
     check_otool(h, exe, f"native-{mode}")
 
 
@@ -860,6 +898,14 @@ def run_replay(h, stage, mode, traces):
             raise Gate(f"replay-negative-{name}-{mode}: expected diagnostic {expect!r}")
 
 
+# mutant: (the one measured row it changes, a column of it, the faulty value)
+MEASURED_MUTANTS = {
+    "short-unfreed": (("balance", "case=5"), "freed", 0),
+    "invalid-unfreed": (("balance", "case=6"), "freed", 0),
+    "publish-ignored": (("publish", "step=1"), "err", 0),
+}
+
+
 def gate_mutations(h, lean_rows):
     mutants = (
         ("strict-cap", "pasteboard/pasteboard.odin",
@@ -872,6 +918,15 @@ def gate_mutations(h, lean_rows):
         # The replacement must be nonempty: verify_stage restores edits by reversing them.
         ("leaked-data", "pasteboard/pasteboard.odin",
          "\tdefer release(data)\n", "\t// mutant: the data object is never released\n"),
+        ("short-unfreed", "pasteboard/pasteboard.odin",
+         "\t\tif raw_data(buf) != nil {\n\t\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n\t\t}\n",
+         "\t\t// mutant: the rejected block is never freed\n"),
+        ("invalid-unfreed", "pasteboard/pasteboard.odin",
+         "s != .Go {\n\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n",
+         "s != .Go {\n\t\t// mutant: the invalid block is never freed\n"),
+        ("publish-ignored", "pasteboard/pasteboard.odin",
+         "if !pb_set_data(board, data, typ) {\n\t\treturn .Native\n",
+         "if !pb_set_data(board, data, typ) {\n\t\treturn .None\n"),
     )
     killed = 0
     for name, rel, old, new in mutants:
@@ -882,6 +937,21 @@ def gate_mutations(h, lean_rows):
             hit = [p for p in problems if p[0] == ("cap", "n=16777216")]
             if not hit:
                 raise Gate("strict-cap mutant was not killed by the exact cap comparison")
+        elif name in MEASURED_MUTANTS:
+            # The classifier table cannot see these three: it must still agree.
+            if compare_tables(lean_rows, run_compare(h, stage, "none", label=f"mutant-{name}-compare"), name):
+                raise Gate(f"{name}: the classifier comparison was expected to miss this fault")
+            exe = h.evidence / "bin" / f"mutant-{name}-native"
+            odin_build(h, f"mutant-{name}-build", stage.pkg / "native", "none", exe, stage,
+                       "pasteboard/native", extras=["ime"])
+            out = h.run(f"mutant-{name}-run", [exe], mode="none", expect_fail=True)
+            key, column, value = MEASURED_MUTANTS[name]
+            problems = compare_measured(lean_rows, parse_rows(out, name), name)
+            if "NATIVE cases=" not in out or [p[0] for p in problems] != [key] or problems[0][2][column] != value:
+                raise Gate(f"{name} mutant: expected only row {key} with {column}={value}, got {problems}")
+            case = "failed_publication" if key[0] == "publish" else "read_balance"
+            if f"CASE {case} FAIL" not in out:
+                raise Gate(f"{name} mutant: the {case} case did not fail")
         else:
             exe = h.evidence / "bin" / f"mutant-{name}-native"
             odin_build(h, f"mutant-{name}-build", stage.pkg / "native", "none", exe, stage,
@@ -925,10 +995,10 @@ def main():
             if re.search(r"(?i)memory leak|bad free|incorrect free|\bfailed\b", Path(log).read_text()):
                 raise Gate(f"unit-{mode}: memory or failure diagnostics in {log}")
             h.coverage[f"unit_tests_{mode}"] = UNIT_TESTS
-            run_native(h, base, mode)
+            run_native(h, base, mode, lean_rows)
             run_consumer(h, base, mode)
             rows = run_compare(h, base, mode)
-            check_table_shape(rows, f"odin-{mode}")
+            check_table_shape(rows, f"odin-{mode}", measured=False)
             problems = compare_tables(lean_rows, rows, mode)
             if problems:
                 raise Gate(f"Lean and Odin tables differ in {mode}: {problems[:3]}")

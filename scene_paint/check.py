@@ -21,6 +21,7 @@ Gates, in order (a missing check is a failure, never a skip):
 
 Evidence (complete logs, binaries, oracle rows, ITF traces, pixel evidence, mutation copies and
 manifest.json) stays in a unique `.raven/scene-paint-check.<id>/` directory. `.raven/scene-paint-check.log`
+(`.raven/scene-paint-smoke.log` for `--smoke`)
 is written first (running), indexes every command log and is finalized with the same run identity,
 the final exit status and a completion marker only after every launched process exited. A missing
 or incomplete record is missing evidence. Scratch space lives under
@@ -65,6 +66,8 @@ RANDOM_SEED = 12345
 DIRECTED_SEED = 12345
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
 LOG_INDEX = Path(".raven/scene-paint-check.log")
+# The visible smoke publishes apart: the two tasks of the suite may run at the same time.
+SMOKE_INDEX = Path(".raven/scene-paint-smoke.log")
 
 PRODUCTION_FILES = ["decide.odin", "hooks.odin", "paint.odin", "native.odin", "host.odin"]
 # Reviewed direct imports of the production files (the closure is also checked from the compiler's
@@ -96,7 +99,7 @@ REQUIRED_TESTS = [
     "stability_repeat_100", "stability_independent_inputs", "stability_resize_roundtrip",
     "stability_staged_vs_committed", "hit_edges_before_after_paint", "hit_vs_pixel_coverage",
     "cache_lookup_is_linear_at_2048", "cache_lookup_is_linear_at_1024",
-    "cache_colliding_keys_keep_pixels_and_ownership",
+    "cache_colliding_keys_keep_pixels_and_ownership", "cache_fixture_setup_failures_are_explicit",
 ]
 # Independent jobs of one step that may run at once.
 WIDTH = 2
@@ -117,10 +120,10 @@ class Gate(Exception):
     pass
 
 
-def stdout_is_index():
+def stdout_is_index(index):
     """True when this process's stdout already is the index file (shell redirection)."""
     try:
-        return LOG_INDEX.exists() and os.path.samefile(sys.stdout.fileno(), LOG_INDEX)
+        return index.exists() and os.path.samefile(sys.stdout.fileno(), index)
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -295,13 +298,13 @@ def run_contract_suite(argv, cwd, env, timeout):
 
 
 class Harness:
-    def __init__(self):
+    def __init__(self, log_index):
         self.started = time.time()
         os.chdir(REPO)
         Path(".raven").mkdir(exist_ok=True)
         self.previous_record = None
-        if LOG_INDEX.exists():
-            self.previous_record = LOG_INDEX.read_text()
+        if log_index.exists():
+            self.previous_record = log_index.read_text()
         # Raven resolves Lean through mise; a bare `lean` may be an elan shim without a toolchain.
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
@@ -311,12 +314,12 @@ class Harness:
         self.evidence = Path(tempfile.mkdtemp(prefix="scene-paint-check.", dir=".raven")).resolve()
         self.run_id = self.evidence.name
         self.manifest = self.evidence / "manifest.json"
-        self.index = LOG_INDEX.resolve()
+        self.index = log_index.resolve()
         # When the caller redirected stdout into the index file (`... > .raven/scene-paint-check.log`),
         # a second descriptor that truncates and appends would overwrite the bytes the shell's own
         # descriptor writes. The index is then written only through stdout; otherwise directly.
         # Either way a clean copy lives in the evidence directory.
-        self.index_is_stdout = stdout_is_index()
+        self.index_is_stdout = stdout_is_index(log_index)
         self.index_copy = self.evidence / "index.log"
         self.note_index(f"RUN {self.run_id}", fresh=True)
         self.note_index(f"DIR {self.evidence}")
@@ -1565,7 +1568,7 @@ def main(argv=()):
     h = None
     ok, error, exit_status = False, None, None
     try:
-        h = Harness()
+        h = Harness(SMOKE_INDEX if smoke_only else LOG_INDEX)
         print(f"evidence: {h.evidence}", flush=True)
         print(f"log index: {h.index}", flush=True)
         pinned = {rel: sha256(REPO / rel) for rel in sorted(
@@ -1575,7 +1578,7 @@ def main(argv=()):
         check_hygiene(h)
         odin_root(h)
         if smoke_only:
-            h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)
+            # The supervisor contract belongs to the headless lane, which the smoke task runs first.
             gate_smoke(h)
         else:
             headless(h)

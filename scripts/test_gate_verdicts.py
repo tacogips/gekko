@@ -390,7 +390,9 @@ class SharedBuilds(unittest.TestCase):
             self.assertEqual(len(run), 2, "a window binary is never run unfiltered")
             self.assertIn(f"-out:{run[0]}", build)
             self.assertEqual(run[1], "-tests:" + ",".join(f"window.{n}" for n in window.UNIT_TESTS))
-        self.assertEqual(len(set(window.UNIT_TESTS)), 24)
+        self.assertEqual(len(window.UNIT_TESTS), 25)
+        self.assertEqual(len(set(window.UNIT_TESTS)), 25)
+        self.assertIn("resident_quit_refused_completer_settles_once", window.UNIT_TESTS)
 
 
 if __name__ == "__main__":

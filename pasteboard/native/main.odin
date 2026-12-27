@@ -8,7 +8,8 @@ package main
 // package's board lookup is replaced by the bound board, so the user's general board
 // cannot be selected. ime is used only as an independent NSString/UTF-8 oracle.
 //
-// Protocol on stdout: one `CASE <name> PASS|FAIL` line per case and a final
+// Protocol on stdout: `ROW publish` and `ROW balance` lines that check.py compares with Lean,
+// one `CASE <name> PASS|FAIL` line per case and a final
 // `NATIVE cases=.. failures=.. boards=.. released=.. ...` line. Exit codes: 0 pass,
 // 1 failure, 2 setup, 3 memory error.
 
@@ -228,6 +229,206 @@ probe_allocator :: proc(p: ^Probe_Alloc, mode: Alloc_Mode) -> runtime.Allocator 
 	p.mode = mode
 	p.calls = 0
 	return runtime.Allocator{procedure = probe_proc, data = p}
+}
+
+// A second, independent witness under Balance_Alloc: it records what the backing allocator was
+// asked for and what comes back. A release with another pointer or size is counted; a known
+// block is still released with its recorded size, so one fault stays one failure.
+Size_Check :: struct {
+	inner:          runtime.Allocator,
+	ptr:            rawptr, // the one block, nil once released
+	size:           int, // the backing request
+	allocs:         int,
+	releases:       int, // releases with the recorded pointer and size
+	size_errors:    int,
+	pointer_errors: int,
+}
+
+size_check_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	c := (^Size_Check)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		if c.ptr != nil {
+			return nil, .Out_Of_Memory
+		}
+		buf, err := c.inner.procedure(c.inner.data, mode, size, alignment, old_memory, old_size, loc)
+		if err == .None && raw_data(buf) != nil {
+			c.ptr = raw_data(buf)
+			c.size = size
+			c.allocs += 1
+		}
+		return buf, err
+	case .Free:
+		if c.ptr == nil || old_memory != c.ptr {
+			c.pointer_errors += 1
+			return nil, .Invalid_Pointer
+		}
+		sized := old_size == c.size
+		buf, err := c.inner.procedure(c.inner.data, mode, 0, alignment, c.ptr, c.size, loc)
+		if err != .None {
+			return buf, err
+		}
+		c.ptr = nil
+		if sized {
+			c.releases += 1
+		} else {
+			c.size_errors += 1
+		}
+		return buf, .None
+	}
+	return nil, .Mode_Not_Implemented
+}
+
+size_check_expect :: proc(c: ^Size_Check, path: string) {
+	expect(c.allocs == 1 && c.size == 5, "%s: %d backing requests, the last of %d bytes", path, c.allocs, c.size)
+	expect(c.releases == 1 && c.size_errors == 0 && c.pointer_errors == 0 && c.ptr == nil,
+	       "%s: %d sized releases, %d size errors, %d pointer errors, live %v", path, c.releases,
+	       c.size_errors, c.pointer_errors, c.ptr != nil)
+}
+
+// Releases what a faulty reader left behind, without touching the measured counters. One pass:
+// a block that cannot be released stays live and fails the case.
+balance_release_leftovers :: proc(p: ^Balance_Alloc) {
+	kept := 0
+	for i in 0 ..< p.count {
+		if err := block_release(p.live[i]); err != .None {
+			expect(false, "leftover block of %d bytes not released: %v", p.live[i].size, err)
+			p.live[kept] = p.live[i]
+			kept += 1
+		}
+	}
+	p.count = kept
+}
+
+// The short block that no reader frees: the cleanup helper must release its whole backing.
+balance_short_leftover :: proc() {
+	check := Size_Check{inner = context.allocator}
+	p := Balance_Alloc{
+		inner = {procedure = size_check_proc, data = &check}, // lifetime: check outlives p, in this proc
+		mode  = .Short,
+	}
+	a := runtime.Allocator{procedure = balance_proc, data = &p} // lifetime: p outlives a, in this proc
+	buf, err := runtime.mem_alloc_bytes(5, 1, a)
+	expect(err == .None && len(buf) == 4, "leftover: view of %d bytes, %v", len(buf), err)
+	expect(p.freed == 0 && p.count == 1, "leftover: freed %d, live %d before cleanup", p.freed, p.count)
+	balance_release_leftovers(&p)
+	expect(p.freed == 0 && p.acquired == 1 && p.bad == 0 && p.count == 0,
+	       "leftover: freed %d, acquired %d, bad %d, live %d after cleanup", p.freed, p.acquired, p.bad, p.count)
+	size_check_expect(&check, "leftover")
+}
+
+// Counts what read_from really does with one caller allocator. It only remembers the blocks
+// it handed out: a free of anything else, or with another size than the view it returned,
+// counts as `bad` and releases nothing. A release always uses the backing pointer, length and
+// allocator saved here, never the caller's size.
+Block :: struct {
+	ptr:     rawptr, // the backing block; the view starts here too
+	size:    int, // the backing length
+	exposed: int, // the length of the view handed out
+	backing: runtime.Allocator, // lifetime: the Balance_Alloc's inner allocator, which outlives the block
+}
+
+Balance_Alloc :: struct {
+	inner:     runtime.Allocator,
+	mode:      Alloc_Mode,
+	live:      [4]Block,
+	count:     int, // live blocks
+	acquired:  int,
+	freed:     int,
+	bad:       int,
+	requested: int, // the size of the last request
+	exposed:   int, // the length of the last block handed out
+}
+
+block_release :: proc(b: Block, loc := #caller_location) -> runtime.Allocator_Error {
+	return runtime.mem_free_with_size(b.ptr, b.size, b.backing, loc)
+}
+
+balance_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	p := (^Balance_Alloc)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		p.requested = size
+		#partial switch p.mode {
+		case .Fail_First:
+			return nil, .Out_Of_Memory
+		case .Nil_Block:
+			return nil, .None
+		}
+		if p.count == len(p.live) {
+			return nil, .Out_Of_Memory
+		}
+		buf, err := p.inner.procedure(p.inner.data, mode, size, alignment, old_memory, old_size, loc)
+		if err != .None || len(buf) < 1 {
+			return nil, err
+		}
+		backing := len(buf)
+		if p.mode == .Short {
+			buf = buf[:len(buf) - 1]
+		}
+		p.live[p.count] = {raw_data(buf), backing, len(buf), p.inner}
+		p.count += 1
+		p.acquired += 1
+		p.exposed = len(buf)
+		return buf, .None
+	case .Free:
+		for i in 0 ..< p.count {
+			if p.live[i].ptr == old_memory {
+				if p.live[i].exposed != old_size {
+					p.bad += 1
+					return nil, .Invalid_Argument
+				}
+				if err := block_release(p.live[i], loc); err != .None {
+					p.bad += 1 // the block stays live
+					return nil, err
+				}
+				p.freed += 1
+				p.count -= 1
+				p.live[i] = p.live[p.count]
+				return nil, .None
+			}
+		}
+		p.bad += 1
+		return nil, .Invalid_Pointer
+	}
+	return nil, .Mode_Not_Implemented
+}
+
+// The Lean step codes (Bounds.lean) of what read_text returns.
+read_step :: proc(present: bool, err: pb.Error, n: int) -> int {
+	#partial switch err {
+	case .None:
+		return 1 if !present else (2 if n == 0 else 0)
+	case .Native:
+		return 3
+	case .Too_Large:
+		return 4
+	case .Allocation:
+		return 5
+	case .Invalid_UTF8:
+		return 6
+	}
+	return -1
 }
 
 // ---- case plumbing ---------------------------------------------------------------
@@ -471,6 +672,75 @@ multibyte :: proc(kana, tail: int) -> []u8 {
 	return buf
 }
 
+// Every realisable read through read_from on seeded bytes, with its acquisitions, local frees
+// and transfer measured. One row per case; check.py compares them with Bounds.lean.
+case_read_balance :: proc(b: ^NS.Object) {
+	Seed :: enum {
+		Value,
+		Absent,
+		Empty,
+		Invalid,
+	}
+	Spec :: struct {
+		seed:                    Seed,
+		mode:                    Alloc_Mode,
+		acq, freed, trans, size: int,
+	}
+	specs := [7]Spec {
+		{.Value, .Pass, 1, 0, 1, 5},
+		{.Absent, .Pass, 0, 0, 0, 0},
+		{.Empty, .Pass, 0, 0, 0, 0},
+		{.Value, .Fail_First, 0, 0, 0, 5},
+		{.Value, .Nil_Block, 0, 0, 0, 5},
+		{.Value, .Short, 1, 1, 0, 5},
+		{.Invalid, .Pass, 1, 1, 0, 2},
+	}
+	bad := [2]u8{0xFF, 0xFE}
+	for spec, i in specs {
+		switch spec.seed {
+		case .Value:
+			expect(pb.write_text("hello") == .None, "case %d: seed value", i)
+		case .Absent:
+			native_clear(b)
+		case .Empty:
+			expect(pb.write_text("") == .None, "case %d: seed empty", i)
+		case .Invalid:
+			native_clear(b)
+			expect(native_set(b, PBT, bad[:]), "case %d: seed invalid", i)
+		}
+		check := Size_Check{inner = context.allocator}
+		p := Balance_Alloc{inner = context.allocator, mode = spec.mode}
+		if spec.mode == .Short {
+			p.inner = {procedure = size_check_proc, data = &check} // lifetime: check outlives p, in this iteration
+		}
+		a := runtime.Allocator{procedure = balance_proc, data = &p} // lifetime: p outlives a, in this iteration
+		data, present, err := pb.read_text(a)
+		step := read_step(present, err, len(data))
+		trans := 0
+		if len(data) > 0 && p.count == 1 && p.live[0].ptr == raw_data(data) {
+			trans = 1
+		}
+		freed := p.freed // local frees only: the output is released below
+		fmt.printfln("ROW balance case=%d | step=%d acq=%d freed=%d trans=%d", i, step, p.acquired, freed, trans)
+		expect(p.acquired == spec.acq && freed == spec.freed && trans == spec.trans,
+		       "case %d: acquired %d freed %d transferred %d", i, p.acquired, freed, trans)
+		expect(p.requested == spec.size && p.bad == 0, "case %d: requested %d bytes, %d bad frees", i, p.requested, p.bad)
+		if trans == 1 {
+			expect(string(data) == "hello", "case %d: wrong bytes", i)
+			delete(data, a)
+			expect(p.freed == freed + 1 && p.bad == 0, "case %d: the output was not released once", i)
+		}
+		// Reported above; only now release what a faulty reader left behind.
+		balance_release_leftovers(&p)
+		if spec.mode == .Short {
+			expect(err == .Allocation && p.exposed == 4 && freed == 1, "rejected: %v, view %d, freed %d",
+			       err, p.exposed, freed)
+			size_check_expect(&check, "rejected")
+		}
+	}
+	balance_short_leftover()
+}
+
 case_invalid_and_caps :: proc(b: ^NS.Object) {
 	// Rejected input never clears: sentinel text, another type, change count and types stay.
 	expect(pb.write_text("sentinel") == .None, "seed sentinel")
@@ -686,14 +956,45 @@ case_thread_rejection :: proc(b: ^NS.Object) {
 	expect(pb.fixture_lookups() == 1, "lookups %d", pb.fixture_lookups())
 }
 
+// One measured row of the publication sequence: the error, whether the real clear ran (the
+// change count moved) and what the board holds afterwards. Contents: 0 absent, 1 the sentinel,
+// 3 the retried value, 9 anything else.
+publish_row :: proc(b: ^NS.Object, step: int, value: string, changes: int) -> (err: pb.Error) {
+	err = pb.write_text(value)
+	cleared := change_count(b) > changes
+	data, present := native_get(b, PBT)
+	defer delete(data)
+	contents := 0
+	if present {
+		contents = 1 if string(data) == "sentinel" else (3 if string(data) == "after" else 9)
+	}
+	other, other_present := native_get(b, OTHER)
+	delete(other)
+	published := present && string(data) == value
+	code := 9
+	#partial switch err {
+	case .None:
+		code = 0
+	case .Invalid_UTF8:
+		code = 2
+	case .Native:
+		code = 5
+	}
+	fmt.printfln("ROW publish step=%d | err=%d cleared=%d published=%d contents=%d other=%d", step, code,
+	             int(cleared), int(published), contents, int(other_present))
+	return
+}
+
 case_failed_publication :: proc(b: ^NS.Object) {
 	expect(pb.write_text("sentinel") == .None, "seed")
 	other_ok := native_set(b, OTHER, []u8{'o'})
 	expect(other_ok, "seed other")
+	e := publish_row(b, 0, "\xFF", change_count(b))
+	expect(e == .Invalid_UTF8, "rejected write: %v", e)
 	cc := change_count(b)
 	pb.fixture_suppress_next()
 	expect(pb.fixture_suppress_armed(), "arm")
-	e := pb.write_text("replacement")
+	e = publish_row(b, 1, "replacement", cc)
 	expect(e == .Native, "suppressed publication: %v", e)
 	expect(pb.fixture_suppress_taken() == 1, "suppression consumed %d times", pb.fixture_suppress_taken())
 	expect(!pb.fixture_suppress_armed(), "flag survived the step")
@@ -705,7 +1006,8 @@ case_failed_publication :: proc(b: ^NS.Object) {
 	expect(!other_present, "clear must remove every type")
 
 	// The same board publishes on the next normal write.
-	expect(pb.write_text("after") == .None, "next write")
+	e = publish_row(b, 2, "after", change_count(b))
+	expect(e == .None, "next write: %v", e)
 	d, p, re = pb.read_text(context.allocator)
 	expect(re == .None && p && string(d) == "after", "next write not published: %v", re)
 	free_read(d, context.allocator)
@@ -778,6 +1080,7 @@ main :: proc() {
 		run_case("mutation_independence", case_mutation_independence)
 		run_case("lifetime", life_body, life_post)
 		run_case("allocation", case_allocation)
+		run_case("read_balance", case_read_balance)
 		run_case("invalid_and_caps", case_invalid_and_caps)
 		run_case("thread_rejection", case_thread_rejection)
 		run_case("failed_publication", case_failed_publication)

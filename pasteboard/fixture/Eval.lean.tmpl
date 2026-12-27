@@ -50,4 +50,26 @@ def main : IO Unit := do
             for (ai, a) in allocs do
               for vl in bools do
                 let o := readChain m dn n bn hp a vl
-                IO.println s!"ROW read meta={mi} dnil={b2n dn} n={n} bnil={b2n bn} proc={b2n hp} alloc={ai} valid={b2n vl} | step={o.step} acq={o.acq} freed={o.freed} trans={o.trans}"
+                IO.println s!"ROW classify_read meta={mi} dnil={b2n dn} n={n} bnil={b2n bn} proc={b2n hp} alloc={ai} valid={b2n vl} | step={o.step} acq={o.acq} freed={o.freed} trans={o.trans}"
+
+  -- The publication sequence of the native case `failed_publication`: a rejected write over the
+  -- sentinel (1) with another type present, a suppressed publication of value 2, then a retry
+  -- that publishes value 3. Contents: 0 absent, else the value's tag.
+  let seeded : Board := ⟨1, true⟩
+  let rejected := writeBoard true 1 false true true true true 2 seeded
+  let suppressed := writeBoard true 1 true true true true false 2 rejected.board
+  let retry := writeBoard true 1 true true true true true 3 suppressed.board
+  for (i, w) in [(0, rejected), (1, suppressed), (2, retry)] do
+    IO.println s!"ROW publish step={i} | err={w.err} cleared={b2n w.cleared} published={b2n w.published} contents={w.board.text} other={b2n w.board.other}"
+  -- The measured read cases of the native case `read_balance`, through `read_from`:
+  -- 0 success, 1 absent, 2 empty, 3 allocator refusal, 4 nil block, 5 short block, 6 invalid UTF-8.
+  let balance : List (Nat × Out) :=
+    [(0, readChain .present false 5 false true .ok true),
+     (1, readChain .absent false 0 false true .ok true),
+     (2, readChain .present false 0 false true .ok true),
+     (3, readChain .present false 5 false true .err true),
+     (4, readChain .present false 5 false true .nilBlock true),
+     (5, readChain .present false 5 false true .short true),
+     (6, readChain .present false 2 false true .ok false)]
+  for (i, o) in balance do
+    IO.println s!"ROW balance case={i} | step={o.step} acq={o.acq} freed={o.freed} trans={o.trans}"

@@ -23,7 +23,7 @@ Gates, in order (missing evidence is a failure, never a skip):
                 the production state procedures in each selected mode
   fixtures      the production host on the main thread against a controlled presenter, real block ABI,
                 one process each, each selected mode, with a private HOME and TMPDIR
-  controls      one changed Lean conclusion, a mutated production decision seen by the Lean comparison,
+  controls      one changed Lean conclusion, an extra observer release in the Lean poll, a mutated production decision seen by the Lean comparison,
                 a changed expected decision and a corrupted ITF trace must each fail for their reason
   shared        scripts/test_gate_verdicts.py and the headless dialogs driver, with its own result
 
@@ -79,6 +79,18 @@ DIRECTED = {  # name: (budget, expected result codes of every step)
     "stale": (7, [0, 1, 0, 0, 3, 0, 0]),
     "closeUnread": (4, [0, 1, 0, 1]),
 }
+# The completion split in three. Per step: code, aux, ph0, pins0, cl0, id0, st0, ln0, relS, relO.
+_REVOKED = [(0, 1, 2, 0, 0, 1, 0, 0, 0, 0), (1, 0, 2, 1, 1, 1, 0, 0, 0, 0), (1, 1, 4, 1, 1, 1, 0, 0, 0, 0),
+            (3, 0, 4, 1, 1, 1, 0, 0, 0, 0), (0, 0, 4, 1, 1, 1, 0, 0, 0, 0), (1, 0, 0, 0, 0, 0, 0, 0, 1, 1),
+            (0, 1, 2, 0, 0, 2, 0, 0, 1, 1)]
+SPLIT = {
+    "revokeCancel": _REVOKED,
+    "revokeClose": _REVOKED,
+    "splitSuccess": [(0, 1, 2, 0, 0, 1, 0, 0, 0, 0), (1, 0, 2, 1, 1, 1, 0, 0, 0, 0),
+                     (1, 0, 3, 1, 1, 1, 3, 5, 0, 0), (1, 0, 3, 0, 1, 1, 3, 5, 1, 0),
+                     (4, 5, 0, 0, 0, 0, 0, 0, 1, 1)],
+}
+SPLIT_COLUMNS = ("code", "aux", "ph0", "pins0", "cl0", "id0", "st0", "ln0", "relS", "relO")
 REQUIRED_THEOREMS = [
     "worker_rejected", "invalid_rejected", "zero_owner_rejected", "busy_rejected", "full_rejected", "admitted",
     "begin_rejected_unchanged", "begin_ids_increase", "find_zero", "complete_stale", "poll_stale",
@@ -88,6 +100,9 @@ REQUIRED_THEOREMS = [
     "trace_complete_state", "trace_rollback", "trace_close_during_setup", "trace_stale_completion",
     "trace_inline", "trace_close_unread", "trace_close_pending_ends_sheet", "trace_short_poll",
     "trace_exact_poll", "trace_pending_poll_unchanged", "trace_single_delivery", "trace_balanced_after_poll",
+    "wf_balanced", "wf_init", "begin_preserves", "complete_preserves", "poll_preserves", "cancel_preserves",
+    "close_preserves", "apply_preserves", "reachable_wf", "consumed_stays_stale", "short_poll_fails",
+    "duplicate_complete_refused",
 ]
 ALWAYS_FORBIDDEN = [
     "core:os", "core:c/libc", "NSTask", "NSWorkspace", "NSUserDefaults", "NSURLSession", "WKWebView",
@@ -505,6 +520,21 @@ def gate_quint(h, replay):
         for i, s in enumerate(states):
             check_state(state_cols(s), f"directed {name} step {i}")
         files.append(got[0])
+    split = {}
+    for name, want in SPLIT.items():
+        d = qdir / "split" / name
+        quint_run(h, f"quint-split-{name}", ["--step", name, "--max-samples", "1", "--n-traces", "1",
+                                             "--max-steps", str(len(want)), "--observation", f"{name}Done"],
+                  d, QUINT_SEED)
+        got = sorted(d.glob("*.itf.json"))
+        if len(got) != 1:
+            raise Gate(f"split {name}: expected one trace, got {len(got)}")
+        states = load_trace(got[0])
+        seen = [tuple(itf_int(s[k]) for k in SPLIT_COLUMNS) for s in states[1:]]
+        if seen != want:
+            raise Gate(f"split {name}: model steps {seen} differ from the independent expectation {want}")
+        split[name] = got[0]
+        files.append(got[0])
     d = qdir / "random"
     quint_run(h, "quint-random", ["--step", "step", "--max-samples", str(QUINT_TRACES), "--n-traces",
                                    str(QUINT_TRACES), "--max-steps", str(QUINT_STEPS)], d, QUINT_SEED)
@@ -527,7 +557,7 @@ def gate_quint(h, replay):
     for mode, binary in replay.items():
         o, _ = h.run(f"replay-itf-{mode}", [str(binary), "itf", *map(str, files)])
         gate_verdicts.replay_complete(o, {str(f): len(load_trace(f)) - 1 for f in files})
-    return rand[0]
+    return rand[0], split
 
 
 FIXTURE_OK = re.compile(r"^FIXTURE (\w+) OK checks=(\d+)$", re.M)
@@ -544,7 +574,25 @@ def gate_fixtures(h):
                 raise Gate(f"fixture {sc} ({mode}): no success line with checks")
 
 
-def gate_controls(h, corpus, lean_lines, itf_file):
+def mutant_replay(h, ctl, name, needle, replacement):
+    """A replay binary built over a copy of the state package with one decision changed."""
+    root = ctl / name
+    (root / STATE).mkdir(parents=True)
+    rdir = root / "tests" / "file_sheet" / "replay"
+    rdir.mkdir(parents=True)
+    src = (REPO / STATE / "state.odin").read_text()
+    if src.count(needle) != 1:
+        raise Gate(f"control {name}: the production decision was not found in the state package")
+    (root / STATE / "state.odin").write_text(src.replace(needle, replacement))
+    vendor = os.path.relpath(REPO / "vendor" / "raven" / "quint-odin", rdir)
+    main = (TESTS / "replay" / "main.odin").read_text()
+    (rdir / "main.odin").write_text(main.replace('"../../../vendor/raven/quint-odin"', f'"{vendor}"'))
+    binary = h.scratch / f"replay-{name}"
+    h.run(f"control-{name}-build", ["odin", "build", str(rdir), "-o:none", f"-out:{binary}"])
+    return binary
+
+
+def gate_controls(h, corpus, lean_lines, itf_file, split):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     # 1. a false theorem must be rejected by the prover
@@ -556,26 +604,42 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
                      expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "busy_rejected")
+    # 1b. an extra observer release on a short chosen poll of the second slot breaks poll preservation
+    (ctl / "lean-poll").mkdir()
+    poll_bad = ctl / "lean-poll" / "Contract.lean"
+    lean_text = (TESTS / "Contract.lean").read_text()
+    release = "      let t' := { setR t k R0 with relO := t.relO + 1 }\n"
+    if lean_text.count(release) != 1:
+        raise Gate("control: the poll release was not found in the contract")
+    extra = release.replace("t.relO + 1 }",
+                            "t.relO + 1 + (if k = 2 \u2227 r.st = 3 \u2227 cap < r.ln then 1 else 0) }")
+    mutated_poll = lean_text.replace(release, extra)
+    poll_bad.write_text(mutated_poll)
+    out, err = h.run("control-lean-short-poll-release",
+                     [".raven/raven", "lean", "prove", str(rel_to_repo(poll_bad))], expect_fail=True)
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(poll_bad), mutated_poll, "poll_preserves")
     # 2. a mutated production decision (the parent reservation is ignored)
-    mutated = ctl / "odin"
-    (mutated / "dialogs" / "file_sheet" / "state").mkdir(parents=True)
-    (mutated / "tests" / "file_sheet" / "replay").mkdir(parents=True)
-    src = (REPO / STATE / "state.odin").read_text()
-    needle = "} else if r.owner == owner {"
-    if needle not in src:
-        raise Gate("control: the parent reservation decision was not found in the state package")
-    (mutated / STATE / "state.odin").write_text(src.replace(needle, "} else if false {"))
-    rdir = mutated / "tests" / "file_sheet" / "replay"
-    vendor = os.path.relpath(REPO / "vendor" / "raven" / "quint-odin", rdir)
-    main = (TESTS / "replay" / "main.odin").read_text()
-    main = main.replace('"../../../vendor/raven/quint-odin"', f'"{vendor}"')
-    (rdir / "main.odin").write_text(main)
-    binary = h.scratch / "replay-control"
-    h.run("control-mutated-build", ["odin", "build", str(rdir), "-o:none", f"-out:{binary}"])
+    binary = mutant_replay(h, ctl, "admission", "} else if r.owner == owner {", "} else if false {")
     o, _ = h.run("control-mutated-vectors", [str(binary), "vectors", str(corpus)])
     got = [ln for ln in o.splitlines() if ln.startswith("V ")]
     gate_verdicts.mutant_vectors(got, lean_lines, parse_rows, "admission_order", 5, 3, 0)
     h.note("ok   control-mutated-decision detected by the Lean comparison")
+    # 2b. a publication that accepts a revoked record: the atomic vectors cannot see it, the split
+    # replay refuses it at the publish step
+    binary = mutant_replay(h, ctl, "publish-dying",
+                           "(rec.phase != .Setup && rec.phase != .Pending) {\n\t\treturn false",
+                           "(rec.phase != .Setup && rec.phase != .Pending && rec.phase != .Dying) {\n\t\treturn false")
+    o, _ = h.run("control-publish-dying-vectors", [str(binary), "vectors", str(corpus)])
+    if [ln for ln in o.splitlines() if ln.startswith("V ")] != lean_lines:
+        raise Gate("control publish-dying: the settled vectors were expected to miss this fault")
+    for name in ("revokeCancel", "revokeClose"):
+        trace = split[name]
+        out, err = h.run(f"control-publish-dying-{name}", [str(binary), "itf", str(trace)], expect_fail=True)
+        text = out + err
+        rows = re.findall(r"^(.*) step (\d+) action (\w+) expected ", text, re.M)
+        if h.last_exit != 1 or rows != [(str(trace), "5", "publish")] \
+                or "  field code: model 0, production 1" not in text.splitlines():
+            raise Gate(f"control publish-dying {name}: not the refused publication: {rows} {text[-300:]!r}")
     # 3. a changed expected decision in an independent expectation
     name, (budget, codes) = next(iter(DIRECTED.items()))
     wrong = list(codes)
@@ -625,9 +689,9 @@ def main():
         gate_state_tests(h)
         gate_production(h)
         corpus, lean_lines, replay, _ = gate_lean_and_replay(h)
-        itf_file = gate_quint(h, replay)
+        itf_file, split = gate_quint(h, replay)
         gate_fixtures(h)
-        gate_controls(h, corpus, lean_lines, itf_file)
+        gate_controls(h, corpus, lean_lines, itf_file, split)
         gate_shared(h)
     except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
         finish(h, "FAIL", str(e))

@@ -479,6 +479,15 @@ class Drivers(Case):
             with self.assertRaises(gate_verdicts.Reject):
                 capture.capture_selections(bad, {}, names, binary="bin")
 
+    def test_window_capture_witness(self):
+        capture = load("tests/window_capture/check.py")
+        calls = []
+        capture.witness_tests(lambda name, argv, env=None, **kwargs: calls.append([str(a) for a in argv]), {})
+        self.assertEqual([c[:3] for c in calls], [["odin", "test", "tests/window_capture"]])
+        for flag in ("ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "ODIN_TEST_INLINE=true", "ODIN_TEST_THREADS=1"):
+            self.assertIn("-define:" + flag, calls[0])
+        self.assertIn("witness_tests(run, env)", (DRIVERS / "tests/window_capture/check.py").read_text())
+
     def test_unattended_status_item(self):
         def check():
             status = load("tests/unattended_status_item/check.py")
@@ -555,7 +564,7 @@ class SceneLane(unittest.TestCase):
             notes = {key: 1 for key in ("device_memory_architecture", "unexercised_hardware_paths", "machine")}
             coverage, evidence, index, manifest = {}, "e", "i", "m"
 
-            def __init__(self):
+            def __init__(self, *index):
                 made.append(1)
 
             def run(self, name, argv, **kwargs):
@@ -587,6 +596,10 @@ class SceneLane(unittest.TestCase):
             self.assertIn("gate_bench", reached)
             self.assertFalse([c for c in commands if "--smoke" in c])
 
+    def test_smoke_task_runs_behind_the_headless_contract(self):
+        tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
+        self.assertIn("test:scene-paint", tasks["smoke:scene-paint"]["depends"])
+
     def test_smoke_needs_its_own_argument(self):
         code, reached, _, _ = self.lane(["--smoke"])
         self.assertEqual(code, 0)
@@ -595,10 +608,123 @@ class SceneLane(unittest.TestCase):
             code, reached, _, made = self.lane(bad)
             self.assertEqual((code, reached, made), (2, [], []), bad)
 
+    def test_interleaved_modes_keep_their_own_index(self):
+        """A smoke run that starts and finishes inside a headless run, both writing for real."""
+        scene = load("scene_paint/check.py")
+        folder = Path(tempfile.mkdtemp(prefix="scene-index."))
+        headless_index, smoke_index = folder / "scene-paint-check.log", folder / "scene-paint-smoke.log"
+        contracts, codes = [], []
+
+        def run(h, name, argv, **kwargs):
+            contracts.extend(a for a in map(str, argv) if a.endswith("test_background_smoke.py"))
+
+        def bench(h):
+            h.notes.update(device_memory_architecture=1, unexercised_hardware_paths=1, machine=1)
+            codes.append(scene.main(["--smoke"]))
+
+        real_run = subprocess.run
+
+        def tool(argv, **kwargs):
+            if argv[-1] == "scripts/odin_paths.py":
+                return subprocess.CompletedProcess(argv, 0, str(folder / "scratch") + "\n", "")
+            if argv[0] == "mise":
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return real_run(argv, **kwargs)
+
+        stages = {name: (lambda *a, **k: None) for name in
+                  ("gate_tools", "check_hygiene", "odin_root", "gate_proof", "gate_quint", "gate_builds",
+                   "gate_tests_and_replay", "gate_controls", "gate_smoke")}
+        with mock.patch.multiple(scene, create=True, LOG_INDEX=headless_index, SMOKE_INDEX=smoke_index,
+                                 gate_bench=bench, stdout_is_index=lambda *a: False, **stages), \
+                mock.patch.object(scene.Harness, "run", run), mock.patch.object(subprocess, "run", tool), \
+                mock.patch.object(shutil, "which", lambda t: t), mock.patch.dict(os.environ), \
+                mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            codes.append(scene.main([]))
+        self.assertEqual(codes, [0, 0])
+        self.assertEqual(len(contracts), 1, "one supervisor contract across both lanes")
+        runs = []
+        for index in (headless_index, smoke_index):
+            lines = index.read_text().splitlines()
+            started = [ln.split()[1] for ln in lines if ln.startswith("RUN ")]
+            completed = [ln.split()[1] for ln in lines if ln.startswith("COMPLETE ")]
+            self.assertEqual(len(started), 1, index.name)
+            self.assertEqual(completed, [f"run={started[0]}"], index.name)
+            manifest = json.loads(Path(next(ln.split(" ", 1)[1] for ln in lines if ln.startswith("MANIFEST "))).read_text())
+            self.assertEqual((manifest["run"], manifest["log_index"]), (started[0], str(index.resolve())))
+            runs.append(started[0])
+        self.assertNotEqual(*runs)
+
+    def test_redirection_is_detected_per_index(self):
+        scene = load("scene_paint/check.py")
+        folder = Path(tempfile.mkdtemp(prefix="scene-redirect."))
+        first, second = folder / "first.log", folder / "second.log"
+        first.write_text("")
+        second.write_text("")
+        with first.open("w") as redirected, mock.patch.object(sys, "stdout", redirected):
+            self.assertEqual((scene.stdout_is_index(first), scene.stdout_is_index(second)), (True, False))
+
     def test_tasks(self):
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
         self.assertNotIn("--smoke", json.dumps(tasks["test:scene-paint"]["run"]))
         self.assertIn("scene_paint/check.py --smoke", json.dumps(tasks["smoke:scene-paint"]["run"]))
+
+
+class GeometryTraces(unittest.TestCase):
+    """An ITF value of the wrong kind is refused, never coerced, before any row is sliced off."""
+
+    BOOLS = ("dirty", "failed", "stale", "live")
+
+    def setUp(self):
+        self.geometry = load("tests/geometry_startup/check.py")
+
+    def document(self, name):
+        states = []
+        for op, arg in self.geometry.TRACES[name]:
+            s = {c: False if c in self.BOOLS else {"#bigint": "7"} for c in self.geometry.COLS}
+            states.append({"op": op, "arg": {"#bigint": str(arg)}, "s": s})
+        return {"states": states}
+
+    def load_rows(self, name, document):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "trace.itf.json"
+            path.write_text(json.dumps(document))
+            return self.geometry.load_rows(path, name)
+
+    def test_clean_scripts_decode(self):
+        for name, script in self.geometry.TRACES.items():
+            rows = self.load_rows(name, self.document(name))
+            self.assertEqual([(op, arg) for op, arg, _ in rows], script)
+            for _, _, values in rows:
+                self.assertEqual(values, [0 if c in self.BOOLS else 7 for c in self.geometry.COLS])
+        plain = self.document("startupTest")
+        for state in plain["states"]:
+            state["arg"] = int(state["arg"]["#bigint"])
+        self.assertEqual(len(self.load_rows("startupTest", plain)), len(self.geometry.TRACES["startupTest"]))
+
+    def test_wrong_kinds_are_refused(self):
+        def arg(value, row):
+            return lambda d: d["states"][row].__setitem__("arg", value)
+
+        def column(key, value, row):
+            return lambda d: d["states"][row]["s"].__setitem__(key, value)
+
+        faults = [
+            ("startupTest", "fraction argument", arg(1.5, 5)),
+            ("startupTest", "bool argument", arg(True, 5)),
+            ("startupTest", "bare string argument", arg("1", 5)),
+            ("startupTest", "tagged fraction", arg({"#bigint": "1.5"}, 5)),
+            ("startupTest", "tagged number", arg({"#bigint": 1}, 5)),
+            ("startupTest", "extra tag key", arg({"#bigint": "1", "x": 0}, 5)),
+            ("raceTest", "fraction beyond the prefix", column("rev", 1.5, 6)),
+            ("raceTest", "bool for an integer", column("phase", False, 6)),
+            ("raceTest", "bare string for an integer", column("gen", "7", 6)),
+        ] + [("raceTest", f"integer for bool {key}", column(key, 0, 6)) for key in self.BOOLS]
+        for name, label, fault in faults:
+            with self.subTest(label):
+                document = self.document(name)
+                fault(document)
+                with self.assertRaises(ValueError):
+                    self.load_rows(name, document)
 
 
 class Refusals(unittest.TestCase):

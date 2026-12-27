@@ -91,7 +91,8 @@ run = ["python -B tests/scene_closure.py", "python -B scene_paint/check.py"]
 
 [tasks."smoke:scene-paint"]
 description = "Run the scene painter's native window smoke (shows a window)"
-depends = ["build:raven"]
+# The headless lane holds the one supervisor contract the smoke relies on.
+depends = ["build:raven", "test:scene-paint"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B scene_paint/check.py --smoke"
 
