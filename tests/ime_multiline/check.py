@@ -73,6 +73,10 @@ def main():
     env['RAVEN_RUNNER'] = 'ime/multiline_replay'
     run([RAVEN, 'quint', 'test', MODEL, 'safe', '100', '60', '12345'], env=env)
     for mode in check_modes.modes():
+        # The replay's own refusal and accounting tests; its binary also fails on any leak.
+        run(['odin', 'test', 'ime/multiline_replay', '-vet', '-o:' + mode,
+             '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+             '-out:' + str(OUT / ('ime-multiline-replay-test-' + mode))])
         run(['odin', 'test', 'tests/ime_multiline', '-vet', '-o:' + mode,
              '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
              '-out:' + str(OUT / ('ime-multiline-' + mode))])

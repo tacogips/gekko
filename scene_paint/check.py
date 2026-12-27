@@ -101,6 +101,10 @@ REQUIRED_TESTS = [
     "cache_lookup_is_linear_at_2048", "cache_lookup_is_linear_at_1024",
     "cache_colliding_keys_keep_pixels_and_ownership", "cache_fixture_setup_failures_are_explicit",
 ]
+# The offscreen bench fixture's own tests. It is built as the program is, without hooks.
+SETUP_TESTS = ["main.partial_setup_releases_the_renderer_once", "main.complete_setup_releases_the_renderer_once",
+               "main.each_fixture_keeps_its_own_device_identity"]
+SETUP_DEFINES = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 # Independent jobs of one step that may run at once.
 WIDTH = 2
 # Directed Quint runs and coverage; the Odin replay and painter.qnt must agree.
@@ -1016,6 +1020,18 @@ def tests_and_replay_mode(h, mode, oracle, traces):
     h.notes.setdefault("replay_exe", {})[mode] = str(exe)
 
 
+def gate_setup_tests(h):
+    """Partial and complete setup of the offscreen bench fixture: one test binary per mode."""
+    for mode in MODES:
+        level = next((f[3:] for f in MODES[mode] if f.startswith("-o:")), "none")
+        flags = ["-vet", *(f for f in MODES[mode] if not f.startswith("-o:"))]
+        binary = h.build(f"build-setup-{mode}", f"{PKG}/bench", test=True, mode=level, defines=SETUP_DEFINES,
+                         flags=flags)
+        log = h.tests(f"setup-{mode}", binary, SETUP_TESTS)
+        check_test_log(log, len(SETUP_TESTS), f"setup-{mode}")
+        h.coverage[f"setup_tests_{mode}"] = len(SETUP_TESTS)
+
+
 def gate_tests_and_replay(h, oracle, traces):
     check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES],
                           width=WIDTH)
@@ -1555,6 +1571,7 @@ def headless(h):
         [("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))],
         width=WIDTH)
     gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
+    gate_setup_tests(h)
     h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)
     gate_bench(h)
     gate_controls(h, oracle, traces)

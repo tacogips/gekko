@@ -445,13 +445,50 @@ when SURFACE_TEST_HOOKS {
 		}
 	}
 
+	// One step of the abandonment fixture's preliminary clear, refused on request.
+	Clear_Step :: enum {
+		None,
+		Ensure,
+		Destination,
+		Command,
+		Pass,
+		Encoder,
+		Completed, // the clear really runs; only its reported status is overridden
+	}
+
 	// fill_dest clears a destination through a harness-owned command so its contents are known.
-	fill_dest :: proc(g: ^Rig, dest: ^MTL.Texture) {
-		cmd := g.r.queue->commandBuffer()
-		enc := cmd->renderCommandEncoderWithDescriptor(dest_pass(dest))
+	// Each acquisition is checked before use; anything but .None means the contents are unknown.
+	// lifetime: the command, pass and encoder are autoreleased; probe is used for this call only.
+	fill_dest :: proc(g: ^Rig, dest: ^MTL.Texture, refuse := Clear_Step.None, probe: ^Pass_Probe = nil) -> Clear_Step {
+		cmd: ^gpu.Command
+		if refuse != .Command {
+			cmd = g.r.queue->commandBuffer()
+		}
+		if cmd == nil {
+			return .Command
+		}
+		pass := dest_pass(dest, probe)
+		if pass == nil {
+			return .Pass
+		}
+		enc: ^gpu.Encoder
+		if refuse != .Encoder {
+			enc = cmd->renderCommandEncoderWithDescriptor(pass)
+		}
+		if enc == nil {
+			return .Encoder
+		}
 		enc->endEncoding()
 		cmd->commit()
 		cmd->waitUntilCompleted()
+		status := cmd->status()
+		if refuse == .Completed {
+			status = .Error
+		}
+		if status != .Completed {
+			return .Completed
+		}
+		return .None
 	}
 
 	probe_all :: proc(t: ^testing.T, tgt: ^Target, s: Size) {
@@ -679,8 +716,10 @@ when SURFACE_TEST_HOOKS {
 
 	// A successfully encoded window command may still be abandoned: no presentation callback,
 	// the committed producer still completes, the destination is unchanged and the target is reusable.
-	@(test)
-	native_abandonment :: proc(t: ^testing.T) {
+	// Every step of the preliminary clear is checked, and the producer is queued only after all
+	// of them. Returns the step that stopped the fixture.
+	// lifetime: all handles are owned and released by this procedure.
+	abandonment :: proc(t: ^testing.T, refuse := Clear_Step.None, site := Pass_Site.None) -> (refused: Clear_Step) {
 		NS.scoped_autoreleasepool()
 		g: Rig
 		defer rig_down(&g)
@@ -689,10 +728,25 @@ when SURFACE_TEST_HOOKS {
 		}
 		tgt: Target
 		defer release(&tgt)
-		testing.expect_value(t, ensure(&g.c, &tgt, {3, 5}), Error.None)
-		dest := new_texture(&g, 3, 5)
+		err := Error.Allocation
+		if refuse != .Ensure {
+			err = ensure(&g.c, &tgt, {3, 5})
+		}
+		if err != .None {
+			return .Ensure
+		}
+		dest: ^MTL.Texture
+		if refuse != .Destination {
+			dest = new_texture(&g, 3, 5)
+		}
+		if dest == nil {
+			return .Destination
+		}
 		defer dest->release()
-		fill_dest(&g, dest) // known magenta contents
+		pass := Pass_Probe{refuse = site}
+		if failed := fill_dest(&g, dest, refuse, &pass); failed != .None { // known magenta contents
+			return failed
+		}
 		f: Frame
 		defer frame_free(t, &f)
 		{
@@ -724,6 +778,36 @@ when SURFACE_TEST_HOOKS {
 			px2 := read_pixels(dest)
 			verify_pattern(t, "reused destination", px2, 3, 5)
 			delete(px2)
+		}
+		return
+	}
+
+	@(test)
+	native_abandonment :: proc(t: ^testing.T) {
+		testing.expect_value(t, abandonment(t), Clear_Step.None)
+	}
+
+	// A refused preliminary clear is a setup failure: no producer is submitted and everything
+	// taken so far is given back.
+	@(test)
+	native_abandonment_setup_refusals :: proc(t: ^testing.T) {
+		expect :: proc(t: ^testing.T, refuse: Clear_Step, site := Pass_Site.None) {
+			got := abandonment(t, refuse, site)
+			testing.expectf(t, got == refuse, "refused %v/%v: fixture reported %v", refuse, site, got)
+			counts := hooks_counts()
+			testing.expectf(t, counts[.Commit] == 0 && counts[.Attach] == 0, "%v/%v: %d producer submissions, %d attaches", refuse, site, counts[.Commit], counts[.Attach])
+			testing.expectf(t, counts[.Retain] == counts[.Release], "%v/%v: retain %d release %d", refuse, site, counts[.Retain], counts[.Release])
+			testing.expectf(t, counts[.Texture_New] == counts[.Texture_Free], "%v/%v: textures unbalanced", refuse, site)
+			testing.expectf(t, counts[.Pipeline_New] == counts[.Pipeline_Free], "%v/%v: pipelines unbalanced", refuse, site)
+		}
+		for refuse in Clear_Step {
+			if refuse == .None || refuse == .Pass {
+				continue
+			}
+			expect(t, refuse)
+		}
+		for site in ([?]Pass_Site{.Descriptor, .Attachments, .Attachment}) {
+			expect(t, .Pass, site)
 		}
 	}
 

@@ -37,3 +37,16 @@ complete_setup_releases_the_renderer_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, metal.released_references() - before, 8)
 	testing.expect(t, draw_calls > 0)
 }
+
+@(test)
+each_fixture_keeps_its_own_device_identity :: proc(t: ^testing.T) {
+	a, b: Fixture
+	record_device(&a, "synthetic A", false)
+	record_device(&b, "synthetic B", true)
+	name, unified := device_identity(&a)
+	testing.expect_value(t, name, "synthetic A")
+	testing.expect(t, !unified, "A reports B's memory architecture")
+	name, unified = device_identity(&b)
+	testing.expect_value(t, name, "synthetic B")
+	testing.expect(t, unified)
+}

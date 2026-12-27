@@ -192,54 +192,118 @@ limits_resolved :: proc(t: ^testing.T) {
 	}
 }
 
+// Bounded output over a caller's buffer. A write that does not fit clears ok and writes
+// nothing, and a builder that is not ok returns no bytes to scan.
+@(private = "file")
+Writer :: struct {
+	buf: []u8, // lifetime: the caller's buffer, which outlives the returned bytes
+	len: int,
+	ok:  bool,
+}
+
+@(private = "file")
+put :: proc(w: ^Writer, bytes: ..u8) {
+	if !w.ok || len(bytes) > len(w.buf) - w.len {
+		w.ok = false
+		return
+	}
+	w.len += copy(w.buf[w.len:], bytes)
+}
+
+@(private = "file")
+put_string :: proc(w: ^Writer, s: string) {
+	put(w, ..transmute([]u8)s)
+}
+
+@(private = "file")
+written :: proc(w: Writer) -> ([]u8, bool) {
+	if !w.ok {
+		return nil, false
+	}
+	return w.buf[:w.len], true
+}
+
 // A RIFF/WEBP file holding a VP8X canvas of 5x3 and one ANMF chunk with `frame` as payload.
 @(private = "file")
-animated_webp :: proc(frame: []u8) -> []u8 {
-	out := make([dynamic]u8)
-	le :: proc(out: ^[dynamic]u8, v: u32) {
-		append(out, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
+animated_webp :: proc(buf: []u8, frame: []u8) -> ([]u8, bool) {
+	w := Writer{buf, 0, true}
+	le :: proc(w: ^Writer, v: u32) {
+		put(w, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
 	}
-	append(&out, "RIFF")
-	le(&out, 0)
-	append(&out, "WEBPVP8X")
-	le(&out, 10)
-	append(&out, 0x02, 0, 0, 0, 4, 0, 0, 2, 0, 0)
-	append(&out, "ANMF")
-	le(&out, u32(len(frame)))
-	append(&out, ..frame)
+	put_string(&w, "RIFF")
+	le(&w, 0)
+	put_string(&w, "WEBPVP8X")
+	le(&w, 10)
+	put(&w, 0x02, 0, 0, 0, 4, 0, 0, 2, 0, 0)
+	put_string(&w, "ANMF")
+	le(&w, u32(len(frame)))
+	put(&w, ..frame)
 	if len(frame) & 1 != 0 {
-		append(&out, 0)
+		put(&w, 0)
 	}
-	n := u32(len(out) - 8)
-	out[4], out[5], out[6], out[7] = u8(n), u8(n >> 8), u8(n >> 16), u8(n >> 24)
-	return out[:]
+	if !w.ok {
+		return nil, false
+	}
+	n := u32(w.len - 8)
+	buf[4], buf[5], buf[6], buf[7] = u8(n), u8(n >> 8), u8(n >> 16), u8(n >> 24)
+	return written(w)
 }
 
 // A frame header (16 zero bytes) followed by the given bytes.
 @(private = "file")
-frame_of :: proc(chunks: string) -> []u8 {
-	out := make([]u8, 16 + len(chunks))
-	copy(out[16:], chunks)
-	return out
+frame_of :: proc(buf: []u8, chunks: string) -> ([]u8, bool) {
+	w := Writer{buf, 0, true}
+	header: [16]u8
+	put(&w, ..header[:])
+	put_string(&w, chunks)
+	return written(w)
+}
+
+// Scans a fixture only when it was built whole.
+@(private = "file")
+expect_built :: proc(t: ^testing.T, name: string, data: []u8, built: bool, want: Error, loc := #caller_location) {
+	if testing.expectf(t, built, "%s: the fixture did not fit its storage", name, loc = loc) {
+		expect_scan(t, name, data, want, loc = loc)
+	}
+}
+
+@(private = "file")
+expect_frame :: proc(t: ^testing.T, name: string, chunks: string, want: Error, loc := #caller_location) {
+	frame_buf: [64]u8
+	out: [128]u8
+	frame, ok := frame_of(frame_buf[:], chunks)
+	data: []u8
+	if ok {
+		data, ok = animated_webp(out[:], frame)
+	}
+	expect_built(t, name, data, ok, want, loc = loc)
 }
 
 @(test)
 scan_webp_frames_need_an_image :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	defer free_all(context.temp_allocator)
-	empty := animated_webp(nil)
+	out: [128]u8
+	empty, built := animated_webp(out[:], nil)
 	testing.expect_value(t, len(empty), 38)
-	expect_scan(t, "empty frame", empty, .Malformed)
-	expect_scan(t, "short frame header", animated_webp(make([]u8, 15)), .Malformed)
-	expect_scan(t, "frame header alone", animated_webp(frame_of("")), .Malformed)
-	expect_scan(t, "no image chunk", animated_webp(frame_of("ALPH\x02\x00\x00\x00ab")), .Malformed)
-	expect_scan(t, "partial chunk header", animated_webp(frame_of("VP8L")), .Malformed)
-	expect_scan(t, "inner length past frame", animated_webp(frame_of("VP8L\x09\x00\x00\x00\x2f\x00\x00\x00\x00")), .Malformed)
-	expect_scan(t, "inner padding missing", animated_webp(frame_of("VP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00")), .Malformed)
-	expect_scan(t, "huge inner length", animated_webp(frame_of("VP8L\xff\xff\xff\xff\x2f\x00\x00\x00\x00")), .Malformed)
-	expect_scan(t, "short image", animated_webp(frame_of("VP8L\x04\x00\x00\x00\x2f\x00\x00\x00")), .Malformed)
-	expect_scan(t, "bad signature", animated_webp(frame_of("VP8L\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00")), .Malformed)
-	good := animated_webp(frame_of("ALPH\x01\x00\x00\x00a\x00VP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00"))
+	expect_built(t, "empty frame", empty, built, .Malformed)
+	short_frame: [15]u8
+	short, short_built := animated_webp(out[:], short_frame[:])
+	expect_built(t, "short frame header", short, short_built, .Malformed)
+	expect_frame(t, "frame header alone", "", .Malformed)
+	expect_frame(t, "no image chunk", "ALPH\x02\x00\x00\x00ab", .Malformed)
+	expect_frame(t, "partial chunk header", "VP8L", .Malformed)
+	expect_frame(t, "inner length past frame", "VP8L\x09\x00\x00\x00\x2f\x00\x00\x00\x00", .Malformed)
+	expect_frame(t, "inner padding missing", "VP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00", .Malformed)
+	expect_frame(t, "huge inner length", "VP8L\xff\xff\xff\xff\x2f\x00\x00\x00\x00", .Malformed)
+	expect_frame(t, "short image", "VP8L\x04\x00\x00\x00\x2f\x00\x00\x00", .Malformed)
+	expect_frame(t, "bad signature", "VP8L\x05\x00\x00\x00\x00\x00\x00\x00\x00\x00", .Malformed)
+	frame_buf: [64]u8
+	frame, frame_built := frame_of(frame_buf[:], "ALPH\x01\x00\x00\x00a\x00VP8L\x05\x00\x00\x00\x2f\x00\x00\x00\x00\x00")
+	good, good_built := animated_webp(out[:], frame)
+	if !testing.expect(t, frame_built && good_built, "good frame: the fixture did not fit its storage") {
+		return
+	}
 	s, e := scan(good)
 	testing.expect_value(t, e, Error.None)
 	testing.expect_value(t, [2]u32{s.width, s.height}, [2]u32{5, 3})
@@ -292,37 +356,134 @@ Tag_Entry :: struct {
 	value:     u32, // the inline field, or the offset of the array
 }
 
+// The entry list over caller storage: an entry that does not fit clears ok.
 @(private = "file")
-tags_tiff :: proc(big: bool, entries: []Tag_Entry) -> []u8 {
-	out := make([dynamic]u8)
-	put16 :: proc(out: ^[dynamic]u8, big: bool, v: u16) {
-		if big {append(out, u8(v >> 8), u8(v))} else {append(out, u8(v), u8(v >> 8))}
+Tag_List :: struct {
+	items: []Tag_Entry, // lifetime: the caller's array
+	count: int,
+	ok:    bool,
+}
+
+@(private = "file")
+add_tag :: proc(list: ^Tag_List, e: Tag_Entry) {
+	if !list.ok || list.count >= len(list.items) {
+		list.ok = false
+		return
 	}
-	put32 :: proc(out: ^[dynamic]u8, big: bool, v: u32) {
+	list.items[list.count] = e
+	list.count += 1
+}
+
+@(private = "file")
+tags_tiff :: proc(buf: []u8, big: bool, entries: []Tag_Entry) -> ([]u8, bool) {
+	w := Writer{buf, 0, true}
+	put16 :: proc(w: ^Writer, big: bool, v: u16) {
+		if big {put(w, u8(v >> 8), u8(v))} else {put(w, u8(v), u8(v >> 8))}
+	}
+	put32 :: proc(w: ^Writer, big: bool, v: u32) {
 		if big {
-			append(out, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v))
+			put(w, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v))
 		} else {
-			append(out, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
+			put(w, u8(v), u8(v >> 8), u8(v >> 16), u8(v >> 24))
 		}
 	}
-	append(&out, big ? "MM" : "II")
-	put16(&out, big, 42)
-	put32(&out, big, 8)
-	put16(&out, big, u16(len(entries)))
+	put_string(&w, big ? "MM" : "II")
+	put16(&w, big, 42)
+	put32(&w, big, 8)
+	put16(&w, big, u16(len(entries)))
 	for e in entries {
-		put16(&out, big, e.tag)
-		put16(&out, big, e.kind)
-		put32(&out, big, e.count)
+		put16(&w, big, e.tag)
+		put16(&w, big, e.kind)
+		put32(&w, big, e.count)
 		if e.kind == 3 && e.count <= 2 {
 			// Inline shorts fill the field from its start in the file's byte order.
-			put16(&out, big, u16(e.value))
-			put16(&out, big, u16(e.value))
+			put16(&w, big, u16(e.value))
+			put16(&w, big, u16(e.value))
 		} else {
-			put32(&out, big, e.value)
+			put32(&w, big, e.value)
 		}
 	}
-	put32(&out, big, 0)
-	return out[:]
+	put32(&w, big, 0)
+	return written(w)
+}
+
+// The geometry and the `good` pair, then whichever of the `other` pair is given.
+@(private = "file")
+pair_tiff :: proc(buf: []u8, storage: []Tag_Entry, big: bool, good, other: [2]u16, offset, size: Maybe(Tag_Entry)) -> ([]u8, bool) {
+	list := Tag_List{storage, 0, true}
+	add_tag(&list, {256, 4, 1, 2})
+	add_tag(&list, {257, 4, 1, 2})
+	add_tag(&list, {good[0], 4, 1, 0})
+	add_tag(&list, {good[1], 4, 1, 8})
+	if e, ok := offset.?; ok {
+		e.tag = other[0]
+		add_tag(&list, e)
+	}
+	if e, ok := size.?; ok {
+		e.tag = other[1]
+		add_tag(&list, e)
+	}
+	if !list.ok {
+		return nil, false
+	}
+	return tags_tiff(buf, big, list.items[:list.count])
+}
+
+// The scan verdict is only meaningful when the directory holds every declared entry: a
+// silently dropped pair would still scan cleanly.
+@(private = "file")
+expect_pair :: proc(t: ^testing.T, name: string, big: bool, good, other: [2]u16, offset, size: Maybe(Tag_Entry), want: Error, loc := #caller_location) {
+	out: [128]u8
+	storage: [6]Tag_Entry
+	data, built := pair_tiff(out[:], storage[:], big, good, other, offset, size)
+	if !testing.expectf(t, built, "%s: the fixture did not fit its storage", name, loc = loc) {
+		return
+	}
+	entries := 4
+	if _, ok := offset.?; ok {
+		entries += 1
+	}
+	if _, ok := size.?; ok {
+		entries += 1
+	}
+	count := int(data[8]) << 8 | int(data[9]) if big else int(data[9]) << 8 | int(data[8])
+	if !testing.expectf(t, count == entries && len(data) == 14 + 12 * entries, "%s: %d directory entries in %d bytes, want %d", name, count, len(data), entries, loc = loc) {
+		return
+	}
+	expect_scan(t, name, data, want, loc = loc)
+}
+
+@(test)
+scan_fixture_builders_refuse_exhausted_storage :: proc(t: ^testing.T) {
+	frame_buf: [20]u8
+	out: [128]u8
+	for n in 0 ..< len(frame_buf) {
+		data, built := frame_of(frame_buf[:n], "VP8L")
+		testing.expectf(t, !built && data == nil, "frame in %d bytes: %d bytes built", n, len(data))
+	}
+	frame, frame_built := frame_of(frame_buf[:], "VP8L")
+	testing.expect(t, frame_built && len(frame) == 20)
+	// 38 bytes of headers and the 20-byte frame.
+	for n in 0 ..< 58 {
+		data, built := animated_webp(out[:n], frame)
+		testing.expectf(t, !built && data == nil, "webp in %d bytes: %d bytes built", n, len(data))
+	}
+	webp, webp_built := animated_webp(out[:58], frame)
+	testing.expect(t, webp_built && len(webp) == 58)
+
+	storage: [6]Tag_Entry
+	pair := Tag_Entry{0, 4, 1, 0}
+	good, other := [2]u16{273, 279}, [2]u16{324, 325}
+	for n in 0 ..< len(storage) {
+		data, built := pair_tiff(out[:], storage[:n], false, good, other, pair, pair)
+		testing.expectf(t, !built && data == nil, "tiff with %d entry slots: %d bytes built", n, len(data))
+	}
+	for n in 0 ..< 86 {
+		data, built := pair_tiff(out[:n], storage[:], false, good, other, pair, pair)
+		testing.expectf(t, !built && data == nil, "tiff in %d bytes: %d bytes built", n, len(data))
+	}
+	tiff, tiff_built := pair_tiff(out[:86], storage[:], false, good, other, pair, pair)
+	testing.expect(t, tiff_built && len(tiff) == 86)
 }
 
 @(test)
@@ -335,28 +496,14 @@ scan_tiff_checks_every_declared_pair :: proc(t: ^testing.T) {
 			good := [2]u16{273, 279}
 			other := [2]u16{324, 325}
 			if reversed {good, other = other, good}
-			build :: proc(big: bool, good, other: [2]u16, offset, size: Maybe(Tag_Entry)) -> []u8 {
-				entries := make([dynamic]Tag_Entry)
-				append(&entries, Tag_Entry{256, 4, 1, 2}, Tag_Entry{257, 4, 1, 2})
-				append(&entries, Tag_Entry{good[0], 4, 1, 0}, Tag_Entry{good[1], 4, 1, 8})
-				if e, ok := offset.?; ok {
-					e.tag = other[0]
-					append(&entries, e)
-				}
-				if e, ok := size.?; ok {
-					e.tag = other[1]
-					append(&entries, e)
-				}
-				return tags_tiff(big, entries[:])
-			}
 			long :: proc(v: u32) -> Tag_Entry {return {0, 4, 1, v}}
-			expect_scan(t, "one family", build(big, good, other, nil, nil), .None)
-			expect_scan(t, "two good families", build(big, good, other, long(0), long(8)), .None)
-			expect_scan(t, "extent outside", build(big, good, other, long(1 << 20), long(8)), .Truncated)
-			expect_scan(t, "size outside", build(big, good, other, long(0), long(1 << 20)), .Truncated)
-			expect_scan(t, "offsets alone", build(big, good, other, long(0), nil), .Malformed)
-			expect_scan(t, "sizes alone", build(big, good, other, nil, long(8)), .Malformed)
-			expect_scan(t, "counts differ", build(big, good, other, long(0), Tag_Entry{0, 3, 2, 4}), .Malformed)
+			expect_pair(t, "one family", big, good, other, nil, nil, .None)
+			expect_pair(t, "two good families", big, good, other, long(0), long(8), .None)
+			expect_pair(t, "extent outside", big, good, other, long(1 << 20), long(8), .Truncated)
+			expect_pair(t, "size outside", big, good, other, long(0), long(1 << 20), .Truncated)
+			expect_pair(t, "offsets alone", big, good, other, long(0), nil, .Malformed)
+			expect_pair(t, "sizes alone", big, good, other, nil, long(8), .Malformed)
+			expect_pair(t, "counts differ", big, good, other, long(0), Tag_Entry{0, 3, 2, 4}, .Malformed)
 		}
 	}
 }

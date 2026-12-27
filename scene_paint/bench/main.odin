@@ -35,24 +35,29 @@ QUADS :: 33
 LABELS :: 8
 
 Fixture :: struct {
-	r:      metal.Renderer,
-	target: ^MTL.Texture,
-	scale:  f64,
-	pw, ph: int,
+	r:              metal.Renderer,
+	target:         ^MTL.Texture,
+	scale:          f64,
+	pw, ph:         int,
+	// Device identity recorded in every row (name and memory architecture), copied into fixed
+	// storage so it needs no allocation.
+	device_buf:     [160]u8,
+	device_len:     int,
+	device_unified: bool,
 }
 
 // Counted runs route every Odin allocation, including the painter's, through one tracking
 // allocator so warm-path allocations are counted at the allocator, not by an instrument.
 tracker: mem.Tracking_Allocator
 
-// Device identity recorded in every row (name and memory architecture), copied into fixed
-// storage so it needs no allocation.
-device_buf: [160]u8
-device_len: int
-device_unified: bool
+record_device :: proc(fx: ^Fixture, name: string, unified: bool) {
+	fx.device_len = copy(fx.device_buf[:], name)
+	fx.device_unified = unified
+}
 
-device_name :: proc() -> string {
-	return string(device_buf[:device_len])
+// The name borrows the fixture's storage.
+device_identity :: proc(fx: ^Fixture) -> (name: string, unified: bool) {
+	return string(fx.device_buf[:fx.device_len]), fx.device_unified
 }
 
 // Setup fault seam, set by setup_test.odin or GEKKO_SETUP_FAULT. A normal run leaves it .None.
@@ -76,8 +81,7 @@ fixture_init :: proc(fx: ^Fixture, scale: f64) -> bool {
 	}
 	{
 		NS.scoped_autoreleasepool()
-		device_len = copy(device_buf[:], fx.r.device->name()->odinString())
-		device_unified = bool(fx.r.device->hasUnifiedMemory())
+		record_device(fx, fx.r.device->name()->odinString(), bool(fx.r.device->hasUnifiedMemory()))
 	}
 	fx.scale = scale
 	fx.pw, fx.ph = int(LW * scale), int(LH * scale)
@@ -183,13 +187,14 @@ machine :: proc() -> string {
 	return "unknown"
 }
 
-report :: proc(kind, change: string, scale: f64, iters: int, v: []f64, cold_us: f64) {
+report :: proc(fx: ^Fixture, kind, change: string, scale: f64, iters: int, v: []f64, cold_us: f64) {
 	med, p95 := median_p95(v)
+	name, unified := device_identity(fx)
 	fmt.printfln(
 		`BENCH {{"machine":%q,"device":%q,"unified_memory":%t,"kind":%q,"scene":%q,"scale":%v,"width":%d,"height":%d,"quads":%d,"labels":%d,"iterations":%d,"median_us":%.2f,"p95_us":%.2f,"cold_first_us":%.2f}}`,
 		machine(),
-		device_name(),
-		device_unified,
+		name,
+		unified,
 		kind,
 		change,
 		scale,
@@ -279,14 +284,14 @@ run_scale :: proc(scale: f64, iters, warmup: int, texts: []string) -> bool {
 		expect_zero("draw Miss", c[.Miss])
 		expect_zero("draw Output_New", c[.Output_New])
 	}
-	report("draw", "unchanged", scale, iters, v, cold)
+	report(&fx, "draw", "unchanged", scale, iters, v, cold)
 
 	for i in 0 ..< iters {
 		labels[0].text = texts[i % len(texts)]
 		v[i], ok = draw_once(&fx, &dp, scene(&w, scale, &gen, labels[:]))
 		if !ok {return false}
 	}
-	report("draw", "changing_label", scale, iters, v, cold)
+	report(&fx, "draw", "changing_label", scale, iters, v, cold)
 
 	// ---- capture ----
 	make_labels(labels[:])
@@ -328,14 +333,14 @@ run_scale :: proc(scale: f64, iters, warmup: int, texts: []string) -> bool {
 			failed = true
 		}
 	}
-	report("capture", "unchanged", scale, iters, v, cold)
+	report(&fx, "capture", "unchanged", scale, iters, v, cold)
 
 	for i in 0 ..< iters {
 		labels[0].text = texts[i % len(texts)]
 		v[i], ok = capture_once(&cp, scene(&w, scale, &gen, labels[:]))
 		if !ok {return false}
 	}
-	report("capture", "changing_label", scale, iters, v, cold)
+	report(&fx, "capture", "changing_label", scale, iters, v, cold)
 	return true
 }
 

@@ -57,6 +57,9 @@ TEST_DEFINES = [
     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
     "-define:ODIN_TEST_THREADS=1",
 ]
+# The offscreen fixture's own setup tests; the fixture is a program, so it is built without hooks.
+SETUP_TESTS = ["main.partial_setup_releases_the_renderer_once", "main.complete_setup_releases_the_renderer_once"]
+SETUP_DEFINES = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 RANDOM_TRACES = 32
 RANDOM_STEPS = 40
 RANDOM_SEED = 42
@@ -850,6 +853,16 @@ def check_test_log(log, expected, label):
         raise Gate(f"{label}: failing tests")
 
 
+def gate_setup_tests(h):
+    """Partial and complete setup of the offscreen fixture: one test binary per mode."""
+    for mode in MODES:
+        binary = h.build(f"build-setup-{mode}", "quad_store/consumer_runner", test=True, mode=mode,
+                         defines=SETUP_DEFINES, flags=["-vet"])
+        log = h.tests(f"setup-{mode}", binary, SETUP_TESTS)
+        check_test_log(log, len(SETUP_TESTS), f"setup-{mode}")
+        h.coverage[f"setup_tests_{mode}"] = len(SETUP_TESTS)
+
+
 def gate_normal_builds(h):
     for mode in MODES:
         obj = fresh(h.evidence / "bin" / f"quad_store-{mode}.o")
@@ -1182,6 +1195,7 @@ def main():
             [("builds", lambda: gate_normal_builds(h)), ("proof", lambda: gate_proof(h)),
              ("quint", lambda: gate_quint(h))])
         rows = gen_cases()
+        gate_setup_tests(h)
         gate_tests_and_replay(h, manifest, oracle, oracle_lines, rows, traces)  # baseline must pass first
         gate_controls(h, manifest, oracle, traces)
         for rel, digest in pinned.items():

@@ -214,11 +214,11 @@ probe_proc :: proc(
 		case .Nil_Block:
 			return nil, .None
 		case .Short:
-			buf, err := p.inner.procedure(p.inner.data, mode, size, alignment, old_memory, old_size, loc)
-			if err != .None || len(buf) < 1 {
-				return nil, err
+			// The backing request is the short view itself, so the reader's sized free matches it.
+			if size < 2 {
+				return nil, .None
 			}
-			return buf[:len(buf) - 1], .None
+			return p.inner.procedure(p.inner.data, mode, size - 1, alignment, old_memory, old_size, loc)
 		}
 	}
 	return p.inner.procedure(p.inner.data, mode, size, alignment, old_memory, old_size, loc)
@@ -632,10 +632,20 @@ case_allocation :: proc(b: ^NS.Object) {
 	d, p, e = pb.read_text(a)
 	expect(e == .Allocation && !p && d == nil, "nil block with no error: %v", e)
 	expect(pa.calls == 1, "nil block calls %d", pa.calls)
+	// The witness under the probe: the backing request is the short view, and it comes back
+	// once with that size.
+	check := Size_Check{inner = context.allocator}
 	a = probe_allocator(&pa, .Short)
+	pa.inner = {procedure = size_check_proc, data = &check} // lifetime: check and pa outlive a, in this proc
 	d, p, e = pb.read_text(a)
 	expect(e == .Allocation && !p && d == nil, "short block: %v", e)
 	expect(pa.calls == 1, "short block calls %d", pa.calls)
+	short_size := len("日本語") - 1
+	expect(check.allocs == 1 && check.size == short_size, "short block: %d backing requests, the last of %d bytes",
+	       check.allocs, check.size)
+	expect(check.releases == 1 && check.size_errors == 0 && check.pointer_errors == 0 && check.ptr == nil,
+	       "short block: %d sized releases, %d size errors, %d pointer errors, live %v", check.releases,
+	       check.size_errors, check.pointer_errors, check.ptr != nil)
 	expect(outstanding() == base, "short block leaked: %d bytes", outstanding() - base)
 
 	// Absence and emptiness never consult the allocator, even a missing one.

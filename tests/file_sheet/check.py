@@ -25,7 +25,8 @@ Gates, in order (missing evidence is a failure, never a skip):
                 one process each, each selected mode, with a private HOME and TMPDIR
   controls      one changed Lean conclusion, an extra observer release in the Lean poll, a mutated production decision seen by the Lean comparison,
                 a changed expected decision and a corrupted ITF trace must each fail for their reason
-  shared        scripts/test_gate_verdicts.py and the headless dialogs driver, with its own result
+  shared        scripts/test_gate_verdicts.py, test_limits.py (every child limit at least 1,800 s) and
+                the headless dialogs driver, with its own result
 
 Not automated (disclosed boundary): the real NSOpenPanel sheet presentation, visual filtering by
 extension and the timing of a system dismissal. Nothing here shows a window, starts an
@@ -65,8 +66,10 @@ MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEM
 SCENARIOS = ["validation", "worker", "lifecycle", "responses", "owners", "setup_failures", "inline",
              "duplicates", "cancel_reentry", "parent_close", "urls", "exhaustion", "real_urls",
              "real_observer"]
-FIXTURE_TIMEOUT = 90
-OTHER_TIMEOUT = 600
+# Process limits for child commands; behaviour deadlines live inside the fixtures.
+FIXTURE_TIMEOUT = 1800
+CONSUMER_TIMEOUT = 1800
+OTHER_TIMEOUT = 1800
 QUINT_SEED = 20261221
 QUINT_TRACES = 100
 QUINT_STEPS = 20
@@ -340,7 +343,7 @@ def gate_production(h):
         for lib in linked_libraries(out):
             if not (lib.startswith("/usr/lib/") or lib.startswith("/System/Library/")):
                 raise Gate(f"production consumer ({mode}) links a non-system library: {lib}")
-        h.run(f"consumer-smoke-{mode}", [str(out), "--smoke"], env=h.fixture_env, timeout=60)
+        h.run(f"consumer-smoke-{mode}", [str(out), "--smoke"], env=h.fixture_env, timeout=CONSUMER_TIMEOUT)
     h.run("hooks-compile-with-define", ["odin", "check", "tests/file_sheet/negative", "-vet", HOOKS])
     out, err = h.run("hooks-absent-without-define", ["odin", "check", "tests/file_sheet/negative", "-vet"], expect_fail=True)
     gate_verdicts.hooks_absent(h.last_exit, out + err, "tests/file_sheet/negative/main.odin", 11, "fs",
@@ -664,6 +667,7 @@ def gate_shared(h):
     """The shared verdicts refuse their faults, and the dialogs contract, replay and controls pass
     headless. The dialogs driver keeps its own evidence and result."""
     h.run("gate-verdicts", [sys.executable, "-B", "scripts/test_gate_verdicts.py"])
+    h.run("child-limits", [sys.executable, "-B", "tests/file_sheet/test_limits.py"])
     out, _ = h.run("dialogs-headless", [sys.executable, "-B", "tests/dialogs/check.py", "--headless"],
                    timeout=1800)
     if not re.search(r"^PASS evidence=\S+ log=\.raven/dialogs-headless-check\.log$", out, re.M):

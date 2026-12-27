@@ -7,6 +7,7 @@ package gekko_images
 // target are real.
 
 import "base:intrinsics"
+import "core:fmt"
 import "core:log"
 import "core:mem"
 import "core:testing"
@@ -117,17 +118,140 @@ Method :: struct {
 	types: cstring,
 }
 
+// Refuses the nth method install or the nth +new, counting from one, and counts what the
+// fixture did.
 @(private = "file")
-make_class :: proc(name: cstring, methods: []Method) -> ObjC.Class {
+Probe :: struct {
+	refuse_install, refuse_new: int,
+	installs, news:             int,
+	releases, disposed:         int,
+}
+
+@(private = "file")
+make_class :: proc(p: ^Probe, name: cstring, methods: []Method) -> ObjC.Class {
 	cls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSObject"), name, 0)
 	if cls == nil {
 		return nil
 	}
 	for m in methods {
-		ObjC.class_addMethod(cls, ObjC.sel_registerName(m.name), auto_cast m.imp, m.types)
+		p.installs += 1
+		installed: ObjC.BOOL
+		if p.installs != p.refuse_install {
+			installed = ObjC.class_addMethod(cls, ObjC.sel_registerName(m.name), auto_cast m.imp, m.types)
+		}
+		if !installed {
+			ObjC.objc_disposeClassPair(cls) // never registered
+			p.disposed += 1
+			return nil
+		}
 	}
 	ObjC.objc_registerClassPair(cls)
 	return cls
+}
+
+@(private = "file")
+new_object :: proc(p: ^Probe, cls: ObjC.Class) -> ^NS.Object {
+	p.news += 1
+	if p.news == p.refuse_new {
+		return nil
+	}
+	return intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
+}
+
+// The counting sources and the recording encoder. fixture_destroy releases what was taken.
+@(private = "file")
+Fixture :: struct {
+	first, second, encoder: ^NS.Object,
+}
+
+@(private = "file")
+fixture_destroy :: proc(p: ^Probe, f: ^Fixture) {
+	for object in ([3]^NS.Object{f.first, f.second, f.encoder}) {
+		if object != nil {
+			intrinsics.objc_send(nil, object, "release")
+			p.releases += 1
+		}
+	}
+	f^ = {}
+}
+
+@(private = "file")
+fixture_build :: proc(p: ^Probe, f: ^Fixture, texture_name, encoder_name: cstring) -> bool {
+	texture_class := make_class(
+		p,
+		texture_name,
+		{
+			{"device", rawptr(fake_device), "@@:"},
+			{"width", rawptr(fake_dimension), "Q@:"},
+			{"height", rawptr(fake_dimension), "Q@:"},
+			{"textureType", rawptr(fake_type), "Q@:"},
+			{"sampleCount", rawptr(fake_samples), "Q@:"},
+			{"storageMode", rawptr(fake_storage), "Q@:"},
+			{"pixelFormat", rawptr(fake_format), "Q@:"},
+			{"usage", rawptr(fake_usage), "Q@:"},
+			{"isFramebufferOnly", rawptr(fake_framebuffer_only), "B@:"},
+		},
+	)
+	if texture_class == nil {
+		return false
+	}
+	encoder_class := make_class(
+		p,
+		encoder_name,
+		{
+			{"device", rawptr(fake_encoder_device), "@@:"},
+			{"setRenderPipelineState:", rawptr(fake_set_pipeline), "v@:@"},
+			{"setFragmentTexture:atIndex:", rawptr(fake_set_texture), "v@:@Q"},
+			{"setScissorRect:", rawptr(fake_set_scissor), "v@:{?=QQQQ}"},
+			{"setVertexBytes:length:atIndex:", rawptr(fake_set_bytes), "v@:^vQQ"},
+			{"drawPrimitives:vertexStart:vertexCount:instanceCount:", rawptr(fake_draw), "v@:QQQQ"},
+		},
+	)
+	if encoder_class == nil {
+		return false
+	}
+	// Each instance is owned by f as soon as it exists, so the caller's destroy releases it.
+	if f.first = new_object(p, texture_class); f.first == nil {
+		return false
+	}
+	if f.second = new_object(p, texture_class); f.second == nil {
+		return false
+	}
+	f.encoder = new_object(p, encoder_class)
+	return f.encoder != nil
+}
+
+@(private = "file")
+INSTALLS :: 15
+
+@(test)
+test_fixture_refusals_register_nothing_and_leak_nothing :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for nth in 1 ..= INSTALLS {
+		p := Probe{refuse_install = nth}
+		texture_name := fmt.ctprintf("GekkoRefusedTexture%d", nth)
+		encoder_name := fmt.ctprintf("GekkoRefusedEncoder%d", nth)
+		f: Fixture
+		built := fixture_build(&p, &f, texture_name, encoder_name)
+		testing.expectf(t, !built, "install %d refused: the fixture was built", nth)
+		refused := texture_name if nth <= 9 else encoder_name
+		testing.expectf(t, ObjC.objc_lookUpClass(refused) == nil, "install %d refused: %s is registered", nth, refused)
+		testing.expectf(t, p.news == 0 && p.disposed == 1, "install %d refused: %d instances asked, %d pairs disposed", nth, p.news, p.disposed)
+		fixture_destroy(&p, &f)
+	}
+	for nth in 1 ..= 3 {
+		p := Probe{refuse_new = nth}
+		f: Fixture
+		built := fixture_build(&p, &f, fmt.ctprintf("GekkoShortTexture%d", nth), fmt.ctprintf("GekkoShortEncoder%d", nth))
+		testing.expectf(t, !built, "new %d refused: the fixture was built", nth)
+		fixture_destroy(&p, &f)
+		testing.expectf(t, p.releases == nth - 1, "new %d refused: %d released, %d taken", nth, p.releases, nth - 1)
+	}
+	p: Probe
+	f: Fixture
+	testing.expect(t, fixture_build(&p, &f, "GekkoCleanTexture", "GekkoCleanEncoder"))
+	fixture_destroy(&p, &f)
+	testing.expect_value(t, [4]int{p.installs, p.news, p.releases, p.disposed}, [4]int{INSTALLS, 3, 3, 0})
 }
 
 @(test)
@@ -157,46 +281,14 @@ test_emission_queries_each_source_once :: proc(t: ^testing.T) {
 	}
 	defer target->release()
 
-	texture_class := make_class(
-		"GekkoCountingTexture",
-		{
-			{"device", rawptr(fake_device), "@@:"},
-			{"width", rawptr(fake_dimension), "Q@:"},
-			{"height", rawptr(fake_dimension), "Q@:"},
-			{"textureType", rawptr(fake_type), "Q@:"},
-			{"sampleCount", rawptr(fake_samples), "Q@:"},
-			{"storageMode", rawptr(fake_storage), "Q@:"},
-			{"pixelFormat", rawptr(fake_format), "Q@:"},
-			{"usage", rawptr(fake_usage), "Q@:"},
-			{"isFramebufferOnly", rawptr(fake_framebuffer_only), "B@:"},
-		},
-	)
-	encoder_class := make_class(
-		"GekkoRecordingEncoder",
-		{
-			{"device", rawptr(fake_encoder_device), "@@:"},
-			{"setRenderPipelineState:", rawptr(fake_set_pipeline), "v@:@"},
-			{"setFragmentTexture:atIndex:", rawptr(fake_set_texture), "v@:@Q"},
-			{"setScissorRect:", rawptr(fake_set_scissor), "v@:{?=QQQQ}"},
-			{"setVertexBytes:length:atIndex:", rawptr(fake_set_bytes), "v@:^vQQ"},
-			{"drawPrimitives:vertexStart:vertexCount:instanceCount:", rawptr(fake_draw), "v@:QQQQ"},
-		},
-	)
-	if !testing.expect(t, texture_class != nil && encoder_class != nil, "classes") {
+	probe: Probe
+	fixture: Fixture
+	// Registered on the empty owner: a failed build releases whatever it took.
+	defer fixture_destroy(&probe, &fixture)
+	if !testing.expect(t, fixture_build(&probe, &fixture, "GekkoCountingTexture", "GekkoRecordingEncoder"), "fixture") {
 		return
 	}
-	new_object :: proc(cls: ObjC.Class) -> ^NS.Object {
-		return intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "new")
-	}
-	first := new_object(texture_class)
-	second := new_object(texture_class)
-	encoder := new_object(encoder_class)
-	if !testing.expect(t, first != nil && second != nil && encoder != nil, "instances") {
-		return
-	}
-	defer intrinsics.objc_send(nil, first, "release")
-	defer intrinsics.objc_send(nil, second, "release")
-	defer intrinsics.objc_send(nil, encoder, "release")
+	first, second, encoder := fixture.first, fixture.second, fixture.encoder
 
 	// Pairs of the same texture, then the other; every third entry is a miss.
 	draws: [1024]Draw

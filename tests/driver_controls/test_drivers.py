@@ -578,7 +578,8 @@ class SceneLane(unittest.TestCase):
 
         patches = {"Harness": Fake, "sha256": lambda p: "same"}
         for name in ("gate_tools", "check_hygiene", "odin_root", "gate_builds", "gate_tests_and_replay",
-                     "gate_bench", "bench", "gate_controls", "gate_smoke", "smoke", "run_smoke", "gate_smoke_and_bench"):
+                     "gate_bench", "bench", "gate_controls", "gate_smoke", "smoke", "run_smoke", "gate_smoke_and_bench",
+                     "gate_setup_tests"):
             if hasattr(scene, name):
                 patches[name] = stage(name)
         patches["gate_proof"] = stage("gate_proof")
@@ -633,7 +634,7 @@ class SceneLane(unittest.TestCase):
 
         stages = {name: (lambda *a, **k: None) for name in
                   ("gate_tools", "check_hygiene", "odin_root", "gate_proof", "gate_quint", "gate_builds",
-                   "gate_tests_and_replay", "gate_controls", "gate_smoke")}
+                   "gate_tests_and_replay", "gate_controls", "gate_smoke", "gate_setup_tests")}
         with mock.patch.multiple(scene, create=True, LOG_INDEX=headless_index, SMOKE_INDEX=smoke_index,
                                  gate_bench=bench, stdout_is_index=lambda *a: False, **stages), \
                 mock.patch.object(scene.Harness, "run", run), mock.patch.object(subprocess, "run", tool), \
