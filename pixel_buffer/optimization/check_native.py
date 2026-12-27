@@ -24,6 +24,11 @@ from check_common import (
     sha,
 )
 
+for folder in (ROOT / "scripts", ROOT / "pixel_buffer"):
+    sys.path.append(str(folder))
+import gate_verdicts  # noqa: E402
+import inventory  # noqa: E402
+
 PARENT_PRIVATE_NAMES = [
     "CVPixelBufferGetWidth", "CFRelease", "CVMetalTextureCacheCreate", "IOSurfaceGetID",
     "Native", "Lease", "Fault_Plan", "faults", "make_pipelines", "SHADER_SOURCE", "totals",
@@ -127,11 +132,6 @@ CLOSURES = {
 }
 
 
-def declared_tests(pkg_rel):
-    """Count standalone @(test) declarations in the package's own *_test.odin files."""
-    return sum(len(re.findall(r"^@\(test\)\s*$", p.read_text(), re.M)) for p in (ROOT / pkg_rel).glob("*_test.odin"))
-
-
 def static_audit():
     """Verify build tags, required test declarations, and production non-test import boundaries."""
     for path in sorted(PKG.rglob("*.odin")):
@@ -187,17 +187,14 @@ def static_audit():
 def audit_odin_test_output(text, pkg_rel, mode):
     require(not re.search(r"leaked|bad free|incorrect free", text, re.I),
             f"{pkg_rel}-{mode}: allocation leak or bad free reported")
-    m = re.search(r"Finished (\d+) tests?\b", text)
-    declared = declared_tests(pkg_rel)
-    require(
-        m is not None and "All tests were successful" in text and not re.search(r"\b\d+ tests? failed\b", text),
-        f"{pkg_rel}-{mode}: missing 'All tests were successful' summary",
-    )
-    require(int(m.group(1)) == declared,
-            f"{pkg_rel}-{mode}: ran {m.group(1)} tests, declared {declared}")
+    _, names = inventory.functional_tests(ROOT, pkg_rel)
+    require(inventory.completed(text, names) and not re.search(r"\b\d+ tests? failed\b", text),
+            f"{pkg_rel}-{mode}: missing success summary")
+    gate_verdicts.tests_ran(text, names)
+    require(not inventory.BENCHMARK_OUTPUT.search(text), f"{pkg_rel}-{mode}: a benchmark ran")
     if pkg_rel == "pixel_buffer":
         check_validation_output(text, f"test-pixel_buffer-{mode}", require_debug=True)
-    return int(m.group(1))
+    return len(names)
 
 
 def check_packages(evidence):
@@ -220,6 +217,7 @@ def check_packages(evidence):
                         "-define:ODIN_TEST_THREADS=1",
                         "-define:ODIN_TEST_FANCY=false",
                         "-define:ODIN_TEST_TRACK_MEMORY=true",
+                        "--", inventory.selection(*inventory.functional_tests(ROOT, pkg_rel)),
                     ],
                     env=NATIVE_ENV,
                     timeout=1800,

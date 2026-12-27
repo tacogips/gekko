@@ -152,11 +152,17 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/draw_helpers/check.py"
 
 [tasks."verify:motion"]
-description = "Verify the frame clock, the reduce-motion setting and the visibility sample: vet output, tests, native scenarios on a nonactivating window and mutation controls"
+description = "Verify the frame clock, the reduce-motion setting and the visibility sample without a window: vet output, tests, selected window cases and mutation controls"
 depends = ["build:raven"]
-wait_for = ["verify:draw-helpers", "verify:window-capture"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/motion/check.py"
+
+[tasks."smoke:motion"]
+description = "Run the frame clock's native scenarios and window controls on a nonactivating window (shows a window)"
+depends = ["build:raven", "verify:motion"]
+wait_for = ["verify:draw-helpers", "verify:window-capture"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/motion/check.py --smoke"
 
 [tasks."verify:consumer-gaps"]
 description = "Verify that a consumer with its own Raven can import every public package, accessibility groups and text, line fitting with one font, and a given image orientation, with mutation controls"
@@ -164,19 +170,19 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
-# The caret verifier invokes test:text. Run it after the other Raven users finish.
-run = "mise run verify:window-text"
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
-depends = ["build:raven"]
+depends = ["build:raven", "test:text"]
+# Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
   "python -B .riela/workflows/caret-boundaries/test_verify.py",
   "python -B scripts/check_media.py window-fixture",
-  "python -B scripts/check_media.py caret-boundaries",
+  "python -B scripts/check_media.py caret-boundaries --text-tested",
 ]
 
 [tasks."test:ui"]
@@ -394,6 +400,8 @@ out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/test"
 # Scripted setter and cleanup failures of the spawn-attribute owner.
 odin test spawn_attrs -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/spawn-test"
+# What `window` keeps to itself stays unreachable from an external importer.
+python -B tests/imports/check_hidden.py "$out"
 '''
 
 [tasks."bench:quad-pair"]

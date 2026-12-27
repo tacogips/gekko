@@ -117,6 +117,7 @@ fake_of :: proc(b: ^Backend) -> ^Fake {
 fake_backend :: proc(owner: ^Fake) -> Backend {
 	return Backend {
 		data = owner,
+		fake = true,
 		preflight = proc(b: ^Backend) -> Failure {
 			f := fake_of(b)
 			fake_note(f, .Preflight)
@@ -245,9 +246,9 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			fake_note(f, .Frame_Commit)
 			switch f.complete_on_commit {
 			case 1:
-				gpu_record(&w.gpu, true, "")
+				fake_complete(w, true)
 			case 2:
-				gpu_record(&w.gpu, false, "fake GPU error")
+				fake_complete(w, false)
 			}
 		},
 		frame_abandon = proc(b: ^Backend, w: ^Window) {
@@ -297,6 +298,7 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 
 // Pops the exact held prefix in reverse, counting disconnects, closes
 // and releases independently per token.
+@(private)
 fake_pop_tokens :: proc(f: ^Fake, w: ^Window) {
 	for w.native_state.n_tokens > 0 {
 		w.native_state.n_tokens -= 1
@@ -312,8 +314,11 @@ fake_pop_tokens :: proc(f: ^Fake, w: ^Window) {
 	}
 }
 
-// Completes one outstanding submission as the Metal completion thread would.
+// Completes one outstanding submission as the Metal completion thread would. Only a window
+// a fake backend owns is credited, so a call on a native window changes nothing.
 fake_complete :: proc(w: ^Window, ok: bool) {
+	// Read before the record, whose `finished` increment is the last access to `w`.
+	if w == nil || w.b == nil || !w.b.fake {return}
 	gpu_record(&w.gpu, ok, "" if ok else "fake GPU error")
 }
 

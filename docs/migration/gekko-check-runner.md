@@ -129,7 +129,7 @@ store_gib = 6
 [tasks."verify:copy-stalls"]
 exclusive = ["machine"]           # paired timing samples
 [tasks."verify:window-text"]
-exclusive = ["screen", "checkout"]  # runs `mise run test:text`, which rebuilds .raven/raven
+exclusive = ["screen", "checkout"]  # proofs and controls on a quiet checkout; test:text is a dependency
 [tasks."verify:packages"]
 reads = ["."]                     # scans the whole tree
 [tasks."test:layout"]
@@ -145,7 +145,7 @@ Resources: `screen` and any other name are machine-wide locks. `machine` drains 
 
 Set `screen` on every task that runs a window through `window/backend.odin:671` or `:675`, or puts
 an item in the menu bar. Start with `test:window`, `verify:resident-window`, `verify:window-capture`,
-`verify:window-retirement`, `verify:window-backdrop`, `verify:draw-helpers` and `verify:motion`.
+`verify:window-retirement`, `verify:window-backdrop`, `verify:draw-helpers` and `smoke:motion` (`verify:motion` shows no window).
 Remove one, or leave another out, only after reading its native entry point. `test:triangles` and
 `verify:text-emphasis` import no window package.
 `test:scene-paint` and `test:status-item` take the lock only around their native runs (4.3).

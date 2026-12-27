@@ -282,6 +282,7 @@ Frame_Deferral :: enum u8 {
 // replay implements the same procedures and records an ordered ledger.
 Backend :: struct {
 	data:         rawptr,
+	fake:         bool, // set by fake_backend; a copy of that backend keeps it
 	preflight:    proc(b: ^Backend) -> Failure, // main thread, no running loop; before acquisition
 	acquire:      proc(b: ^Backend, w: ^Window, slot: Slot) -> bool,
 	release:      proc(b: ^Backend, w: ^Window, slot: Slot),

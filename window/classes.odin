@@ -46,6 +46,7 @@ registered_class_count :: proc() -> int {
 
 // ---- instance slot ----------------------------------------------------------
 
+@(private)
 slot_for :: proc "contextless" (obj: rawptr, name: cstring) -> ^^Window {
 	if obj == nil {
 		return nil
@@ -79,6 +80,7 @@ bound_window :: proc "contextless" (view: rawptr) -> ^Window {
 	return w
 }
 
+@(private)
 bind_view :: proc(view: rawptr, w: ^Window) -> bool {
 	slot := slot_for(view, VIEW_IVAR)
 	if slot == nil || slot^ != nil {
@@ -88,6 +90,7 @@ bind_view :: proc(view: rawptr, w: ^Window) -> bool {
 	return true
 }
 
+@(private)
 unbind_view :: proc(view: rawptr) {
 	if slot := slot_for(view, VIEW_IVAR); slot != nil {
 		slot^ = nil
@@ -98,6 +101,7 @@ unbind_view :: proc(view: rawptr) {
 
 // Builds one view class (not cached). The pair is disposed on any failure, so only a
 // complete class is ever registered.
+@(private)
 build_view_class :: proc(mode: Key_Mode, installer: Class_Installer, name: cstring) -> (cls: NS.Class, err: Class_Error) {
 	super := intrinsics.objc_find_class("MTKView")
 	c := ObjC.objc_allocateClassPair(super, name, 0)
@@ -147,6 +151,7 @@ build_view_class :: proc(mode: Key_Mode, installer: Class_Installer, name: cstri
 }
 
 // The installer must provide both responder methods locally and the protocol.
+@(private)
 verify_text_client :: proc(cls, super: NS.Class) -> bool {
 	for name in ([2]cstring{"keyDown:", "acceptsFirstResponder"}) {
 		sel := ObjC.sel_registerName(name)
@@ -164,6 +169,7 @@ verify_text_client :: proc(cls, super: NS.Class) -> bool {
 }
 
 // The cached class for (mode, installer), building and registering it on first use.
+@(private)
 view_class_for :: proc(mode: Key_Mode, installer: Class_Installer) -> (NS.Class, Class_Error) {
 	for i in 0 ..< g_class_count {
 		e := g_classes[i]
@@ -208,10 +214,12 @@ g_alpha_count: int
 @(private = "file")
 g_alpha_serial: int
 
+@(private)
 imp_is_opaque_false :: proc "c" (self: ^NS.Object, _: NS.SEL) -> bool {
 	return false
 }
 
+@(private)
 build_alpha_view_class :: proc(base: NS.Class, mode: Key_Mode, name: cstring) -> (cls: NS.Class, err: Class_Error) {
 	if base == nil {return nil, .Alloc}
 	c := ObjC.objc_allocateClassPair(base, name, 0)
@@ -249,6 +257,7 @@ build_alpha_view_class :: proc(base: NS.Class, mode: Key_Mode, name: cstring) ->
 // The cached alpha-capable subclass for (mode, installer, base), built and
 // registered once on the main thread. Only successful classes are cached
 // and a registered class is never disposed.
+@(private)
 alpha_view_class_for :: proc(base: NS.Class, mode: Key_Mode, installer: Class_Installer) -> (NS.Class, Class_Error) {
 	for i in 0 ..< g_alpha_count {
 		e := g_alpha_classes[i]
@@ -271,6 +280,7 @@ alpha_view_class_for :: proc(base: NS.Class, mode: Key_Mode, installer: Class_In
 }
 
 // Reusable NSObject delegate class with a per-instance session slot.
+@(private)
 window_delegate_class :: proc() -> NS.Class {
 	if g_delegate_class != nil {
 		return g_delegate_class
@@ -313,6 +323,7 @@ window_delegate_class :: proc() -> NS.Class {
 
 // ---- delegate implementations -------------------------------------------------
 
+@(private)
 delegate_window :: proc "contextless" (self: rawptr) -> ^Window {
 	slot := slot_for(self, DELEGATE_IVAR)
 	if slot == nil || slot^ == nil {
@@ -329,10 +340,12 @@ delegate_window :: proc "contextless" (self: rawptr) -> ^Window {
 
 // True when the notification names the window this session owns. Called inside the
 // callback's autorelease pool.
+@(private)
 note_is_window :: proc(w: ^Window, note: ^NS.Notification) -> bool {
 	return note != nil && w.native_state.window != nil && rawptr(note->object()) == rawptr(w.native_state.window)
 }
 
+@(private)
 imp_will_close :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -350,6 +363,7 @@ imp_will_close :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification)
 	window_native_closed(w)
 }
 
+@(private)
 imp_did_become_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -367,6 +381,7 @@ imp_did_become_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notificat
 	focus_sync(w)
 }
 
+@(private)
 imp_did_resign_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -384,6 +399,7 @@ imp_did_resign_key :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notificat
 	focus_sync(w)
 }
 
+@(private)
 imp_occlusion :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -403,6 +419,7 @@ imp_occlusion :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) 
 	window_frame_clock_sync(w)
 }
 
+@(private)
 imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	context = runtime.default_context()
 	if note == nil {
@@ -425,6 +442,7 @@ imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 
 // Effective focus is the window being key and the view being first responder.
 // Re-reads both from the native objects, so repeated notifications deduplicate.
+@(private)
 focus_sync :: proc(w: ^Window) {
 	ns := &w.native_state
 	if ns.window == nil || ns.view == nil {
@@ -435,6 +453,7 @@ focus_sync :: proc(w: ^Window) {
 	focus_apply(w, key, responder)
 }
 
+@(private)
 focus_apply :: proc(w: ^Window, key, responder: bool) {
 	if !deliverable(w) {
 		return
@@ -458,6 +477,7 @@ event_point :: proc(view: ^MTK.View, event: ^AK.Event) -> (x, y: f64, ok: bool) 
 	return to_top_left(f64(p.x), f64(p.y), f64(b.origin.x), f64(b.origin.y), f64(b.size.width), f64(b.size.height))
 }
 
+@(private)
 deliver_mouse :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) {
 	w := bound_window(self)
 	if w == nil || event == nil {
@@ -469,6 +489,7 @@ deliver_mouse :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) {
 	if ok {window_deliver_pointer(w, p)}
 }
 
+@(private)
 read_pointer :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) -> (Pointer, bool) {
 	x, y, ok := event_point(self, event)
 	if !ok {
@@ -482,6 +503,7 @@ read_pointer :: proc(self: ^MTK.View, event: ^AK.Event, kind: Pointer_Kind) -> (
 	return p, true
 }
 
+@(private)
 imp_accepts_first_mouse :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) -> bool {
 	context = runtime.default_context()
 	w := bound_window(self)
@@ -493,31 +515,38 @@ imp_accepts_first_mouse :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Even
 	return w.hooks.first_mouse(w,w.user,x,y) && deliverable(w)
 }
 
+@(private)
 imp_mouse_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Down)
 }
+@(private)
 imp_mouse_dragged :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Drag)
 }
+@(private)
 imp_mouse_up :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Up)
 }
+@(private)
 imp_mouse_moved :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Move)
 }
+@(private)
 imp_mouse_entered :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Enter)
 }
+@(private)
 imp_mouse_exited :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_mouse(self, event, .Leave)
 }
 
+@(private)
 imp_scroll_wheel :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	w := bound_window(self)
@@ -546,6 +575,7 @@ imp_scroll_wheel :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	window_deliver_scroll(w, s)
 }
 
+@(private)
 deliver_key :: proc(self: ^MTK.View, event: ^AK.Event, kind: Key_Kind) -> (consumed: bool, delivered: bool) {
 	w := bound_window(self)
 	if w == nil || event == nil {
@@ -567,6 +597,7 @@ deliver_key :: proc(self: ^MTK.View, event: ^AK.Event, kind: Key_Kind) -> (consu
 	return window_deliver_key(w, k)
 }
 
+@(private)
 imp_key_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	consumed, delivered := deliver_key(self, event, .Down)
@@ -577,6 +608,7 @@ imp_key_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	}
 }
 
+@(private)
 imp_key_up :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	consumed, delivered := deliver_key(self, event, .Up)
@@ -587,6 +619,7 @@ imp_key_up :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	}
 }
 
+@(private)
 imp_flags_changed :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	consumed, delivered := deliver_key(self, event, .Flags_Changed)
@@ -597,10 +630,12 @@ imp_flags_changed :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
 	}
 }
 
+@(private)
 imp_accepts_first_responder :: proc "c" (self: ^MTK.View, _: NS.SEL) -> bool {
 	return true
 }
 
+@(private)
 imp_become_first_responder :: proc "c" (self: ^MTK.View, _: NS.SEL) -> bool {
 	context = runtime.default_context()
 	if w := bound_window(self); w != nil && w.native_state.window != nil {
@@ -611,6 +646,7 @@ imp_become_first_responder :: proc "c" (self: ^MTK.View, _: NS.SEL) -> bool {
 	return true
 }
 
+@(private)
 imp_resign_first_responder :: proc "c" (self: ^MTK.View, _: NS.SEL) -> bool {
 	context = runtime.default_context()
 	if w := bound_window(self); w != nil && w.native_state.window != nil {

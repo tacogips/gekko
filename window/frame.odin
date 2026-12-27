@@ -35,6 +35,7 @@ counter_inc :: proc(p: ^u32) -> bool {
 // Records one finished command buffer. Completed counts as success; any other status
 // is a failure whose first diagnostic is claimed atomically. `finished` is the last
 // shared access, which teardown waits for. Safe from any thread.
+@(private)
 gpu_record :: proc "contextless" (s: ^Gpu_Stats, ok: bool, text: string) {
 	if ok {
 		intrinsics.atomic_add(&s.completed, 1)

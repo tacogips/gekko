@@ -122,7 +122,7 @@ class Stub:
             if argv[1] == "build":
                 digest, pristine, _, package, _ = self.compile(argv, cwd)
                 if not pristine and "-vet" in argv and "-build-mode:test" in argv and \
-                        not any(a.startswith("-define:") for a in argv):
+                        self.module.__file__.endswith("motion/check.py"):
                     return 0, "Warning: g_close.windows\n"
                 if not pristine and any("raven" in a for a in argv if a.startswith("-collection:")):
                     return 1, self.module.DUPLICATE
@@ -282,6 +282,9 @@ class Drivers(Case):
             motion.gate_vet(h)
             motion.gate_tests(h)
             motion.gate_controls(h)
+            self.assertFalse([a for a in stub.runs if "--scenario" in a], "the default gate opened a window")
+            motion.gate_native(h)
+            motion.gate_controls(h, native=True)
             self.judge("motion", stub, deadlines=(motion.SCENARIO_TIMEOUT,))
 
         self.both_modes(check)
@@ -668,6 +671,78 @@ class SceneLane(unittest.TestCase):
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
         self.assertNotIn("--smoke", json.dumps(tasks["test:scene-paint"]["run"]))
         self.assertIn("scene_paint/check.py --smoke", json.dumps(tasks["smoke:scene-paint"]["run"]))
+
+
+class TextGraph(unittest.TestCase):
+    """How often one invocation runs the text task, the caret proof and its Quint check."""
+
+    def trace(self, task):
+        """Expands `mise run task` from mise.toml. A nested `mise run` is a new invocation, with
+        its own dependencies; the caret verifier runs with a recording command runner."""
+        tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
+        counts = {"text": 0, "proof": 0, "check": 0}
+        check_media = load("scripts/check_media.py")
+        caret = load(".riela/workflows/caret-boundaries/verify.py")
+        folder = Path(tempfile.mkdtemp(prefix="text-graph."))
+
+        def command(log, argv, required=None, **extra):
+            if argv == ["mise", "run", "test:text"]:
+                invoke("test:text")
+            elif argv[1:3] == ["lean", "prove"] and argv[-1].endswith("Caret.lean"):
+                counts["proof"] += 1
+            elif argv[1:3] == ["quint", "check"] and argv[-1].endswith("boundary.qnt"):
+                counts["check"] += 1
+
+        def media(words):
+            with mock.patch.object(sys, "argv", words), mock.patch.object(caret, "run", command), \
+                    mock.patch.object(check_media.runpy, "run_path", lambda path: {"verify": caret.verify}), \
+                    mock.patch.object(check_media, "active_home", lambda: folder), \
+                    mock.patch.object(check_media.os, "chdir"), mock.patch("sys.stdout"), \
+                    mock.patch.object(caret, "effective_environment", lambda: {
+                        "RAVEN_TOOL_" + name.upper(): "/fixture/" + name for name in caret.PINNED}), \
+                    mock.patch.object(caret, "digest", lambda name: "fixture:" + name):
+                check_media.main()
+
+        def invoke(name):
+            done = set()
+
+            def execute(name):
+                if name in done:
+                    return
+                done.add(name)
+                spec = tasks[name]
+                for dependency in spec.get("depends", []):
+                    execute(dependency)
+                if name == "test:text":
+                    counts["text"] += 1
+                    return
+                run = spec.get("run", [])
+                for line in [run] if isinstance(run, str) else run:
+                    words = line.split()
+                    if words[:2] == ["mise", "run"]:
+                        invoke(words[2])
+                    elif words[2:4] == ["scripts/check_media.py", "caret-boundaries"]:
+                        media(words[2:])
+
+            execute(name)
+
+        invoke(task)
+        return counts
+
+    def test_the_aggregate_and_the_standalone_task_do_each_step_once(self):
+        once = {"text": 1, "proof": 1, "check": 1}
+        self.assertEqual(self.trace("test"), once)
+        self.assertEqual(self.trace("verify:window-text"), once)
+
+    def test_the_suite_lists_both_tasks_and_runs_the_window_check_last(self):
+        tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
+        suite, window = tasks["test"], tasks["verify:window-text"]
+        for name in ("test:text", "verify:window-text"):
+            self.assertIn(name, suite["depends"])
+        self.assertNotIn("run", suite, "a nested invocation repeats shared dependencies")
+        self.assertEqual(window["depends"], ["build:raven", "test:text"])
+        self.assertEqual(sorted(window["wait_for"]),
+                         sorted(set(suite["depends"]) - {"verify:window-text", *window["depends"]}))
 
 
 class GeometryTraces(unittest.TestCase):

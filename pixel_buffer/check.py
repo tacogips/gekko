@@ -29,7 +29,10 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "scripts"))
+sys.path.append(str(ROOT / "pixel_buffer"))
 import check_modes  # noqa: E402
+import gate_verdicts  # noqa: E402
+import inventory  # noqa: E402
 PKG = "pixel_buffer"
 SEED = 20261216
 U64 = 2**64 - 1
@@ -222,36 +225,36 @@ def static(run):
 
 # ---- stage 2: odin vet/test ----------------------------------------------------------------
 
-def declared_tests(pkg):
-    """Count @(test) procedures in the package's own *_test.odin files (not subpackages)."""
-    return sum(len(re.findall(r"^@\(test\)\s*$", p.read_text(), re.M)) for p in (ROOT / pkg).glob("*_test.odin"))
-
-
 def odin_test(run):
     for opt, extra in MODES.items():
         for pkg in (PKG + "/decisions", PKG):
             label = f"test-{pkg.replace('/', '-')}-{opt}"
             out = run.art / label
+            odin, names = inventory.functional_tests(ROOT, pkg)
+            missing = sorted(set(REQUIRED_TESTS[pkg]) - set(names))
+            if missing:
+                fail(f"{label}: required tests are not functional tests: {missing}")
             _, text, _ = run_cmd(run, label, [
                 "odin", "test", pkg, "-vet", "-strict-style", "-warnings-as-errors", "-collection:gekko=.",
                 f"-out:{out}", *extra, "-define:ODIN_TEST_THREADS=1",
-                "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_TRACK_MEMORY=true"],
+                "-define:ODIN_TEST_FANCY=false", "-define:ODIN_TEST_TRACK_MEMORY=true",
+                "--", inventory.selection(odin, names)],
                 env=NATIVE_ENV, timeout=1800)
             if re.search(r"leaked|bad free|incorrect free", text, re.I):
                 fail(f"{label}: allocation leak or bad free reported")
-            # Require both the success sentence and an exact count equal to the number of @(test)
-            # procedures in the package, so a silently dropped or newly added test cannot pass.
-            m = re.search(r"Finished (\d+) tests?\b", text)
-            declared = declared_tests(pkg)
-            if not m or "All tests were successful" not in text or re.search(r"\b\d+ tests? failed\b", text):
-                fail(f"{label}: no 'All tests were successful' line (saw {m.group(0) if m else 'no summary'})")
-            if int(m.group(1)) != declared:
-                fail(f"{label}: runner finished {m.group(1)} tests but {declared} @(test) procedures are declared")
-            if declared < len(REQUIRED_TESTS[pkg]):
-                fail(f"{label}: fewer declared tests ({declared}) than required names")
+            # The success sentence and a count equal to the selection read from the sources: a
+            # name the binary does not know, a dropped test and a benchmark are all refused.
+            try:
+                gate_verdicts.tests_ran(text, names)
+            except gate_verdicts.Reject as error:
+                fail(f"{label}: {error}")
+            if not inventory.completed(text, names) or re.search(r"\b\d+ tests? failed\b", text):
+                fail(f"{label}: no success sentence")
+            if inventory.BENCHMARK_OUTPUT.search(text):
+                fail(f"{label}: a benchmark ran in the ordinary selection")
             if pkg == PKG:
                 validation_evidence(run, label, text)
-            run.manifest_extra.setdefault("test_counts", {})[label] = int(m.group(1))
+            run.manifest_extra.setdefault("test_counts", {})[label] = len(names)
 
 
 # ---- stage 3: deps -------------------------------------------------------------------------

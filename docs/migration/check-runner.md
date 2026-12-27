@@ -163,8 +163,8 @@ check needs focus. The other `extra` tasks were not run.
 
 | Repeat | Evidence | Proposal |
 |---|---|---|
-| `verify:window-text` runs all of `test:text` again | `.riela/workflows/caret-boundaries/verify.py:67` | depend on `test:text` |
-| `check_media.py` runs the `prove` and `verify` stages, which repeat the Lean and Quint checks, for six workflows | `scripts/check_media.py` | second stage checks the contract stamp only |
+| `verify:window-text` ran all of `test:text` again | `.riela/workflows/caret-boundaries/verify.py` | done: it depends on `test:text`; `test` lists both directly in one dependency graph, so it runs once, and `verify:window-text` waits for the other checks |
+| `check_media.py` runs the `prove` and `verify` stages, which repeat the Lean and Quint checks, for six workflows | `scripts/check_media.py` | second stage checks the contract stamp only (done for `caret-boundaries`: the stamp names the design files and tools) |
 | `test_media_gate.py` runs in two suite tasks | `mise.toml`, `verify:projected-pass` and `verify:window-text` | keep one |
 | Gates run `lean prove` then `lean olean` on the same file | `popup/check.py`, `layout/check.py` | first confirm that `olean` does the same audit |
 

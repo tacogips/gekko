@@ -1,9 +1,11 @@
 #+build darwin
+#+private package
 package window
 
 // Darwin appearance wiring: capability sampling, token ownership, native
 // hierarchy installation checks, live rechecks and downgrades. The portable
-// decisions live in `backdrop`; this file owns every native pointer.
+// decisions live in `backdrop`; this file owns every native pointer. All of it is private to
+// `window`: a token edit or a native release from outside would bypass the owner.
 
 import "base:intrinsics"
 import bd "backdrop"
@@ -39,7 +41,6 @@ bd_material_supported :: proc() -> bool {
 	return true
 }
 
-// Kept for Bukko's canvas_window until it moves to current_visibility.
 bd_sample_visible :: proc(w: ^Window) -> bool {
 	win := w.native_state.window
 	if win == nil {return false}

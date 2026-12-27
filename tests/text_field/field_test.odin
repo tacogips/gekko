@@ -1499,15 +1499,17 @@ Validator_Swap :: struct {
 	done:   bool,
 	err:    tf.Error,
 	queue:  bool,
+	veto:   bool,
 }
 
 @(test)
 validator_cannot_move_the_slot :: proc(t: ^testing.T) {
 	for action in 0 ..< 4 {
-		for queue in ([]bool{false, true}) {
+		for variant in 0 ..< 4 {
+			queue, veto := variant & 1 != 0, variant & 2 != 0
 			r: Rig
 			rig_init(t, &r)
-			p := Validator_Swap{action = action, queue = queue}
+			p := Validator_Swap{action = action, queue = queue, veto = veto}
 			r.user = &p
 			h := hooks(&r)
 			h.validate = proc(user: rawptr, value: string) -> bool {
@@ -1521,12 +1523,14 @@ validator_cannot_move_the_slot :: proc(t: ^testing.T) {
 					case 2: p.done, p.err = tf.slot_show(&r.slot, nil, .Commit)
 					case 3: p.done, p.err = tf.slot_blur(&r.slot, .Commit)
 					}
+					return !p.veto
 				}
 				return true
 			}
 			testing.expect_value(t, tf.init(&p.a, config(&r), h, ""), tf.Error.None)
 			testing.expect_value(t, tf.init(&p.b, config(&r), hooks(&r), ""), tf.Error.None)
 			tf.slot_show(&r.slot, &p.a)
+			refused, changes, settled := r.refused, r.changes, r.settled
 			key(&r, proc(r: ^Rig) {
 				p := (^Validator_Swap)(r.user)
 				if p.queue {
@@ -1538,9 +1542,15 @@ validator_cannot_move_the_slot :: proc(t: ^testing.T) {
 				p.armed = false
 			})
 			testing.expect_value(t, p.calls, 1)
-			testing.expectf(t, !p.done && p.err == .Busy, "action %d queued %v: %v %v", action, queue, p.done, p.err)
+			testing.expectf(t, !p.done && p.err == .Busy, "action %d queued %v veto %v: %v %v", action, queue, veto, p.done, p.err)
 			testing.expect(t, tf.slot_active(&r.slot) == (&p.b if queue else &p.a), "binding after unwind")
-			testing.expect_value(t, tf.text(&p.a), "x")
+			testing.expect_value(t, tf.text(&p.a), "" if veto else "x")
+			if veto {
+				lost := r.refused != refused + 1 || r.refusals[refused] != .Rejected
+				testing.expectf(t, !lost, "veto refusal lost or changed: action %d queued %v: %d %v", action, queue, r.refused - refused, r.refusals[refused])
+				testing.expectf(t, r.changes == changes, "a vetoed insert notified a change: action %d queued %v", action, queue)
+				testing.expectf(t, r.settled == settled + 1, "settlements: action %d queued %v: %d", action, queue, r.settled - settled)
+			}
 			tf.slot_show(&r.slot, nil, .Cancel)
 			testing.expect_value(t, tf.destroy(&p.a), tf.Error.None)
 			testing.expect_value(t, tf.destroy(&p.b), tf.Error.None)

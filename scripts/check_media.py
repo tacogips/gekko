@@ -12,7 +12,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("workflow", choices=("projected-pass", "window-retirement", "window-backdrop", "copy-stalls",
                                              "window-fixture", "caret-boundaries"))
-    name = parser.parse_args().workflow
+    parser.add_argument("--text-tested", action="store_true",
+                        help="the calling task depends on test:text (caret-boundaries only)")
+    args = parser.parse_args()
+    name = args.workflow
+    if args.text_tested and name != "caret-boundaries":
+        parser.error("--text-tested is for caret-boundaries")
+    extra = {"text_tested": True} if args.text_tested else {}
     root = Path(__file__).resolve().parents[1]
     os.chdir(root)
     # build:raven is a mise dependency. Never rebuild the binary in parallel
@@ -27,7 +33,7 @@ def main():
         print(path, flush=True)
         with path.open("w") as log:
             try:
-                verify(base, log, stage == "prove")
+                verify(base, log, stage == "prove", **extra)
             except Exception as error:
                 print("FAIL", error, file=log)
                 raise

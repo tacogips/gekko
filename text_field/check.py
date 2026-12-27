@@ -294,6 +294,9 @@ CONTROLS = [
     ("open-shortcuts", "key_equivalents_obey_permit", "text_field/field.odin",
      "\tif !route_permit(user, .Command) {\n", "\tif false && !route_permit(user, .Command) {\n",
      "a denied shortcut changed the field"),
+    ("lost-veto-refusal", "validator_cannot_move_the_slot", "text_field/field.odin",
+     "\t\t\t\tf.refusal = .Rejected\n\t\t\t\treturn false\n", "\t\t\t\treturn false\n",
+     "veto refusal lost or changed"),
 ]
 
 

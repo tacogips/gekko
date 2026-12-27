@@ -31,7 +31,11 @@ exclusive = ["screen"]
 exclusive = ["screen"]
 # Its control copies link every top level directory.
 reads = ["."]
+# verify:motion shows no window; smoke:motion does.
 [tasks."verify:motion"]
+# Its control copies link every top level directory.
+reads = ["."]
+[tasks."smoke:motion"]
 exclusive = ["screen"]
 # Its control copies link every top level directory.
 reads = ["."]
@@ -44,7 +48,7 @@ exclusive = ["screen"]
 [tasks."verify:copy-stalls"]
 exclusive = ["machine"]
 
-# Runs `mise run test:text`, which rebuilds .raven/raven.
+# Its own proofs and controls run on a quiet checkout; test:text is a dependency.
 [tasks."verify:window-text"]
 exclusive = ["screen", "checkout"]
 reads = ["."]

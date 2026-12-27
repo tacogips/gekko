@@ -273,7 +273,7 @@ tick adds at most 100 ms. **The clock needs macOS 14, and
 once then.**
 
 See the [glide example](tests/motion/consumer/main.odin) and run
-`mise run verify:motion`. The full contract is in
+`mise run verify:motion` (no window) and `mise run smoke:motion` (shows one). The full contract is in
 [docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
 
 ## Native file sheet

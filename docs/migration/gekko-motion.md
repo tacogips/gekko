@@ -363,6 +363,12 @@ Each runs on a private copy whose unchanged version passes first. The mutant mus
 
 ## The task `verify:motion`
 
+Since the split into two tasks, `verify:motion` opens no window: it runs the vet gate, the tests, the judgement of the
+stall under injected times, the selected window cases and the controls a test can judge. `smoke:motion` (`check.py
+--smoke`, holds the screen) runs the native scenarios and the `mode-literal`, `link-kept` and `no-observer` controls.
+The stall passes on one capped gap followed by a later tick (`tests/motion/consumer/stall.odin`); tick counts per turn
+and the lower bound against wall time are no longer asserted. The text below is the original design.
+
 Add to `mise.toml`, after `verify:draw-helpers`:
 
 ```toml

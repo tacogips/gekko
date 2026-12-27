@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Fail-closed gate for the frame clock, reduce-motion setting and visibility sample
-(run: mise run verify:motion).
+"""Fail-closed gate for the frame clock, reduce-motion setting and visibility sample.
 
-Gates in order, stopping at the first failure: tools; source hygiene; vet output of the
-window test binary and the example; the new tests (-o:none, -o:speed, -vet, bad memory
-fails, one test thread); the native scenarios of the example on a window that never activates
-the application, one process at a time in each selected mode; mutation controls on private copies;
-unchanged sources. A failed step is never retried.
+`mise run verify:motion` shows no window. Gates in order, stopping at the first failure:
+tools; source hygiene; vet output of the window test binary and the example; the frame clock
+and setting tests and the judgement of the stall (-o:none, -o:speed, -vet, bad memory fails,
+one test thread); the selected window cases (adapter binding, backdrop release, fake
+completion, retained owner); mutation controls on private copies; unchanged sources.
 
-Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
-.raven/motion-check.* directory. Nothing here writes to git or edits sources. The system
-reduce-motion setting is never written.
+`mise run smoke:motion` (check.py --smoke, holds the screen) runs the native scenarios of the
+example on a window that never activates the application, one process at a time in each
+selected mode, and the three controls only a window can judge.
+
+A failed step is never retried. Evidence (logs, binaries, mutation copies, manifest.json)
+stays in a unique .raven/motion-check.* directory. Nothing here writes to git or edits
+sources. The system reduce-motion setting is never written.
 """
 
 import concurrent.futures
@@ -40,6 +43,24 @@ SCENARIO_TIMEOUT = 20
 POOL = shared_build.WIDTH
 TEST_FILES = ("window/frame_clock_test.odin", "window/motion_test.odin")
 TEST_COUNT = 8
+STALL_FILES = ("tests/motion/consumer/stall_test.odin",)
+STALL_COUNT = 2
+# Window cases run by name from the same window test binary; none opens a window.
+CASES = tuple("window." + name for name in (
+    "normal_class_binds_one_to_one_and_detached_is_inert",
+    "class_collisions_and_incomplete_installers_are_rejected_unregistered",
+    "text_client_class_has_exactly_one_key_down_dispatch",
+    "backdrop_fake_per_token_view_failure_independent_counts",
+    "backdrop_verify3_darwin_token_stack_remove_and_overflow",
+    "backdrop_detached_content_is_released_once",
+    "fake_completion_needs_a_fake_backend",
+    "immediate_completion_during_commit_is_accounted",
+    "two_out_of_order_completions_settle_only_when_both_finish",
+    "drain_timeout_is_sticky_and_late_completion_is_safe",
+    "retained_stale_handle_across_reuse_and_nested_admission",
+    "retained_budget_zero_pending_until_late_completion",
+    "retained_independent_combined_hook_ledger_order",
+))
 NO_IMPORTS = ("window/frame_clock.odin", "window/reduce_motion.odin")
 PRODUCTION = NO_IMPORTS + ("window/frame_clock_darwin.odin", "window/reduce_motion_darwin.odin")
 NATIVE_COPY = ("window", "metal", "gpu", "tests")
@@ -149,19 +170,23 @@ def gate_hygiene(h):
             raise Gate(f"{rel} uses a timer or CVDisplayLink")
 
 
-def vet_window(h, root, label):
-    flags = ["-vet", "-o:none", "-build-mode:test"]
+def window_binary(h, root, label, flags):
+    """(executable, exit, output) of the window test binary of `root`, built once per sources
+    and flags, so the vet gate, the tests and the cases share it."""
+    flags = ["-build-mode:test", *flags, "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 
     def build():
         exe = h.evidence / "bin" / label
-        return h.run(label, ["odin", "build", root / "window", *flags, f"-out:{exe}"])
+        rc, out = h.run(f"{label}-build", ["odin", "build", root / "window", *flags, f"-out:{exe}"])
+        return exe, rc, out
 
     return h.builds.get(root, "window", flags, build)
 
 
 def gate_vet(h):
     """Consumers treat warnings as failures. The warning appears only in a test binary."""
-    results = [vet_window(h, REPO, "vet-window"),
+    results = [window_binary(h, REPO, "test-none", ["-vet", "-o:none"])[1:],
                h.run("vet-consumer", ["odin", "build", REPO / CONSUMER, "-vet",
                                       f"-out:{h.evidence / 'bin' / 'vet-consumer'}"])]
     for rc, out in results:
@@ -169,28 +194,34 @@ def gate_vet(h):
             raise Gate(f"vet: exit {rc} or a warning, see {h.evidence / 'logs'}")
 
 
-def test_names(files):
+def test_names(files, package="window"):
     names = []
     for rel in files:
         text = (REPO / rel).read_text()
         found = re.findall(r"(?m)^@\(test\)\n(\w+)\s*::", text)
         if not found or len(found) != len(re.findall(r"(?m)^@\(test\)", text)):
             raise Gate(f"could not list the tests of {rel}")
-        names += [f"window.{n}" for n in found]
+        names += [f"{package}.{n}" for n in found]
     return names
 
 
-def build_test(h, root, label, flags):
-    """The window test binary of `root`; equal sources and flags share one build."""
-    flags = ["-build-mode:test", *flags, "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
-             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
+def build_test(h, root, label, flags, package="window"):
+    """The test binary of `package` under `root`; a failed build stops the gate."""
+    if package == "window":
+        exe, rc, _ = window_binary(h, root, label, flags)
+    else:
+        flags = ["-build-mode:test", *flags, "-define:ODIN_TEST_THREADS=1",
+                 "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 
-    def build():
-        exe = h.evidence / "bin" / label
-        h.ok(f"{label}-build", ["odin", "build", root / "window", *flags, f"-out:{exe}"])
-        return exe
+        def build():
+            exe = h.evidence / "bin" / label
+            rc, out = h.run(f"{label}-build", ["odin", "build", root / package, *flags, f"-out:{exe}"])
+            return exe, rc, out
 
-    return h.builds.get(root, "window", flags, build)
+        exe, rc, _ = h.builds.get(root, package, flags, build)
+    if rc != 0:
+        raise Gate(f"{label}: exit {rc}, see {h.evidence / 'logs'}")
+    return exe
 
 
 def selection(exe, selected):
@@ -212,16 +243,21 @@ def run_test(h, exe, label, selected):
 
 def gate_tests(h):
     names = test_names(TEST_FILES)
-    if len(names) != TEST_COUNT:
-        raise Gate(f"expected {TEST_COUNT} tests, found {len(names)}")
+    stall = test_names(STALL_FILES, "main")
+    if len(names) != TEST_COUNT or len(stall) != STALL_COUNT:
+        raise Gate(f"expected {TEST_COUNT} and {STALL_COUNT} tests, found {len(names)} and {len(stall)}")
 
     def one(mode):
         label = f"test-{mode}"
         exe = build_test(h, REPO, label, ["-vet", f"-o:{mode}"])
         run_test(h, exe, label, names)
+        run_test(h, exe, f"cases-{mode}", list(CASES))
+        exe = build_test(h, REPO, f"stall-{mode}", ["-vet", f"-o:{mode}"], CONSUMER)
+        run_test(h, exe, f"stall-{mode}", stall)
 
     parallel([lambda m=m: one(m) for m in MODES])
-    h.coverage["tests"] = len(names)
+    h.coverage["tests"] = len(names) + len(stall)
+    h.coverage["cases"] = len(CASES)
 
 
 def build_example(h, root, mode, label):
@@ -263,7 +299,8 @@ def gate_native(h):
 
 
 # name: (file, anchor, replacement, what must fail)
-# A string is a test; a pair is a native scenario and the check it must report; None is the vet gate.
+# A string is a test (window.* of the window binary, main.* of the example); a pair is a native
+# scenario and the check it must report; None is the vet gate. Pairs run in the smoke only.
 CONTROLS = {
     "end-ignored": ("window/frame_clock.odin", "if !more && !c.again && c.phase == .Running {", "if false {",
                     "window.clock_sequences"),
@@ -275,6 +312,8 @@ CONTROLS = {
                    "window.clock_sequences"),
     "gap-counted": ("window/frame_clock.odin", "\tc.stamped = false\n", "", "window.clock_sequences"),
     "uncapped": ("window/frame_clock.odin", "min(raw, MAX_STEP_US)", "raw", "window.clock_step_table"),
+    "stall-uncapped": ("window/frame_clock.odin", "min(raw, MAX_STEP_US)", "raw",
+                       "main.stall_is_judged_at_every_refresh_rate"),
     "time-back": ("window/frame_clock.odin", "max(now_us, c.last_us) if c.stamped else now_us", "now_us",
                   "window.clock_step_table"),
     "told-again": ("window/reduce_motion.odin", "if now == w.motion.reduced {", "if false {",
@@ -317,11 +356,11 @@ def control(h, name):
     label = f"control-{name}"
     if target is None:
         root = copy_tree(h, name, ("window",))
-        rc, out = vet_window(h, root, f"{label}-baseline")
+        _, rc, out = window_binary(h, root, f"{label}-baseline", ["-vet", "-o:none"])
         if rc != 0 or "Warning:" in out:
             raise Gate(f"control {name}: the unchanged copy failed")
         mutate(root, name, rel, old, new)
-        rc, out = vet_window(h, root, f"{label}-mutant")
+        _, rc, out = window_binary(h, root, f"{label}-mutant", ["-vet", "-o:none"])
         if rc != 0 or not any("Warning:" in line for line in out.splitlines()) or "g_close.windows" not in out:
             raise Gate(f"control {name}: the build must warn about g_close.windows, exit {rc}")
     elif isinstance(target, tuple):
@@ -336,12 +375,14 @@ def control(h, name):
         if verdict is not None or rc != 1 or expected not in out:
             raise Gate(f"control {name}: {scene} must fail with {expected!r}, exit {rc}")
     else:
-        root = copy_tree(h, name, ("window",))
-        base = build_test(h, root, f"{label}-baseline", ["-o:none"])
+        in_example = target.startswith("main.")
+        root = copy_tree(h, name, NATIVE_COPY if in_example else ("window",))
+        package = CONSUMER if in_example else "window"
+        base = build_test(h, root, f"{label}-baseline", ["-o:none"], package)
         run_test(h, base, f"{label}-baseline", [target])
         mutate(root, name, rel, old, new)
         # The build must succeed, so the failure below comes from behavior.
-        mutant = build_test(h, root, f"{label}-mutant", ["-o:none"])
+        mutant = build_test(h, root, f"{label}-mutant", ["-o:none"], package)
         rc, out = h.run(f"{label}-mutant-run", selection(mutant, [target])[0])
         short = target.split(".", 1)[1]
         if rc == 0 or not re.search(r"Finished 1 test\b.*The test failed", out) or short not in out:
@@ -349,11 +390,14 @@ def control(h, name):
     return name
 
 
-def gate_controls(h):
-    done = parallel([lambda n=n: control(h, n) for n in CONTROLS])
+def gate_controls(h, native=False):
+    """The controls a window must judge run in the smoke; all others run headless."""
+    chosen = [n for n, c in CONTROLS.items() if isinstance(c[3], tuple) == native]
+    done = parallel([lambda n=n: control(h, n) for n in chosen])
     h.coverage["controls"] = done
-    if len(done) != 13:
-        raise Gate(f"expected 13 controls, ran {len(done)}")
+    expected = 3 if native else 11
+    if len(done) != expected:
+        raise Gate(f"expected {expected} controls, ran {len(done)}")
 
 
 def pinned_sources():
@@ -363,21 +407,30 @@ def pinned_sources():
     return {str(p.relative_to(REPO)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(set(files))}
 
 
-def main():
+HEADLESS = (("tools", gate_tools), ("hygiene", gate_hygiene), ("vet", gate_vet),
+            ("tests", gate_tests), ("mutation controls", gate_controls))
+SMOKE = (("tools", gate_tools), ("hygiene", gate_hygiene), ("native scenarios", gate_native),
+         ("native mutation controls", lambda h: gate_controls(h, native=True)))
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv not in ([], ["--smoke"]):
+        print("usage: check.py [--smoke]", file=sys.stderr)
+        return 2
+    smoke = argv == ["--smoke"]
     h, error = None, None
     try:
         h = Harness()
         print(f"evidence: {h.evidence}", flush=True)
         pinned = pinned_sources()
-        for label, gate in (("tools", gate_tools), ("hygiene", gate_hygiene), ("vet", gate_vet),
-                            ("tests", gate_tests), ("native scenarios", gate_native),
-                            ("mutation controls", gate_controls)):
+        for label, gate in SMOKE if smoke else HEADLESS:
             gate(h)
             print(f"ok {label}", flush=True)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)
-        if not h.coverage["display_move"]:
+        if smoke and not h.coverage["display_move"]:
             print(SKIP_MOVE + " (not exercised)", flush=True)
     except Gate as e:
         error = str(e)
@@ -387,7 +440,8 @@ def main():
         if h is not None:
             h.finish(error)
             print(f"manifest: {h.evidence / 'manifest.json'}")
-    print("MOTION CHECK PASS" if error is None else f"MOTION CHECK FAIL: {error}")
+    name = "MOTION SMOKE" if smoke else "MOTION CHECK"
+    print(f"{name} PASS" if error is None else f"{name} FAIL: {error}")
     return 0 if error is None else 1
 
 

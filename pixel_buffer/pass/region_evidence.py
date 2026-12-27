@@ -2,7 +2,13 @@
 from collections import Counter
 import hashlib
 import json
+from pathlib import Path
 import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.append(str(ROOT / "pixel_buffer"))
+import inventory  # noqa: E402
 
 
 # Ordered exits include deliberately failing trace, lifetime and pixel controls.
@@ -29,7 +35,8 @@ def record(line):
     return obj
 
 
-def audit(stage, text):
+def audit(stage, text, root=ROOT):
+    """`root` is the tree whose sources name the tests the parent had to run."""
     def require(ok, label):
         if not ok:
             raise ValueError(f"parent {stage}: {label}")
@@ -60,10 +67,15 @@ def audit(stage, text):
                     "dependency commands")
         else:
             expected = [f"test-pixel_buffer-decisions-{stage}", f"test-pixel_buffer-{stage}"]
-            require(labels == expected and [summary["test_counts"][k] for k in labels] == [47, 32],
+            declared = [inventory.functional_tests(root, pkg) for pkg in ("pixel_buffer/decisions", "pixel_buffer")]
+            counts = [len(names) for _, names in declared]
+            require(labels == expected and [summary["test_counts"][k] for k in labels] == counts,
                     "package inventory")
-            require(matches(r"^Finished (\d+) tests in .* All tests were successful\.$") == ["47", "32"],
-                    "test completions")
+            require([c.get("argv", [])[-2:] for c in commands] ==
+                    [["--", inventory.selection(*item)] for item in declared], "test selection")
+            require(inventory.COMPLETION.findall(text)
+                    == [str(n) for n in counts], "test completions")
+            require(not inventory.BENCHMARK_OUTPUT.search(text), "benchmark in ordinary output")
             require(summary["validation"][labels[-1]] == [["MTLDebugDevice", "MTLDebugCommandBuffer"]]
                     and text.count("Metal API Validation Enabled") == 1, "GPU validation")
         return

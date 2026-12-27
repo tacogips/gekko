@@ -52,11 +52,14 @@ Retained_Hooks :: struct {
 	release:      proc(user: rawptr, renderer: ^gm.Renderer),
 }
 
+@(private)
 RET_SLOTS :: 5000
+@(private)
 RET_SLEEP_CAP_NS :: i64(1_000_000)
 
 // Private retained owner. One allocation per attempt, stable address, freed
 // only on Done with the caller's original allocator.
+@(private)
 Retained_Owner :: struct {
 	gen:          u64,
 	busy:         bool,
@@ -87,10 +90,12 @@ g_ret_owner: ^Retained_Owner
 @(private = "package")
 g_ret_next: u64 // last issued generation; never reused, even on rollback
 
+@(private)
 ret_main_thread :: proc() -> bool {
 	return bool(NS.Thread.isMainThreadStatic())
 }
 
+@(private)
 ret_failure_report :: proc(f: Failure, msg: string) -> Retirement_Report {
 	r := Result{failure = f}
 	n := min(len(msg), len(r.diag))
@@ -99,10 +104,12 @@ ret_failure_report :: proc(f: Failure, msg: string) -> Retirement_Report {
 	return Retirement_Report{status = .Done, owner = 0, result = r, timed_out = false}
 }
 
+@(private)
 ret_call_error :: proc(s: Retirement_Status) -> Retirement_Report {
 	return Retirement_Report{status = s, owner = 0, result = {}, timed_out = false}
 }
 
+@(private)
 ret_hooks_valid :: proc(h: Retained_Hooks) -> bool {
 	return h.disposition != nil && h.reconcile != nil && h.release != nil &&
 		h.live.init != nil && h.live.draw != nil && h.live.close != nil
@@ -117,6 +124,7 @@ run_retained :: proc(config: Config, hooks: Retained_Hooks, user: rawptr, budget
 
 // Production entry with an injectable clock/sleeper (elapsed nanoseconds
 // since the stop tick) for tests. Nil procedures select production behavior.
+@(private)
 ret_run_retained :: proc(
 	config: Config,
 	hooks: Retained_Hooks,
@@ -205,6 +213,7 @@ retirement_progress :: proc(owner: Retirement) -> Retirement_Report {
 	return report
 }
 
+@(private)
 ret_free_owner :: proc(o: ^Retained_Owner) {
 	g_ret_owner = nil
 	context = o.ctx
@@ -213,6 +222,7 @@ ret_free_owner :: proc(o: ^Retained_Owner) {
 
 // ---- initial turn -------------------------------------------------------------
 
+@(private)
 ret_initial_turn :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 	w := &o.w
 	if !window_begin(w, o.cfg, o.hooks.live, o.user, o.be) {
@@ -280,6 +290,7 @@ ret_initial_turn :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 
 // Pre-init-entry rollback: detach, close any acquired open native window,
 // release the recorded prefix in reverse. No host retirement calls.
+@(private)
 ret_rollback :: proc(o: ^Retained_Owner) {
 	w := &o.w
 	w.native_state.wake_event = nil
@@ -307,6 +318,7 @@ ret_rollback :: proc(o: ^Retained_Owner) {
 
 // ---- observations ---------------------------------------------------------------
 
+@(private)
 Ret_Obs :: struct {
 	snap:      Gpu_Snapshot,
 	remaining: u32,
@@ -318,6 +330,7 @@ Ret_Obs :: struct {
 // failed count observed before its text lands. The `failed` argument is the
 // count from a snapshot already taken (its acquire load on `finished`
 // happened first); zero means read the live counter here.
+@(private)
 ret_latch_gpu :: proc(o: ^Retained_Owner, failed: u32 = 0) {
 	w := &o.w
 	window_poll(w)
@@ -332,6 +345,7 @@ ret_latch_gpu :: proc(o: ^Retained_Owner, failed: u32 = 0) {
 	}
 }
 
+@(private)
 ret_observe :: proc(o: ^Retained_Owner) -> Ret_Obs {
 	w := &o.w
 	// Acquire `finished` BEFORE polling published errors: a callback that
@@ -357,6 +371,7 @@ ret_observe :: proc(o: ^Retained_Owner) -> Ret_Obs {
 	return obs
 }
 
+@(private)
 ret_elapsed :: proc(o: ^Retained_Owner) -> i64 {
 	if o.clock != nil {
 		return o.clock(o)
@@ -364,6 +379,7 @@ ret_elapsed :: proc(o: ^Retained_Owner) -> i64 {
 	return i64(time.tick_since(o.tick0))
 }
 
+@(private)
 ret_sleep :: proc(o: ^Retained_Owner, ns: i64) {
 	if o.sleeper != nil {
 		o.sleeper(o, ns)
@@ -374,6 +390,7 @@ ret_sleep :: proc(o: ^Retained_Owner, ns: i64) {
 
 // Applies one decision event, stores the next state before any effect acts,
 // and latches the sticky drain timeout when expiry first lands.
+@(private)
 ret_apply :: proc(o: ^Retained_Owner, e: retdec.Event) -> retdec.Effect {
 	was_timed := o.state.timed
 	next, fx := retdec.step(o.state, e)
@@ -394,6 +411,7 @@ ret_apply :: proc(o: ^Retained_Owner, e: retdec.Event) -> retdec.Effect {
 // so a report never carries a transient failure that disappears next turn.
 // The latch must run while the phase is not yet Closed; `window_poll` is a
 // no-op then, so callers latch before final cleanup (see `ret_feed`).
+@(private)
 ret_snapshot_result :: proc(o: ^Retained_Owner) -> Result {
 	ret_latch_gpu(o)
 	r := window_result(&o.w)
@@ -404,6 +422,7 @@ ret_snapshot_result :: proc(o: ^Retained_Owner) -> Result {
 	return r
 }
 
+@(private)
 ret_pending_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
 	return Retirement_Report{
 		status = .Pending,
@@ -413,6 +432,7 @@ ret_pending_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
 	}
 }
 
+@(private)
 ret_quarantine_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
 	if !o.quarantined {
 		o.quarantined = true
@@ -425,6 +445,7 @@ ret_quarantine_report :: proc(o: ^Retained_Owner) -> Retirement_Report {
 
 // ---- sample loops ---------------------------------------------------------------
 
+@(private)
 ret_initial_loop :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 	for {
 		obs := ret_observe(o)
@@ -455,6 +476,7 @@ ret_initial_loop :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 	}
 }
 
+@(private)
 ret_progress_turn :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 	if o.quarantined {
 		return ret_quarantine_report(o), false
@@ -476,6 +498,7 @@ ret_progress_turn :: proc(o: ^Retained_Owner) -> (Retirement_Report, bool) {
 
 // Feeds a sample whose effect may be Release. Hold returns Pending; Release
 // runs the host release exactly once, then feeds Returned for Destroy.
+@(private)
 ret_feed :: proc(o: ^Retained_Owner, e: retdec.Event) -> (Retirement_Report, bool) {
 	fx := ret_apply(o, e)
 	if fx == .Release {
@@ -500,6 +523,7 @@ ret_feed :: proc(o: ^Retained_Owner, e: retdec.Event) -> (Retirement_Report, boo
 
 // ---- host calls -----------------------------------------------------------------
 
+@(private)
 ret_reconcile :: proc(o: ^Retained_Owner, snap: Gpu_Snapshot) -> bool {
 	renderer := o.w.b.renderer(o.w.b, &o.w)
 	context = o.ctx
@@ -509,6 +533,7 @@ ret_reconcile :: proc(o: ^Retained_Owner, snap: Gpu_Snapshot) -> bool {
 	return ready
 }
 
+@(private)
 ret_release_hook :: proc(o: ^Retained_Owner) {
 	renderer := o.w.b.renderer(o.w.b, &o.w)
 	context = o.ctx
@@ -520,6 +545,7 @@ ret_release_hook :: proc(o: ^Retained_Owner) {
 // Only after Destroy: the close hook already fired at detach, so close a
 // still-open native window once, then release slots in reverse order. The
 // final Result is copied by the caller before the owner is freed.
+@(private)
 ret_final_cleanup :: proc(o: ^Retained_Owner) {
 	w := &o.w
 	if .View in w.acquired && !w.native_closed {

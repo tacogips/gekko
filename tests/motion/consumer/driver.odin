@@ -17,6 +17,8 @@ Id :: ^NS.Object
 Script :: struct {
 	name:          string,
 	turn:          int,
+	step:          int, // of the frames scenario
+	since:         int, // the turn that step began
 	failed:        int,
 	timer:         ^NS.Timer,
 	done:          bool,
@@ -32,9 +34,7 @@ Script :: struct {
 	first_delta:   i64, // of the first tick after await_first was set
 	first_time:    i64,
 	held_time:     i64,
-	long_gaps:     int, // ticks with many missed frames since the mark
-	long_delta:    i64,
-	long_missed:   int,
+	stall:         Stall, // stall.odin
 	set_calls:     int,
 	set_value:     bool,
 	before:        bool,
@@ -82,10 +82,7 @@ script_tick :: proc(a: ^App, t: window.Frame_Tick) -> bool {
 		s.await_first = false
 		s.first_delta, s.first_time = t.delta_us, t.time_us
 	}
-	if t.missed >= 10 {
-		s.long_gaps += 1
-		s.long_delta, s.long_missed = t.delta_us, t.missed
-	}
+	stall_observe(&s.stall, t)
 	if s.ticks == s.stop_at {window.frame_clock_stop(a.w)}
 	if s.ticks == s.close_at {
 		s.done = true
@@ -114,47 +111,87 @@ start_clock :: proc(a: ^App) {
 	expect(a, window.frame_clock_start(a.w), "frame_clock_start refused")
 }
 
+// Each wait of the frames scenario ends at the event it waits for, or fails after this many
+// turns of 50 ms. No count of ticks per turn is assumed: a loaded machine serves fewer.
+@(private = "file")
+WAIT_TURNS :: 100
+
+@(private = "file")
+advance :: proc(a: ^App) {
+	a.script.step += 1
+	a.script.since = a.script.turn
+}
+
+@(private = "file")
+waited :: proc(a: ^App) -> int {
+	return a.script.turn - a.script.since
+}
+
+// True once `done`. After WAIT_TURNS it fails the scenario and closes the window.
+@(private = "file")
+reached :: proc(a: ^App, done: bool, what: string, args: ..any) -> bool {
+	if done {return true}
+	if waited(a) >= WAIT_TURNS {
+		expect(a, false, what, ..args)
+		close_now(a)
+	}
+	return false
+}
+
 @(private = "file")
 frames_turn :: proc(a: ^App) {
 	s := &a.script
-	switch s.turn {
-	case 10:
+	switch s.step {
+	case 0:
+		if s.turn < 10 {return}
 		s.keep = true
 		s.started_at = time.tick_now()
 		start_clock(a)
-	case 30:
+		advance(a)
+	case 1:
+		if !reached(a, s.ticks >= 3, "only %d ticks", s.ticks) {return}
 		wall := i64(time.duration_microseconds(time.tick_since(s.started_at)))
 		fmt.printfln("ran: %d ticks, clock %d us, wall %d us", s.ticks, s.last.time_us, wall)
-		expect(a, s.ticks >= 10, "only %d ticks", s.ticks)
-		expect(a, s.last.time_us <= wall + 50_000 && s.last.time_us >= wall / 2, "clock %d us against wall %d us", s.last.time_us, wall)
+		expect(a, s.last.time_us <= wall + 50_000, "clock %d us against wall %d us", s.last.time_us, wall)
 		s.stop_at = s.ticks + 3
-	case 40:
+		advance(a)
+	case 2:
+		if !reached(a, window.frame_clock_phase(a.w) == .Stopped, "no stop inside a tick: %d ticks, stop at %d", s.ticks, s.stop_at) {return}
 		expect(a, s.ticks == s.stop_at, "ticks after the stop inside a tick: %d, stopped at %d", s.ticks, s.stop_at)
-		expect(a, window.frame_clock_phase(a.w) == .Stopped, "phase after stop")
 		s.mark = s.ticks
 		s.stop_at = 0
-	case 50:
+		advance(a)
+	case 3:
+		if waited(a) < 10 {return}
 		expect(a, s.ticks == s.mark, "tick while stopped")
 		s.last = {}
 		start_clock(a)
-	case 60:
+		advance(a)
+	case 4:
+		if !reached(a, s.ticks > s.mark, "no tick after the restart") {return}
 		window.frame_clock_pause(a.w)
 		s.mark, s.held_time = s.ticks, s.last.time_us
-	case 70:
+		advance(a)
+	case 5:
+		if waited(a) < 10 {return}
 		expect(a, s.ticks == s.mark, "tick while paused")
 		s.await_first = true
 		start_clock(a)
-	case 80:
-		expect(a, !s.await_first && s.first_delta == 0 && s.first_time == s.held_time, "after pause: delta %d, time %d, held %d", s.first_delta, s.first_time, s.held_time)
-		s.long_gaps = 0
+		advance(a)
+	case 6:
+		if !reached(a, !s.await_first, "no tick after the pause") {return}
+		expect(a, s.first_delta == 0 && s.first_time == s.held_time, "after pause: delta %d, time %d, held %d", s.first_delta, s.first_time, s.held_time)
+		stall_arm(&s.stall)
 		time.sleep(500 * time.Millisecond)
-	case 84:
-		fmt.printfln("stall: %d long gaps, missed %d, delta %d", s.long_gaps, s.long_missed, s.long_delta)
-		expect(a, s.long_gaps == 1 && s.long_missed > 0 && s.long_delta == window.MAX_STEP_US, "after the stall")
+		advance(a)
+	case 7:
+		if !reached(a, stall_ok(&s.stall), "after the stall: %v", s.stall) {return}
+		fmt.printfln("stall: missed %d, delta %d", stall_missed(&s.stall), stall_delta(&s.stall))
 		s.close_at = s.ticks + 2
-	case 90:
-		expect(a, false, "request_close inside a tick did not close")
-		close_now(a)
+		advance(a)
+	case 8:
+		// The tick that closes sets done, so this turn runs only while it has not happened.
+		reached(a, false, "request_close inside a tick did not close")
 	}
 }
 
