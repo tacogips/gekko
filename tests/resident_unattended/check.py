@@ -70,6 +70,11 @@ UNIT_TESTS = [
     "rdu_refused_config_ends_once_with_bad_config", "rdu_quarantine_retains_everything_and_ends_failed",
     "rdu_late_clean_close_after_stall_fails_stalled", "rdu_reopen_after_init_rejection_is_clean",
     "rdu_refused_facts_reach_the_result",
+    # The resident decision against the real acquisition order, stop codes and replies.
+    "resident_decision_follows_the_acquisition_order", "resident_stop_reason_codes_are_stable",
+    "resident_ended_replies_on_both_paths",
+    # The replay adapter's reply decoding, which needs the replay hooks define.
+    "resident_ended_reply_decodes_by_code",
 ]
 REQUIRED_THEOREMS = [
     "exhaust_never_clean", "violate_never_clean", "quarantine_never_clean", "first_failure_kept",
@@ -294,6 +299,7 @@ def gate_unit(h):
     for mode in MODES:
         o, e = h.run(f"unit-{mode}", ["odin", "test", "window", "-vet", *MODES[mode], *MEM,
                                       "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
+                                      "-define:WINDOW_RESIDENT_TEST_HOOKS=true",
                                       f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/unit-{mode}"])
         m = re.search(r"Finished (\d+) tests?", o + e)
         if not m or int(m.group(1)) != len(UNIT_TESTS):

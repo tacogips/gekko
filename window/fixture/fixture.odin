@@ -725,6 +725,34 @@ screen_by_id :: proc(screens: []pol.Screen_Info, id: i64) -> (pol.Screen_Info, b
 	return {}, false
 }
 
+// Which native sizes agree with a published tuple. A size that does not
+// decode agrees with nothing. Value-only: the caller reads the snapshot and
+// the backing-converted size, and words its own diagnostics.
+@(private)
+Geometry_Match :: struct {
+	scale:    bool,
+	bounds:   bool,
+	drawable: bool,
+	backing:  bool,
+}
+
+@(private)
+match_geometry :: proc(snap: Native_Snap, backing: NS.Size, tuple: pol.Tuple) -> Geometry_Match {
+	scale, scale_ok := pol.decode_scale(snap.backing)
+	bw, bw_ok := pol.decode_points(snap.bounds.w)
+	bh, bh_ok := pol.decode_points(snap.bounds.h)
+	dw, dw_ok := pol.decode_pixels_f64(snap.drawable_w)
+	dh, dh_ok := pol.decode_pixels_f64(snap.drawable_h)
+	bsw, bsw_ok := pol.decode_pixels_f64(f64(backing.width))
+	bsh, bsh_ok := pol.decode_pixels_f64(f64(backing.height))
+	return Geometry_Match {
+		scale = scale_ok && scale == tuple.backing,
+		bounds = bw_ok && bh_ok && bw == tuple.width && bh == tuple.height,
+		drawable = dw_ok && dh_ok && dw == tuple.px && dh == tuple.py,
+		backing = bsw_ok && bsh_ok && bsw == tuple.px && bsh == tuple.py,
+	}
+}
+
 // Full coherence resample for a resolved candidate. Returns the
 // observation, coherence against the pre-transition high-water marks,
 // original-state equality, and whether the expected screen is missing
@@ -810,24 +838,17 @@ resolve_sample :: proc(f: ^Fixture, w: ^win.Window) -> Sample_Outcome {
 		pol.rect_finite(snap.frame)
 	coherent = coherent && ok_dims
 	f.sample_diag |= 0 if ok_dims else 8192
-	nb, nb_ok := pol.decode_scale(snap.backing)
-	ok2 := nb_ok && dec_ok && nb == tuple.backing
+	geo := match_geometry(snap, f_backing(f, w), tuple)
+	ok2 := dec_ok && geo.scale
 	coherent = coherent && ok2
 	f.sample_diag |= 0 if ok2 else 2
-	bw, bw_ok := pol.decode_points(snap.bounds.w)
-	bh, bh_ok := pol.decode_points(snap.bounds.h)
-	ok4 := bw_ok && bh_ok && dec_ok && bw == tuple.width && bh == tuple.height
+	ok4 := dec_ok && geo.bounds
 	coherent = coherent && ok4
 	f.sample_diag |= 0 if ok4 else 4
-	dw, dw_ok := pol.decode_pixels_f64(snap.drawable_w)
-	dh, dh_ok := pol.decode_pixels_f64(snap.drawable_h)
-	ok8 := dw_ok && dh_ok && dec_ok && dw == tuple.px && dh == tuple.py
+	ok8 := dec_ok && geo.drawable
 	coherent = coherent && ok8
 	f.sample_diag |= 0 if ok8 else 8
-	bs := f_backing(f, w)
-	bsw, bsw_ok := pol.decode_pixels_f64(f64(bs.width))
-	bsh, bsh_ok := pol.decode_pixels_f64(f64(bs.height))
-	ok16 := bsw_ok && bsh_ok && dec_ok && bsw == tuple.px && bsh == tuple.py
+	ok16 := dec_ok && geo.backing
 	coherent = coherent && ok16
 	f.sample_diag |= 0 if ok16 else 16
 	ok32 := snap.hierarchy_ok && snap.visible && !snap.mini && !snap.fullscreen
@@ -1006,38 +1027,30 @@ begin :: proc(f: ^Fixture, w: ^win.Window, scale: int) -> Report {
 		obs.screen_ok = snap.screen_ok
 		return begin_fail(f, .Unsupported, diag, obs, scale)
 	}
-	nb, nb_ok := pol.decode_scale(snap.backing)
-	bw, bw_ok := pol.decode_points(snap.bounds.w)
-	bh, bh_ok := pol.decode_points(snap.bounds.h)
-	dw, dw_ok := pol.decode_pixels_f64(snap.drawable_w)
-	dh, dh_ok := pol.decode_pixels_f64(snap.drawable_h)
 	// Occlusion alone never rejects: visibility means isVisible. A
 	// covered or freshly fronted window can report a clear Visible
 	// occlusion bit while still presenting correctly; the bit is
 	// recorded in begin_diag (32) for diagnostics only.
 	if snap.occluded {diag += 32}
-	// Backing-converted size must match the published pixels exactly.
-	bs := f_backing(f, w)
-	bsw, bsw_ok := pol.decode_pixels_f64(f64(bs.width))
-	bsh, bsh_ok := pol.decode_pixels_f64(f64(bs.height))
-	backing_ok := bsw_ok && bsh_ok && bsw == tuple.px && bsh == tuple.py
+	// The bounds, drawable and backing-converted sizes must match the
+	// published tuple exactly.
+	geo := match_geometry(snap, f_backing(f, w), tuple)
 	// Automatic sizing state must be queryable and enabled: a manually
 	// scaled view (autoResizeDrawable=false) is rejected before any
 	// lease opens, even if its sizes currently agree, because moving
 	// displays would not resize its drawable. The enabled value is
 	// then required unchanged on every leg.
-	if !nb_ok || nb != tuple.backing || !bw_ok || !bh_ok || bw != tuple.width || bh != tuple.height ||
-		!dw_ok || !dh_ok || dw != tuple.px || dh != tuple.py || !backing_ok ||
+	if !geo.scale || !geo.bounds || !geo.drawable || !geo.backing ||
 		!snap.hierarchy_ok || !snap.visible || snap.mini || snap.fullscreen ||
 		!snap.auto_ok || !snap.auto_resize {
-		if !nb_ok || nb != tuple.backing {diag += 1}
-		if !bw_ok || !bh_ok || bw != tuple.width || bh != tuple.height {diag += 2}
-		if !dw_ok || !dh_ok || dw != tuple.px || dh != tuple.py {diag += 4}
+		if !geo.scale {diag += 1}
+		if !geo.bounds {diag += 2}
+		if !geo.drawable {diag += 4}
 		if !snap.hierarchy_ok {diag += 8}
 		if !snap.visible {diag += 16}
 		if snap.mini {diag += 64}
 		if snap.fullscreen {diag += 128}
-		if !backing_ok {diag += 256}
+		if !geo.backing {diag += 256}
 		if !snap.auto_ok {diag += 512}
 		if !snap.auto_resize {diag += 1024}
 		obs.screen_id = snap.screen_id

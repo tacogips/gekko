@@ -74,27 +74,14 @@ native_check :: proc(st: ^State, f: ^window.Frame) -> Error {
 	if .RenderTarget not_in tex->usage() || tex->storageMode() == .Memoryless {
 		return .Metal
 	}
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 || att->resolveTexture() != nil {
+	if !metal.attachment_is_base_level(att) || att->resolveTexture() != nil {
 		return .Metal
 	}
-	for i in 1 ..< 8 {
-		extra := colors->object(NS.UInteger(i))
-		if extra != nil && (extra->texture() != nil || extra->resolveTexture() != nil) {
-			return .Metal
-		}
-	}
-	depth, stencil := rpd->depthAttachment(), rpd->stencilAttachment()
-	if depth != nil && (depth->texture() != nil || depth->resolveTexture() != nil) {
+	// Messages to a nil attachment answer nil, so an absent slot counts as empty.
+	if !metal.unused_attachments_empty(rpd, colors, .Texture_And_Resolve) {
 		return .Metal
 	}
-	if stencil != nil && (stencil->texture() != nil || stencil->resolveTexture() != nil) {
-		return .Metal
-	}
-	rw, rh := rpd->renderTargetWidth(), rpd->renderTargetHeight()
-	if (rw != 0 && rw != tw) || (rh != 0 && rh != th) {
-		return .Metal
-	}
-	if rpd->renderTargetArrayLength() > 1 || rpd->rasterizationRateMap() != nil {
+	if !metal.render_area_matches(rpd, tw, th) {
 		return .Metal
 	}
 	return .None

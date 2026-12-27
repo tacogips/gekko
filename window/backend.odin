@@ -553,9 +553,7 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 		// none was made. The fence also waits for buffers a host committed on this queue; if it
 		// cannot be established, the barrier still proves the window's own work finished and the
 		// host's release contract covers the rest.
-		if !gm.renderer_destroy_checked(&ns.renderer) {
-			gm.renderer_release_drained(&ns.renderer)
-		}
+		window_release_renderer(w, &ns.renderer)
 	}
 }
 

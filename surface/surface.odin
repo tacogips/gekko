@@ -583,16 +583,10 @@ check_pass :: proc(c: ^Compositor, t: ^Target, cmd: ^gpu.Command, pass: ^gpu.Pas
 	if dest == nil {
 		return .Incompatible
 	}
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 ||
-	   att->storeAction() != .Store || att->resolveTexture() != nil {
+	if !m.attachment_is_base_level(att) || att->storeAction() != .Store || att->resolveTexture() != nil {
 		return .Incompatible
 	}
-	for i in 1 ..< 8 {
-		if colors->object(NS.UInteger(i))->texture() != nil {
-			return .Incompatible
-		}
-	}
-	if pass->depthAttachment()->texture() != nil || pass->stencilAttachment()->texture() != nil {
+	if !m.unused_attachments_empty(pass, colors, .Texture_Only) {
 		return .Incompatible
 	}
 	raw_w, raw_h := dest->width(), dest->height()
@@ -603,9 +597,7 @@ check_pass :: proc(c: ^Compositor, t: ^Target, cmd: ^gpu.Command, pass: ^gpu.Pas
 	if !composition_valid(t.size, size, actual) {
 		return .Incompatible
 	}
-	rw, rh := pass->renderTargetWidth(), pass->renderTargetHeight()
-	if (rw != 0 && rw != raw_w) || (rh != 0 && rh != raw_h) ||
-	   pass->renderTargetArrayLength() > 1 || pass->rasterizationRateMap() != nil {
+	if !m.render_area_matches(pass, raw_w, raw_h) {
 		return .Incompatible
 	}
 	if cmd->commandQueue() != c.queue {

@@ -120,9 +120,12 @@ Build_Stats :: struct {
 	bytes:        int, // final buffer payload
 }
 
-// Owned result of CPU preparation. Free with `geometry_destroy` and the same allocator.
+// Owned result of CPU preparation. Free with `geometry_destroy`, which uses the building
+// allocator. Move it, never copy it.
 Geometry :: struct {
-	edges:      [][4]f32,
+	edges:      [][4]f32, // the filled prefix of `owned_edges`
+	owned_edges: [dynamic][4]f32, // holds the capacity and allocator of `edges`
+	allocator:  runtime.Allocator, // of `offsets` and `indices`
 	offsets:    []u32, // band_count + 1
 	indices:    []u32,
 	box:        [4]int, // left, top, right, bottom outer pixel box inside the target
@@ -131,11 +134,12 @@ Geometry :: struct {
 	stats:      Build_Stats,
 }
 
+// `allocator` is compatibility-only and ignored: the blocks go back to the allocators `g` carries.
 geometry_destroy :: proc(g: ^Geometry, allocator := context.allocator) {
 	if g == nil {return}
-	delete(g.edges, allocator)
-	delete(g.offsets, allocator)
-	delete(g.indices, allocator)
+	delete(g.owned_edges)
+	delete(g.offsets, g.allocator)
+	delete(g.indices, g.allocator)
 	g^ = {}
 }
 
@@ -825,14 +829,14 @@ stroke_run :: proc(c: ^Prep, v: []Vertex, closed: bool) -> Error {
 // ---------------------------------------------------------------------------------
 
 @(private)
-prep_destroy :: proc(c: ^Prep, keep_edges: bool) {
+prep_destroy :: proc(c: ^Prep) {
 	scratch_free(&c.s, &c.verts)
 	scratch_free(&c.s, &c.contours)
 	scratch_free(&c.s, &c.dverts)
 	scratch_free(&c.s, &c.dcontours)
 	scratch_free(&c.s, &c.poly)
 	scratch_free(&c.s, &c.poly32)
-	if !keep_edges {scratch_free(&c.s, &c.edges)}
+	scratch_free(&c.s, &c.edges)
 }
 
 // Pixel rows band range [b0, b1] an edge intersects, half-open in y, or ok=false.
@@ -879,8 +883,7 @@ build_geometry :: proc(
 	c.poly = make([dynamic]Point, 0, 0, allocator)
 	c.poly32 = make([dynamic][2]f32, 0, 0, allocator)
 	c.edges = make([dynamic][4]f32, 0, 0, allocator)
-	ok := false
-	defer prep_destroy(&c, ok)
+	defer prep_destroy(&c)
 
 	rule := Fill_Rule.Nonzero
 	// The stroke radius must be known before flattening: it drives the tangent variation
@@ -934,8 +937,6 @@ build_geometry :: proc(
 	if !c.have_bounds || len(c.edges) == 0 {
 		geo.box = {}
 		geo.stats.scratch_peak = c.s.peak
-		scratch_free(&c.s, &c.edges)
-		ok = false
 		return geo, .None
 	}
 	box := [4]int {
@@ -950,8 +951,6 @@ build_geometry :: proc(
 	box[3] = clamp(box[3], 0, target.pixels.y)
 	if box[0] >= box[2] || box[1] >= box[3] {
 		geo.stats.scratch_peak = c.s.peak
-		scratch_free(&c.s, &c.edges)
-		ok = false
 		return geo, .None // everything lies outside the visible target
 	}
 	geo.box = box
@@ -969,33 +968,29 @@ build_geometry :: proc(
 	}
 	offsets, oe := scratch_make_slice(&c.s, bands + 1, u32)
 	if oe != .None {return {}, oe}
-	cursor, ce := scratch_make_slice(&c.s, bands, u32)
-	if ce != .None {
-		delete(offsets, allocator)
-		return {}, ce
-	}
-	// Use the final allocator for outputs so ownership transfers without a copy.
-	indices, ie := scratch_make_slice(&c.s, int(total), u32)
-	if ie != .None {
-		delete(offsets, allocator)
+	cursor, indices: []u32
+	published := false
+	defer {
 		delete(cursor, allocator)
-		return {}, ie
+		if !published {
+			delete(offsets, allocator)
+			delete(indices, allocator)
+		}
 	}
-	cleanup := proc(a: []u32, b: []u32, cur: []u32, alloc: runtime.Allocator) {
-		delete(a, alloc)
-		delete(b, alloc)
-		delete(cur, alloc)
-	}
+	ce: Error
+	cursor, ce = scratch_make_slice(&c.s, bands, u32)
+	if ce != .None {return {}, ce}
+	// Use the final allocator for outputs so ownership transfers without a copy.
+	ie: Error
+	indices, ie = scratch_make_slice(&c.s, int(total), u32)
+	if ie != .None {return {}, ie}
 	for e in c.edges {
 		b0, b1, vis := edge_band_range(e, target.pixels.y)
 		if !vis {continue}
 		for b in b0 ..= b1 {offsets[b + 1] += 1}
 	}
 	for b in 0 ..< bands {
-		if int(offsets[b + 1]) > lim.band_refs_each {
-			cleanup(offsets, indices, cursor, allocator)
-			return {}, .Limit
-		}
+		if int(offsets[b + 1]) > lim.band_refs_each {return {}, .Limit}
 		offsets[b + 1] += offsets[b]
 		cursor[b] = offsets[b]
 	}
@@ -1007,26 +1002,22 @@ build_geometry :: proc(
 			cursor[b] += 1
 		}
 	}
-	delete(cursor, allocator)
 
 	bytes := edge_count * size_of([4]f32) + len(offsets) * 4 + len(indices) * 4
-	if bytes > lim.buffer_bytes {
-		cleanup(offsets, indices, nil, allocator)
-		return {}, .Limit
-	}
-	if !verify_bands(offsets, indices, edge_count) {
-		cleanup(offsets, indices, nil, allocator)
-		return {}, .Limit
-	}
+	if bytes > lim.buffer_bytes {return {}, .Limit}
+	if !verify_bands(offsets, indices, edge_count) {return {}, .Limit}
 
-	geo.edges = c.edges[:]
+	published = true
+	geo.allocator = allocator
+	geo.owned_edges = c.edges
+	c.edges = nil
+	geo.edges = geo.owned_edges[:]
 	geo.offsets = offsets
 	geo.indices = indices
 	geo.stats.edges = edge_count
 	geo.stats.refs = len(indices)
 	geo.stats.bytes = bytes
 	geo.stats.scratch_peak = c.s.peak
-	ok = true
 	return geo, .None
 }
 

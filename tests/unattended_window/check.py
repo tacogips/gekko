@@ -61,6 +61,7 @@ QUINT_TRACES = 60
 QUINT_STEPS = 24
 
 UNIT_TESTS = [
+    "unattended_model_matches_fake_session",
     "unattended_invalid_combinations_are_bad_config", "unattended_run_rejects_caller_backend_before_appkit",
     "unattended_text_client_keeps_ordinary_validation", "unattended_singleton_decisions",
     "unattended_turn_decisions", "unattended_stall_bound", "unattended_release_barrier",
@@ -359,7 +360,7 @@ def gate_replay(h, files, rand):
     binaries = {}
     for mode in MODES:
         binary = h.bin / f"replay-{mode}"
-        h.build("replay", "tests/unattended_window/replay", binary, mode)
+        h.build("replay", "tests/unattended_window/replay", binary, mode, ["-define:WINDOW_UNATTENDED_MODEL=true"])
         binaries[mode] = binary
         o, _ = h.run(f"replay-itf-{mode}", [str(binary), "itf", *everything])
         m = re.search(r"REPLAY traces=(\d+) steps=(\d+)", o)

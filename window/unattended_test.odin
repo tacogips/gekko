@@ -453,3 +453,56 @@ unattended_model_stall_fails_never_closes_cleanly :: proc(t: ^testing.T) {
 	code, _ = model_step(&m, .Idle_Stall, 0)
 	testing.expect_value(t, code, 0) // already stopped: the first failure stays
 }
+
+// The simulator the Quint replay drives must agree with the real session, on the fake backend,
+// about a deferred draw, a completion that arrives after the stop and a cleanup refused for it.
+@(test)
+unattended_model_matches_fake_session :: proc(t: ^testing.T) {
+	f: Fake
+	fake_init(&f)
+	defer fake_destroy(&f)
+	p: Probe
+	w := new(Window)
+	defer free(w)
+	h := probe_hooks()
+	h.draw = proc(w: ^Window, user: rawptr, frame: Frame) -> bool {
+		p := (^Probe)(user)
+		p.draws += 1
+		if p.draws == 1 {window_defer_frame(w)}
+		return true
+	}
+	if !testing.expect(t, window_begin(w, unattended_config(&f), h, &p, &f.b)) {return}
+	for w.acquired != SLOTS_ALL && window_acquire_next(w) {}
+	if !testing.expect(t, window_enter_init(w)) {return}
+	m: Model
+	model_step(&m, .Request, 0)
+	testing.expect_value(t, window_frame_cycle(w), Frame_Outcome.Skipped)
+	model_step(&m, .Turn, TURN_DEFER)
+	testing.expect_value(t, w.frame_deferral == .Waiting, m.waiting)
+	testing.expect_value(t, w.dirty, m.dirty)
+	testing.expect_value(t, int(w.gpu.submitted), m.commits)
+
+	window_request_display(w)
+	model_step(&m, .Request, 0)
+	testing.expect_value(t, window_frame_cycle(w), Frame_Outcome.Submitted)
+	model_step(&m, .Turn, TURN_COMMIT)
+	testing.expect_value(t, int(w.gpu.submitted), m.commits)
+
+	// Stop with the submission outstanding: both refuse to clean up.
+	window_request_close(w)
+	model_step(&m, .Close, 0)
+	testing.expect(t, window_unwind_begin(w))
+	model_step(&m, .Unwind, 0)
+	code, _ := model_step(&m, .Cleanup, 0)
+	testing.expect_value(t, window_cleanup(w), code == 1)
+	testing.expect_value(t, p.closes, m.closes)
+
+	// The late completion releases both exactly once.
+	fake_complete(w, true)
+	model_step(&m, .Complete, 0)
+	code, _ = model_step(&m, .Cleanup, 0)
+	testing.expect_value(t, window_cleanup(w), code == 1)
+	testing.expect_value(t, p.closes, m.closes)
+	testing.expect_value(t, p.closes, 1)
+	testing.expect_value(t, f.counts[.Front], 0)
+}

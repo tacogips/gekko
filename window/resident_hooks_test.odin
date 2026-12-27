@@ -142,7 +142,7 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 			h.d.rs.starts = 1
 			h.d.rs.retires = 1
 			h.d.rs.ended = 1
-			h.d.rs.end_r = 1
+			h.d.rs.end_r = .Requested
 			h.d.ended_res.reason = .Requested
 			h.ended_base = 1
 		}
@@ -197,7 +197,7 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 		o.up = b2i(s.up)
 		o.ended = i64(h.ended_n + h.ended_base)
 		o.upd = i64(h.f.counts[.Update])
-		o.end_r = i64(d.ended_res.reason)
+		o.end_r = i64(res_reason_code(d.ended_res.reason))
 		o.end_e = b2i(d.ended_res.failure != .None)
 		o.fx = i64(d.fx)
 		if !fresh {
@@ -206,7 +206,7 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 			o.acq = i64(h.f.counts[.Acquire] - h.b_acquire)
 			o.rel = i64(h.f.counts[.Release] - h.b_release)
 			o.stopped = b2i(w.stopped)
-			o.reason = i64(w.reason)
+			o.reason = i64(res_reason_code(w.reason))
 			o.err = b2i(w.failure != .None)
 			o.ncl = b2i(w.native_closed)
 			o.det = i64(h.f.counts[.Detach] - h.b_detach)
@@ -253,6 +253,16 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 		if h.d.rs.starts > before {
 			resident_rebase(h)
 		}
+	}
+
+	// The reply a trace code names, by the driver's own encoding.
+	resident_reply_of_code :: proc(code: int) -> (Resident_Action, bool) {
+		for a in Resident_Action {
+			if res_reply_code(a) == code {
+				return a, true
+			}
+		}
+		return .Wait, false
 	}
 
 	// Executes one replay input with the production driver. False: an unknown operation or an
@@ -355,10 +365,11 @@ when WINDOW_RESIDENT_TEST_HOOKS {
 		case "cleanup":
 			rd_cleanup(d)
 		case "ended_reply":
-			if arg < 0 || arg > 3 {
+			action, known := resident_reply_of_code(arg)
+			if !known {
 				return false
 			}
-			h.next = resident_request(h, Resident_Action(arg), arg == 1)
+			h.next = resident_request(h, action, action == .Open)
 			rd_deliver_ended(d)
 		case "enter_cb":
 			if res_in_session(&d.rs) && w.depth == 0 {

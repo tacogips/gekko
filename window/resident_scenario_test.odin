@@ -162,11 +162,11 @@ sc_past :: proc() -> time.Tick {
 
 @(test)
 resident_step_quit_is_latched_while_stopping :: proc(t: ^testing.T) {
-	st := Res_State{ph = .Stopping, begun = true, init_e = true, up = true, stopped = true, reason = 2, ncl = true, acq = 5, out = 1}
+	st := Res_State{ph = .Stopping, begun = true, init_e = true, up = true, stopped = true, reason = .Native_Closed, ncl = true, acq = 5, out = 1}
 	n, fx := res_step(st, .Turn_Quit, 0)
 	testing.expect(t, n.quit)
 	testing.expect_value(t, n.ph, Res_Phase.Stopping)
-	testing.expect_value(t, n.reason, u8(2))
+	testing.expect_value(t, n.reason, Reason.Native_Closed)
 	testing.expect_value(t, n.out, 1)
 	testing.expect_value(t, fx, u16(0))
 	for op in ([?]Res_Op{.Turn_Wait, .Turn_Open, .Turn_Close}) {

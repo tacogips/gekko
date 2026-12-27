@@ -237,5 +237,5 @@ resident_stale_native_event_is_ignored :: proc(t: ^testing.T) {
 	n, _ = res_step(st, .Native, 0)
 	testing.expect(t, n.ncl)
 	testing.expect_value(t, n.ph, Res_Phase.Stopping)
-	testing.expect_value(t, n.reason, u8(2))
+	testing.expect_value(t, n.reason, Reason.Native_Closed)
 }

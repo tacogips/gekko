@@ -578,9 +578,84 @@ allocator_failure_unwinds_without_leaks :: proc(t: ^testing.T) {
 			testing.expectf(t, g.edges == nil && g.offsets == nil && g.indices == nil, "n=%d: partial result", n)
 		}
 		testing.expectf(t, len(track.allocation_map) == 0, "n=%d: %d allocations leaked", n, len(track.allocation_map))
+		testing.expectf(t, len(track.bad_free_array) == 0, "n=%d: %d bad frees", n, len(track.bad_free_array))
 		if succeeded {break}
 	}
 	testing.expect(t, succeeded, "eventually succeeds with enough allocations")
+}
+
+// Records the size of every live block and counts frees that disagree with it or name an
+// unknown block.
+@(private = "file")
+Sized :: struct {
+	backing: runtime.Allocator,
+	ptr:     [128]rawptr,
+	size:    [128]int,
+	live:    int,
+	bad:     int,
+	calls:   int,
+}
+
+@(private = "file")
+sized_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, runtime.Allocator_Error) {
+	s := (^Sized)(data)
+	s.calls += 1
+	if old != nil && (mode == .Free || mode == .Resize || mode == .Resize_Non_Zeroed) {
+		found := false
+		for p, i in s.ptr {
+			if p == old {
+				found = true
+				if old_size != s.size[i] {s.bad += 1}
+				s.ptr[i] = nil
+				s.live -= 1
+				break
+			}
+		}
+		if !found {s.bad += 1}
+	}
+	out, err := s.backing.procedure(s.backing.data, mode, size, alignment, old, old_size, loc)
+	if err == nil && len(out) > 0 {
+		for p, i in s.ptr {
+			if p == nil {
+				s.ptr[i], s.size[i] = raw_data(out), size
+				s.live += 1
+				break
+			}
+		}
+	}
+	return out, err
+}
+
+// A short edge list keeps a larger capacity: every block must still be returned with its
+// own size to its own allocator, whatever the context allocator is at destruction and whatever
+// allocator a caller passes (the argument is compatibility-only).
+@(test)
+short_edge_list_is_released_whole :: proc(t: ^testing.T) {
+	// `same` destroys under the building allocator, so only a wrong size can be noticed.
+	for corners in 2 ..= 14 {for same in ([?]bool{true, false}) {
+		sized := Sized{backing = context.allocator}
+		alloc := runtime.Allocator{sized_proc, &sized} // lifetime: sized outlives the geometry
+		cmds: [dynamic; 16]Command
+		append(&cmds, mv(2, 2))
+		for i in 0 ..< corners {append(&cmds, ln(f64(4 + i), f64(4 + (i % 2) * 9)))}
+		g, e := build_geometry(T24x20, cmds[:], fill_style(), DEFAULT_LIMITS, alloc)
+		testing.expect_value(t, e, Error.None)
+		testing.expectf(t, len(g.edges) > 0 && len(g.edges) < 16, "%d edges", len(g.edges))
+		other := Sized{backing = context.allocator}
+		{
+			elsewhere := runtime.Allocator{sized_proc, &other}
+			context.allocator = alloc if same else elsewhere
+			switch corners % 3 {
+			case 0: geometry_destroy(&g)
+			case 1: geometry_destroy(&g, elsewhere)
+			case:   geometry_destroy(&g, allocator = elsewhere)
+			}
+			geometry_destroy(&g, elsewhere)
+		}
+		testing.expect_value(t, other.calls, 0)
+		testing.expectf(t, sized.bad == 0, "%d corners: %d wrong frees", corners, sized.bad)
+		testing.expectf(t, sized.live == 0, "%d corners: %d blocks leaked", corners, sized.live)
+	}}
 }
 
 @(test)

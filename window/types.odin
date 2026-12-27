@@ -61,6 +61,9 @@ Config :: struct {
 	// nonactivating, utility_panel, capture_drawable, appearance, a caller backend,
 	// run_retained and run_resident (Bad_Config). See window/unattended.odin.
 	unattended: bool,
+	// Off by default. Records a failed final fence at renderer release as .Gpu, so the Result of the
+	// run reports it. An earlier failure and its diagnostic are kept.
+	report_release_failure: bool,
 }
 
 Native :: struct {
@@ -254,7 +257,8 @@ Phase :: enum u8 {
 	Closed,
 }
 
-// Resource slots in acquisition order. Released in reverse order.
+// Resource slots in acquisition order: `window_acquire_next` and the resident decision read it
+// from this declaration. Released in reverse order.
 Slot :: enum u8 {
 	Renderer, // gm.Renderer
 	Block, // GPU completion block

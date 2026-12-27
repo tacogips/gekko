@@ -578,3 +578,13 @@ at `.raven/window-fixture-verify.log` (Lean prove, Quint check,
 pre-correction code; the full Riela verify run on this corrected
 code remains the terminal evidence for those items and is pending
 at this handoff — pending is not a pass for them.
+
+## One geometry evaluator
+
+`match_geometry` is the only place `begin` and `resolve_sample` decode the
+snapshot's backing scale, bounds, drawable and the backing-converted size.
+It takes values and returns four agreements with a published tuple. Each
+phase keeps its own bits (begin 1, 2, 4, 256; sample 2, 4, 8, 16), and each
+still reads the backing size once per attempt. `geometry_test.odin` pins the
+bits for begin, seek, hold and restore. The unit tests run under
+`verify:unattended-window`.

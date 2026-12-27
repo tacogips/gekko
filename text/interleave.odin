@@ -99,23 +99,13 @@ validate_pass_descriptor :: proc(
 	if att->texture() != target {
 		return .Bad_Input
 	}
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 || att->resolveTexture() != nil {
+	if !metal.attachment_is_base_level(att) || att->resolveTexture() != nil {
 		return .Metal
 	}
-	for i in 1 ..< 8 {
-		extra := colors->object(NS.UInteger(i))
-		if extra->texture() != nil || extra->resolveTexture() != nil {
-			return .Metal
-		}
-	}
-	depth, stencil := rpd->depthAttachment(), rpd->stencilAttachment()
-	if depth->texture() != nil || depth->resolveTexture() != nil ||
-	   stencil->texture() != nil || stencil->resolveTexture() != nil {
+	if !metal.unused_attachments_empty(rpd, colors, .Texture_And_Resolve) {
 		return .Metal
 	}
-	rw, rh := rpd->renderTargetWidth(), rpd->renderTargetHeight()
-	if (rw != 0 && rw != NS.UInteger(w)) || (rh != 0 && rh != NS.UInteger(h)) ||
-	   rpd->renderTargetArrayLength() > 1 || rpd->rasterizationRateMap() != nil {
+	if !metal.render_area_matches(rpd, NS.UInteger(w), NS.UInteger(h)) {
 		return .Metal
 	}
 	if clear_pass {

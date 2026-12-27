@@ -39,7 +39,7 @@ Res_Op :: enum u8 {
 	Acquire, // a == 1: the slot failed
 	Init_Enter,
 	Go_Live,
-	Stop, // a: the observed reason (1 requested, 2 native, 3 failure)
+	Stop, // a: res_reason_code of the observed reason
 	Fail,
 	Native, // a == 1: an event of an old generation
 	Submit,
@@ -48,7 +48,7 @@ Res_Op :: enum u8 {
 	Drain, // the deadline passed with work outstanding
 	Retire, // claims cleanup
 	Cleanup,
-	Ended_Reply, // a: 0 wait, 1 open, 2 close, 3 quit
+	Ended_Reply, // a: res_reply_code of the reply
 	Enter_Cb,
 	Leave_Cb,
 	Quarantine, // unattended scope only: the drain deadline passed and debt persisted after a recheck
@@ -63,8 +63,48 @@ FX_UPDATE :: 32
 FX_EXIT :: 64
 FX_REFUSE :: 128 // Ended without a session: the open carried a backend
 
-RES_SLOTS :: 5
-RES_VIEW_SLOT_COUNT :: 3 // acquired slots that include the view
+RES_SLOTS :: len(Slot)
+RES_VIEW_SLOT_COUNT :: int(Slot.View) + 1 // acquired slots that include the view
+
+// Numeric codes of the Lean and Quint models and their replays. They are fixed by those
+// contracts and do not follow enum declaration order.
+res_reason_code :: proc(r: Reason) -> int {
+	switch r {
+	case .None:
+		return 0
+	case .Requested:
+		return 1
+	case .Native_Closed:
+		return 2
+	case .Failure:
+		return 3
+	}
+	return 0
+}
+
+// False for a code that names no stop reason.
+res_reason_of_code :: proc(code: int) -> (Reason, bool) {
+	for r in Reason {
+		if r != .None && res_reason_code(r) == code {
+			return r, true
+		}
+	}
+	return .None, false
+}
+
+res_reply_code :: proc(a: Resident_Action) -> int {
+	switch a {
+	case .Wait:
+		return 0
+	case .Open:
+		return 1
+	case .Close:
+		return 2
+	case .Quit:
+		return 3
+	}
+	return 0
+}
 
 // Private bookkeeping of the driver. Counts are unbounded here; the models bound them.
 Res_State :: struct {
@@ -78,7 +118,7 @@ Res_State :: struct {
 	init_e:  bool, // the init hook was entered
 	up:      bool, // startup observed live
 	stopped: bool,
-	reason:  u8, // first stop reason: 0 none, 1 requested, 2 native, 3 failure
+	reason:  Reason, // first stop reason
 	err:     bool, // a failure was recorded
 	ncl:     bool, // native close signalled or issued
 	det:     bool, // detached
@@ -91,11 +131,11 @@ Res_State :: struct {
 	nc:      int, // native close calls
 	ended:   int, // Ended notifications delivered
 	upd:     int, // owner updates
-	end_r:   u8, // the reason of the latest Ended result
+	end_r:   Reason, // the reason of the latest Ended result
 	end_e:   bool, // its failure flag
 }
 
-res_stop_gate :: proc(s: ^Res_State, reason: u8, fx: ^u16) {
+res_stop_gate :: proc(s: ^Res_State, reason: Reason, fx: ^u16) {
 	s.stopped = true
 	s.reason = reason
 	s.ph = .Stopping
@@ -106,7 +146,7 @@ res_reserve :: proc(s: ^Res_State) {
 	s.starts += 1
 	s.ph = .Starting
 	s.begun, s.init_e, s.up, s.stopped = false, false, false, false
-	s.reason = 0
+	s.reason = .None
 	s.err, s.ncl, s.det, s.timed = false, false, false, false
 	s.acq, s.rel, s.out = 0, 0, 0
 	s.hc, s.nc = 0, 0
@@ -134,7 +174,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 				s.ph = .Done
 				fx |= FX_EXIT
 			} else if s.ph == .Live {
-				res_stop_gate(&s, 1, &fx)
+				res_stop_gate(&s, .Requested, &fx)
 			}
 			return
 		}
@@ -153,7 +193,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 				s.epoch += 1
 				if a == 1 {
 					s.ph = .Ended
-					s.end_r = 0
+					s.end_r = .None
 					s.end_e = true
 					fx |= FX_ENDED | FX_REFUSE
 					return
@@ -163,7 +203,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 			}
 		case .Live:
 			if op == .Turn_Close {
-				res_stop_gate(&s, 1, &fx)
+				res_stop_gate(&s, .Requested, &fx)
 			} else {
 				s.upd += 1
 				fx |= FX_UPDATE
@@ -177,7 +217,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 		if a == 1 {
 			s.ph = .Ended
 			s.retires += 1
-			s.end_r = 0
+			s.end_r = .None
 			s.end_e = true
 			s.err = true
 			fx |= FX_ENDED
@@ -193,7 +233,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 			s.acq += 1
 		} else {
 			s.err = true
-			res_stop_gate(&s, 3, &fx)
+			res_stop_gate(&s, .Failure, &fx)
 		}
 
 	case .Init_Enter:
@@ -208,8 +248,9 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 		}
 
 	case .Stop:
-		if a >= 1 && a <= 3 && ((s.ph == .Starting && s.begun) || s.ph == .Live) && !s.stopped {
-			res_stop_gate(&s, u8(a), &fx)
+		reason, known := res_reason_of_code(a)
+		if known && ((s.ph == .Starting && s.begun) || s.ph == .Live) && !s.stopped {
+			res_stop_gate(&s, reason, &fx)
 		}
 
 	case .Fail:
@@ -223,7 +264,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 		}
 		s.ncl = true
 		if (s.ph == .Starting || s.ph == .Live) && !s.stopped {
-			res_stop_gate(&s, 2, &fx)
+			res_stop_gate(&s, .Native_Closed, &fx)
 		}
 
 	case .Submit:
@@ -277,7 +318,7 @@ res_step :: proc(s0: Res_State, op: Res_Op, a: int) -> (s: Res_State, fx: u16) {
 	case .Ended_Reply:
 		if s.depth == 0 && s.ph == .Ended {
 			s.ended += 1 // exactly one delivery per Ended
-			if a == 3 {
+			if a == res_reply_code(.Quit) {
 				s.quit = true
 			}
 			if s.quit {
@@ -381,7 +422,7 @@ rd_observe :: proc(d: ^Driver) {
 		d.seen_sub += 1
 	}
 	if w.stopped && !d.rs.stopped {
-		rd_step(d, .Stop, int(w.reason))
+		rd_step(d, .Stop, res_reason_code(w.reason))
 	}
 	if w.failure != .None && !d.rs.err {
 		rd_step(d, .Fail, 0)
@@ -661,7 +702,7 @@ rd_deliver_ended :: proc(d: ^Driver) {
 		req = d.turn(ev, d.user)
 	}
 	d.req = {} // the borrow of the open ends with its Ended
-	rd_step(d, .Ended_Reply, int(req.action))
+	rd_step(d, .Ended_Reply, res_reply_code(req.action))
 	if d.rs.ph == .Done {
 		d.ret_ended = true
 	}

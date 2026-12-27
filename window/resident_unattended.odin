@@ -303,11 +303,11 @@ rdu_deliver_ended :: proc(d: ^Driver) {
 		req = d.turn(ev, d.user)
 	}
 	d.req = {}
-	reply := int(req.action)
+	reply := req.action
 	if d.u.latch.quit {
-		reply = int(Resident_Action.Quit)
+		reply = .Quit
 	}
-	rd_step(d, .Ended_Reply, reply)
+	rd_step(d, .Ended_Reply, res_reply_code(reply))
 	if d.rs.ph == .Done {
 		d.ret_ended = true
 	}

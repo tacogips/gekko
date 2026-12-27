@@ -41,6 +41,7 @@ run = [
   "odin test metal -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/metal-test",
   "MTL_DEBUG_LAYER=1 odin test gpu -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-test",
   "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do MTL_DEBUG_LAYER=1 odin test gpu -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-$mode; done",
+  "odin test metal/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/metal-demo-test",
   "odin build metal/demo -out:.raven/metal-demo",
   ".raven/raven lean prove metal/Geometry.lean",
   ".raven/raven lean prove metal/Batch.lean",
@@ -204,6 +205,7 @@ run = ".raven/raven quint verify ui/scene.qnt --backend tlc --max-steps 4 --inva
 depends = ["build:raven"]
 run = [
   "odin test bridge -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/bridge-test",
+  "odin test bridge/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/bridge-demo-test",
   "odin build bridge/demo -out:.raven/bridge-demo",
   ".raven/raven lean prove bridge/Bridge.lean",
 ]
@@ -267,9 +269,10 @@ depends = ["build:raven"]
 run = "python -B tests/resident_window/check.py"
 
 [tasks."verify:unattended-window"]
-description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (two-hour limit), then the geometry startup gate"
+description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (two-hour limit), after the window/fixture unit tests and before the geometry startup gate"
 depends = ["build:raven"]
 run = [
+  "odin test window/fixture -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-fixture-test",
   "python -B tests/unattended_window/check.py",
   ".raven/raven builds run -- python -B tests/geometry_startup/check.py",
 ]

@@ -453,25 +453,17 @@ check_destination :: proc(
 	if dest == nil {
 		return false
 	}
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 ||
-	   att->storeAction() != .Store || att->resolveTexture() != nil {
+	if !m.attachment_is_base_level(att) || att->storeAction() != .Store || att->resolveTexture() != nil {
 		return false
 	}
-	for i in 1 ..< 8 {
-		if colors->object(NS.UInteger(i))->texture() != nil {
-			return false
-		}
-	}
-	if pass->depthAttachment()->texture() != nil || pass->stencilAttachment()->texture() != nil {
+	if !m.unused_attachments_empty(pass, colors, .Texture_Only) {
 		return false
 	}
 	raw_w, raw_h := dest->width(), dest->height()
 	if raw_w > MAX_EXTENT || raw_h > MAX_EXTENT || size != {int(raw_w), int(raw_h)} {
 		return false
 	}
-	rw, rh := pass->renderTargetWidth(), pass->renderTargetHeight()
-	if (rw != 0 && rw != raw_w) || (rh != 0 && rh != raw_h) ||
-	   pass->renderTargetArrayLength() > 1 || pass->rasterizationRateMap() != nil {
+	if !m.render_area_matches(pass, raw_w, raw_h) {
 		return false
 	}
 	if cmd->commandQueue() != b.queue || !bool(cmd->retainedReferences()) {

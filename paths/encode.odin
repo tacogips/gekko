@@ -220,23 +220,13 @@ encode_paths :: proc(
 	if cmd->status() != .NotEnqueued {return .Metal}
 	if tex->pixelFormat() != metal.PIXEL_FORMAT || tex->sampleCount() != 1 {return .Unsupported_Target}
 	if .RenderTarget not_in tex->usage() || tex->textureType() != ._2D {return .Unsupported_Target}
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 || att->resolveTexture() != nil {
+	if !metal.attachment_is_base_level(att) || att->resolveTexture() != nil {
 		return .Unsupported_Target
 	}
-	for i in 1 ..< 8 {
-		extra := colors->object(NS.UInteger(i))
-		if extra->texture() != nil || extra->resolveTexture() != nil {return .Unsupported_Target}
-	}
-	depth, stencil := rpd->depthAttachment(), rpd->stencilAttachment()
-	if depth->texture() != nil || depth->resolveTexture() != nil ||
-	   stencil->texture() != nil || stencil->resolveTexture() != nil {
-		return .Unsupported_Target
-	}
+	if !metal.unused_attachments_empty(rpd, colors, .Texture_And_Resolve) {return .Unsupported_Target}
 	w, h := int(tex->width()), int(tex->height())
 	if target.pixels.x != w || target.pixels.y != h {return .Unsupported_Target}
-	rw, rh := rpd->renderTargetWidth(), rpd->renderTargetHeight()
-	if (rw != 0 && rw != NS.UInteger(w)) || (rh != 0 && rh != NS.UInteger(h)) ||
-	   rpd->renderTargetArrayLength() > 1 || rpd->rasterizationRateMap() != nil {
+	if !metal.render_area_matches(rpd, NS.UInteger(w), NS.UInteger(h)) {
 		return .Unsupported_Target
 	}
 	if !finite(clear.red) || !finite(clear.green) || !finite(clear.blue) || !finite(clear.alpha) {

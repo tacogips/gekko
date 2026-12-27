@@ -125,6 +125,10 @@ odin build window/demo -out:.raven/window-demo
 
 Seeded replay samples traces. Add bounded TLC verification of safe from a scratch directory under `.raven` using absolute CLI and model paths, recording the depth separately. Only the coordinator runs the full suite and the window-opening `.raven/window-demo --smoke` in a graphical session.
 
+## Release failure report (`Config.report_release_failure`)
+
+Off by default. The `.Renderer` release runs the checked renderer teardown and, when its final fence cannot be established, releases without it (the drain barrier covers the window's own work). With the option on, that outcome is also recorded as `.Gpu` with the diagnostic `renderer teardown fence failed`, unless the run already has a failure, so `run`'s `Result` carries it. Both quad demos turn it on and exit nonzero.
+
 ## Unattended mode (`Config.unattended`)
 
 An opt-in, low-level facility for automating real native applications from a background process. The default interactive path, nonactivating panels, `run_resident`, `run_retained` and text sessions are unchanged. The full design is `impl-plans/gekko-background/design.md`; checks are `mise run verify:unattended-window` (`tests/unattended_window`).

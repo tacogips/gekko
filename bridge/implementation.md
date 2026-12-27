@@ -5,26 +5,28 @@
 | File | Purpose |
 | --- | --- |
 | `bridge/bridge.odin` | `command_quad` (pure endpoint conversion) and `project` (count scan, then forward write scan, `Short_Output` writes nothing). |
-| `bridge/model.odin` | AppKit-free demo model: persistent IDs (two focusable targets A and B, draggable card), blocker strip, focus outline, clip panel, drag anchor, effect sink, input entry points, `model_build` (begin, check every result, balance clips, commit, publish, then deliver), `model_frame`, `model_close`. |
+| `bridge/demo/model.odin` | AppKit-free demo model: persistent IDs (two focusable targets A and B, draggable card), blocker strip, focus outline, clip panel, drag anchor, effect sink, input entry points, `model_build` (begin, check every result, balance clips, commit, publish, then deliver), `model_frame`, `model_close`. |
 | `bridge/bridge_test.odin` | Windowless tests (CPU geometry and simulated input only; no AppKit window, no GPU, no launch). |
-| `bridge/demo/main.odin` | Native macOS demo: MTKView subclass (`GekkoBridgeView`) with primary-button responder methods, window key/resign delegate, display-on-demand drawing, ordered shutdown. Build only; never launched by tests. |
+| `bridge/demo/main.odin` | Demo on `window.run`: init/close/resize/pointer/focus/draw hooks and the `--smoke` script. The window package owns the native shell, submission and drain. |
 | `bridge/Bridge.lean` | Lean core proof of the list invariant. |
 
 The existing `ui/`, `metal/` and shader interfaces are unchanged.
 
 ## Decisions beyond the design
 
-- Interaction logic lives in `model.odin`, not the demo, so drag, capture, focus, cancellation and redraw requests are testable without AppKit.
+- Interaction logic lives in `demo/model.odin`; `demo/model_test.odin` tests drag, capture, focus and cancellation, and `demo/demo_test.odin` runs the hooks on the window package's fake backend.
 - `Cancel` restores the drag card to the last published origin. `published_card` advances only when the committed scene contains the card, so a removal commit reverts to the last scene where the card existed.
 - A rejected rebuild (`Build_Error.Frame` or `Bad_View`) leaves the previous committed scene, capture and focus, and `model_frame` still projects that scene. `dirty` stays set.
 - `command_quad` stores the preclipped rectangle in both `bounds` and `clip`, widening endpoints individually (`f64(hi) - f64(lo)`).
-- The demo converts between window and view coordinates through AppKit before mapping to top-left logical points.
+- Window pointer events already arrive in top-left logical points; the demo narrows them to f32.
 
 ## Lean proof (`bridge/Bridge.lean`)
 
 `write_eq` (writer with prefix equals `acc ++ filterMap emit`), `indices_sublist`, `output_strictly_increasing`, `written_le`, `count_eq`, `count_matches_write`, `short_needs_count`, and span facts `clip_membership`, `clip_idempotent`, `nested_clip`. Lean core only; no `sorry`.
 
 ## Correction pass (bridge/review.md findings 1-6)
+
+History: items 1 to 3 and 5 describe the former MTKView demo, which `window.run` has replaced.
 
 The native demo and bridge passed the checks in [tests.md](tests.md).
 
@@ -37,7 +39,7 @@ The native demo and bridge passed the checks in [tests.md](tests.md).
 
 ### `--smoke`
 
-The default launch stays interactive. With `--smoke` an `NSTimer` (50 ms) drives the script and a 20 s deadline fails it. Events are real `NSEvent`s from `+[NSEvent mouseEventWithType:...]`, converted to window coordinates with `convertPoint:toView:nil`, and sent only to the demo view with `mouseDown:`, `mouseDragged:` and `mouseUp:` (never posted to the application queue).
+The default launch stays interactive. With `--smoke` an `NSTimer` (50 ms) drives the script and a 20 s deadline fails it. Events are real `NSEvent`s from `+[NSEvent mouseEventWithType:...]`, converted to window coordinates with `convertPoint:toView:nil`, and sent only to the demo view (`window.send_synthetic_mouse`) with `mouseDown:`, `mouseDragged:` and `mouseUp:` (never posted to the application queue).
 
 1. Wait for a frame that completed on the GPU.
 2. Press and release the center of target A. Focus and capture are checked, then a completed frame with the outline (9 quads) and focus on A.

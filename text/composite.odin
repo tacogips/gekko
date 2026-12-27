@@ -69,18 +69,10 @@ encode_composite :: proc(
 	}
 	// Full-texture placement requires level zero, slice zero, plane zero, no resolve and
 	// no other attachment; the caller's attachment binding is never changed.
-	if att->level() != 0 || att->slice() != 0 || att->depthPlane() != 0 || att->resolveTexture() != nil {
+	if !metal.attachment_is_base_level(att) || att->resolveTexture() != nil {
 		return .Metal
 	}
-	for i in 1 ..< 8 {
-		extra := colors->object(NS.UInteger(i))
-		if extra->texture() != nil || extra->resolveTexture() != nil {
-			return .Metal
-		}
-	}
-	depth, stencil := rpd->depthAttachment(), rpd->stencilAttachment()
-	if depth->texture() != nil || depth->resolveTexture() != nil ||
-	   stencil->texture() != nil || stencil->resolveTexture() != nil {
+	if !metal.unused_attachments_empty(rpd, colors, .Texture_And_Resolve) {
 		return .Metal
 	}
 
@@ -88,9 +80,7 @@ encode_composite :: proc(
 	w := int(tex->width())
 	h := int(tex->height())
 	// Zero selects the attachment extent. Every scissor is in full-texture pixels.
-	rw, rh := rpd->renderTargetWidth(), rpd->renderTargetHeight()
-	if (rw != 0 && rw != NS.UInteger(w)) || (rh != 0 && rh != NS.UInteger(h)) ||
-	   rpd->renderTargetArrayLength() > 1 || rpd->rasterizationRateMap() != nil {
+	if !metal.render_area_matches(rpd, NS.UInteger(w), NS.UInteger(h)) {
 		return .Metal
 	}
 	lw, lh := logical_size.x, logical_size.y

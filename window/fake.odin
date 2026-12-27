@@ -76,7 +76,10 @@ Fake :: struct {
 	sample_script:  proc(w: ^Window, f: ^Fake), // runs inside sample before its result is read
 	borrows:        int, // renderer borrows (not a ledger op, so ledger-shaped tests are unaffected)
 	update_script:   proc(w: ^Window, f: ^Fake), // runs inside the resident owner update
-	renderer:        gm.Renderer, // never initialized: state Empty
+	renderer:        gm.Renderer, // Empty unless a test initializes it; the test keeps and destroys it
+	// Opt-in: the test hands the initialized `renderer` to the session, whose .Renderer release
+	// retires it. A run that never acquires that slot leaves it with the test.
+	owns_renderer:   bool,
 	modal:           bool, // a sheet or modal window is up
 	foreign_delegate: bool, // the application already has its own delegate
 	exits:           int, // terminate requests that were allowed to end the process
@@ -163,6 +166,9 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			fake_note(f, .Release, slot)
 			if slot == .Renderer && Capture_Phase(w.capture.phase) != .Empty {
 				capture_clear(w)
+			}
+			if slot == .Renderer && f.owns_renderer {
+				window_release_renderer(w, &f.renderer)
 			}
 			if slot == .View {
 				fake_pop_tokens(f, w)

@@ -1,8 +1,9 @@
 #+build darwin
 package main
 
-// Runnable AppKit + MetalKit demo. Building never launches it; run the binary
-// explicitly (.raven/metal-demo) to open the window. Default launch is interactive.
+// Runnable AppKit + Metal quad demo on the reusable window session. Building never opens a
+// window; run the binary explicitly (.raven/metal-demo). The window package owns the native
+// shell, submission and GPU drain; the demo only builds quads.
 //
 // `--smoke` runs unattended: render and present, observe a completed GPU submission,
 // request a resize, observe a resized frame that also completed on the GPU, then close the
@@ -10,32 +11,23 @@ package main
 
 import "base:runtime"
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:sync"
+import "core:thread"
 import "core:time"
 import gm ".."
-import MTK "vendor:darwin/MetalKit"
+import win "../../window"
+import AK "vendor:darwin/AppKit"
 import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
-import AK "vendor:darwin/AppKit"
 
 SMOKE_DEADLINE :: 20 * time.Second
-DRAIN_DEADLINE :: 5 * time.Second
+PROCESS_DEADLINE :: 35 * time.Second // covers startup and drain; enforced by the watchdog
 INITIAL_SIZE :: NS.Size{800, 600}
 SMOKE_RESIZE_TO :: NS.Size{640, 480}
 
-// Written by Metal completion threads, read on the main thread. Fixed address, no
-// borrowed frame memory is captured.
-Gpu_Stats :: struct {
-	submitted: u32, // incremented on the main thread before commit
-	finished:  u32, // incremented last by the completion handler
-	completed: u32, // finished with status Completed
-	failed:    u32, // finished with any other status
-	err_state: u32, // 0 none, 1 writing, 2 text valid
-	err_len:   int,
-	err_text:  [256]u8,
-}
+// Seam so headless tests can stand in for the GPU encoder.
+Encode :: #type proc(r: ^gm.Renderer, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, lw, lh: f64, quads: []gm.Quad, clear: MTL.ClearColor) -> (bool, string)
 
 Smoke_Stage :: enum {
 	Await_First_Completion,
@@ -44,83 +36,31 @@ Smoke_Stage :: enum {
 	Closing,
 }
 
-App :: struct {
-	renderer:       gm.Renderer,
-	window:         ^AK.Window,
-	view:           ^MTK.View,
-	window_delegate: ^AK.WindowDelegate,
-	delegate:       MTK.OdinViewDelegate, // stable address until detached
-	gpu:            Gpu_Stats,
-	gpu_block:      ^NS.Block, // owned block; each command retains its own reference
-	smoke_block:    ^NS.Block,
-	smoke_timer:    ^NS.Timer,
-	failed:         bool,
-	stopping:       bool,
-	// Last presented frame (main thread only).
-	frames:         int,
-	last_px:        [2]int,
-	// Smoke state.
-	smoke:          bool,
-	stage:          Smoke_Stage,
-	started:        time.Time,
-	first_px:       [2]int,
-	resized_px:     [2]int,
-	resize_mark:    u32, // submissions count when the resized frame was committed
+Demo :: struct {
+	w:           ^win.Window,
+	encode:      Encode,
+	smoke:       bool,
+	stage:       Smoke_Stage,
+	started:     time.Time,
+	failed:      bool,
+	closes:      int,
+	// The last proposed frame; it counts only once its sequence is submitted and settled.
+	frames:      int,
+	last_seq:    u32,
+	last_px:     [2]int,
+	first_px:    [2]int,
+	timer:       ^NS.Timer,
+	timer_block: ^NS.Block,
 }
 
-// Single instance with a stable address; callbacks reach it through user_data.
-app: App
-
-// Posts a dummy event so `run` returns even when no user event is pending.
-// Main thread only.
-stop_loop :: proc() {
-	if app.stopping {
-		return
-	}
-	app.stopping = true
-	if app.view != nil {
-		app.view->setPaused(true)
-		MTK.View_setOdinDelegate(app.view, nil)
-	}
-	nsapp := AK.Application.sharedApplication()
-	nsapp->stop(nil)
-	if ev := AK.Event.otherEventWithType(.ApplicationDefined, {0, 0}, {}, 0, 0, nil, 0, 0, 0); ev != nil {
-		nsapp->postEvent(ev, true)
-	}
-}
+demo: Demo
+watchdog_cancel: u32
 
 fail :: proc(msg: string) {
 	fmt.eprintln("gekko metal demo:", msg)
-	app.failed = true
-	stop_loop()
-}
-
-// Metal completion thread: record the outcome atomically. No context, no frame memory.
-gpu_completed :: proc "c" (user_data: rawptr, cmd: ^MTL.CommandBuffer) {
-	context = runtime.default_context() // Metal thread: no Odin context is inherited
-	s := (^Gpu_Stats)(user_data)
-	NS.scoped_autoreleasepool()
-	if cmd->status() == .Completed {
-		sync.atomic_add(&s.completed, 1)
-	} else {
-		if _, won := sync.atomic_compare_exchange_strong(&s.err_state, 0, 1); won {
-			text := "command buffer ended without Completed status"
-			if e := cmd->error(); e != nil {
-				text = e->localizedDescription()->odinString()
-			}
-			n := copy(s.err_text[:], transmute([]u8)text)
-			s.err_len = n
-			sync.atomic_store(&s.err_state, 2)
-		}
-		sync.atomic_add(&s.failed, 1)
-	}
-	sync.atomic_add(&s.finished, 1) // last: teardown waits for this
-}
-
-// Reports the first async GPU failure once. Main thread.
-check_gpu :: proc() {
-	if sync.atomic_load(&app.gpu.err_state) == 2 && !app.failed {
-		fail(fmt.tprintf("GPU command buffer failed: %s", string(app.gpu.err_text[:app.gpu.err_len])))
+	demo.failed = true
+	if demo.w != nil {
+		win.request_close(demo.w)
 	}
 }
 
@@ -138,295 +78,200 @@ build_scene :: proc(lw, lh: f64, out: ^[6]gm.Quad) {
 	out[5] = {bounds = {-10 * u, -10 * u, u, u}, clip = vp, rgba = {1, 1, 1, 1}}
 }
 
-draw_in_view :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MTK.View) {
-	context = runtime.default_context()
-	a := (^App)(self.user_data)
-	if a.renderer.state != .Ready || a.failed || a.stopping {
-		return
+h_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, renderer: ^gm.Renderer) -> bool {
+	d := (^Demo)(user)
+	d.w = w
+	if d.smoke {
+		// Armed before waiting for frames, independent of whether the view draws.
+		d.started = time.now()
+		block := NS.Block_createLocalWithParam(nil, smoke_tick)
+		if block == nil {
+			fmt.eprintln("gekko metal demo: smoke block allocation failed")
+			return false
+		}
+		d.timer_block = block
+		timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.05, true, auto_cast block)
+		if timer == nil {
+			fmt.eprintln("gekko metal demo: smoke timer allocation failed")
+			return false
+		}
+		timer->retain() // retained beyond the scheduling pool until invalidated in close
+		d.timer = timer
 	}
+	return true
+}
 
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
-	check_gpu()
-	if a.failed {
-		return
+h_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
+	d := (^Demo)(user)
+	d.closes += 1
+	// Invalidate before releasing the block.
+	if d.timer != nil {
+		d.timer->invalidate()
+		d.timer->release()
+		d.timer = nil
 	}
-
-	// Read bounds, pass and drawable from the same view cycle; never cache them.
-	bounds := view->bounds()
-	rpd := view->currentRenderPassDescriptor()
-	drawable := view->currentDrawable()
-	if rpd == nil || drawable == nil {
-		return
+	if d.timer_block != nil {
+		d.timer_block->release()
+		d.timer_block = nil
 	}
-	tex := drawable->texture()
-	if tex == nil || rpd->colorAttachments()->object(0)->texture() != tex {
-		return // transient mismatch; retry on a later callback
-	}
-	px_w, px_h := int(tex->width()), int(tex->height())
-	if px_w <= 0 || px_h <= 0 {
-		return // zero extent during live resize or minimize: skip, not an error
-	}
-	lw, lh := f64(bounds.size.width), f64(bounds.size.height)
-	if math.is_inf(lw) || math.is_inf(lh) || !(lw > 0) || !(lh > 0) {
-		return
-	}
-
-	scene: [6]gm.Quad
-	build_scene(lw, lh, &scene)
-
-	cmd := a.renderer.queue->commandBuffer()
-	if cmd == nil {
-		fail("command buffer allocation failed")
-		return
-	}
-	ok, err := gm.encode_quads(&a.renderer, cmd, rpd, lw, lh, scene[:], MTL.ClearColor{0.08, 0.08, 0.1, 1})
-	if !ok {
-		// Nothing committed: the buffer is abandoned.
-		fail(err)
-		return
-	}
-	cmd->presentDrawable(drawable)
-	cmd->addCompletedHandler(auto_cast a.gpu_block) // ^Block -> ^Objc_Block; copied by Metal
-	sync.atomic_add(&a.gpu.submitted, 1)
-	cmd->commit()
-
-	a.frames += 1
-	a.last_px = {px_w, px_h}
-	if a.smoke && a.stage == .Await_Resized_Frame && a.last_px != a.first_px {
-		a.resized_px = a.last_px
-		a.resize_mark = sync.atomic_load(&a.gpu.submitted)
-		a.stage = .Await_Resized_Completion
+	d.w = nil
+	if d.smoke && d.stage != .Closing && reason != .Failure {
+		fmt.eprintfln("smoke closed early in stage %v", d.stage)
+		d.failed = true
 	}
 }
 
-drawable_size_will_change :: proc "c" (self: ^MTK.OdinViewDelegate, view: ^MTK.View, size: NS.Size) {
-	// Layout is derived from bounds on every draw; nothing is cached.
+h_draw :: proc(w: ^win.Window, user: rawptr, f: win.Frame) -> bool {
+	d := (^Demo)(user)
+	lw, lh := f.metrics.width, f.metrics.height
+	scene: [6]gm.Quad
+	build_scene(lw, lh, &scene)
+	ok, err := d.encode(f.renderer, f.command_buffer, f.pass, lw, lh, scene[:], MTL.ClearColor{0.08, 0.08, 0.1, 1})
+	if !ok {
+		fmt.eprintln("gekko metal demo: frame rejected:", err)
+		return false // fails the session without submission
+	}
+	d.frames += 1
+	d.last_seq = f.sequence
+	d.last_px = {f.metrics.pixel_w, f.metrics.pixel_h}
+	if !d.smoke {
+		win.request_display(w) // interactive drawing is continuous; the smoke script paces itself
+	}
+	return true
+}
+
+// A frame counts only once it was committed (its proposed sequence is the submitted
+// count) and every submission has completed successfully.
+frame_settled :: proc(d: ^Demo, snap: win.Gpu_Snapshot) -> bool {
+	return d.frames >= 1 && snap.settled && snap.submitted > 0 && d.last_seq == snap.submitted
 }
 
 // Main-thread timer (smoke only): advances the scripted scenario and enforces the deadline,
 // independent of whether the view is currently producing frames.
 smoke_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	context = runtime.default_context()
-	if app.stopping {
+	d := &demo
+	if d.w == nil || d.stage == .Closing || d.failed {
 		return
 	}
-	check_gpu()
-	if app.failed {
-		return
-	}
-	if time.since(app.started) > SMOKE_DEADLINE {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+
+	w := d.w
+	snap := win.gpu_snapshot(w)
+	if time.since(d.started) > SMOKE_DEADLINE {
 		fail(fmt.tprintf(
 			"smoke timeout in stage %v (frames=%d submitted=%d completed=%d)",
-			app.stage, app.frames, sync.atomic_load(&app.gpu.submitted), sync.atomic_load(&app.gpu.completed),
+			d.stage, d.frames, snap.submitted, snap.completed,
 		))
 		return
 	}
-	switch app.stage {
+	if snap.failed > 0 {
+		fail("GPU command buffer failed")
+		return
+	}
+	switch d.stage {
 	case .Await_First_Completion:
-		if app.frames >= 1 && sync.atomic_load(&app.gpu.completed) >= 1 {
-			app.first_px = app.last_px
-			fmt.printfln("smoke: first frame %dx%d px presented and completed on GPU", app.first_px[0], app.first_px[1])
-			app.stage = .Await_Resized_Frame
-			app.window->setContentSize(SMOKE_RESIZE_TO)
+		if d.frames == 0 {
+			win.request_display(w) // an inactive app may not have drawn yet
+		}
+		if frame_settled(d, snap) {
+			d.first_px = d.last_px
+			fmt.printfln("smoke: first frame %dx%d px presented and completed on GPU", d.first_px[0], d.first_px[1])
+			d.stage = .Await_Resized_Frame
+			native_window: ^AK.Window = win.native_window(w)
+			native_window->setContentSize(SMOKE_RESIZE_TO)
 		}
 	case .Await_Resized_Frame:
-	// advanced from draw_in_view when a frame with a different pixel size is committed
+		if d.last_px != d.first_px {
+			d.stage = .Await_Resized_Completion
+		}
 	case .Await_Resized_Completion:
-		if sync.atomic_load(&app.gpu.finished) >= app.resize_mark {
-			if sync.atomic_load(&app.gpu.failed) != 0 {
-				check_gpu()
-				return
-			}
+		if frame_settled(d, snap) {
 			fmt.printfln(
 				"smoke: resized frame %dx%d px (was %dx%d) completed on GPU; closing",
-				app.resized_px[0], app.resized_px[1], app.first_px[0], app.first_px[1],
+				d.last_px[0], d.last_px[1], d.first_px[0], d.first_px[1],
 			)
-			app.stage = .Closing
-			app.window->close() // windowWillClose stops the loop
+			d.stage = .Closing // set before closing the native window
+			native_window: ^AK.Window = win.native_window(w)
+			native_window->close() // windowWillClose stops the loop
 		}
 	case .Closing:
 	}
 }
 
-// Idempotent, nil-safe teardown in reverse creation order. Main thread.
-teardown :: proc() {
-	if app.view != nil {
-		app.view->setPaused(true)
-		MTK.View_setOdinDelegate(app.view, nil)
-	}
-	if app.smoke_timer != nil {
-		app.smoke_timer->invalidate()
-		app.smoke_timer = nil
-	}
-	if app.window != nil {
-		app.window->setDelegate(nil)
-		app.window->setContentView(nil)
-	}
-
-	// Wait for every handler to finish so none runs against freed state.
-	deadline := time.now()
-	for sync.atomic_load(&app.gpu.finished) < sync.atomic_load(&app.gpu.submitted) {
-		if time.since(deadline) > DRAIN_DEADLINE {
-			fmt.eprintln("gekko metal demo: timed out waiting for in-flight GPU work")
-			app.failed = true
-			break
+// Demo-only, joined and cancellable; it never touches AppKit. A stalled loop or drain
+// exits the process nonzero without running unsafe destructors.
+watchdog :: proc() {
+	start := time.now()
+	for sync.atomic_load(&watchdog_cancel) == 0 {
+		if time.since(start) > PROCESS_DEADLINE {
+			fmt.eprintln("gekko metal demo: process deadline exceeded (stalled loop or drain)")
+			os.exit(1)
 		}
-		time.sleep(time.Millisecond)
-	}
-	if sync.atomic_load(&app.gpu.err_state) == 2 {
-		fmt.eprintfln("gekko metal demo: GPU failure: %s", string(app.gpu.err_text[:app.gpu.err_len]))
-		app.failed = true
-	}
-	if !gm.renderer_destroy_checked(&app.renderer) {
-		// The renderer and what its submissions use stay in `app` until the process ends.
-		fmt.eprintln("gekko metal demo: GPU drain could not be established")
-		app.failed = true
-		return
-	}
-
-	if app.window_delegate != nil {
-		app.window_delegate->release()
-		app.window_delegate = nil
-	}
-	if app.view != nil {
-		app.view->release()
-		app.view = nil
-	}
-	if app.window != nil {
-		app.window->release()
-		app.window = nil
-	}
-	if app.gpu_block != nil {
-		app.gpu_block->release()
-		app.gpu_block = nil
-	}
-	if app.smoke_block != nil {
-		app.smoke_block->release()
-		app.smoke_block = nil
+		time.sleep(50 * time.Millisecond)
 	}
 }
 
-// Builds everything; on false the caller runs `teardown` to unwind what exists.
-startup :: proc() -> bool {
-	if status, err := gm.renderer_init_checked(&app.renderer); status != .Ready {
-		fmt.eprintln("gekko metal demo:", status, err)
-		delete(err)
-		return false
+config :: proc(smoke: bool) -> win.Config {
+	return win.Config {
+		title    = "Gekko Metal quads",
+		width    = f64(INITIAL_SIZE.width),
+		height   = f64(INITIAL_SIZE.height),
+		activate = !smoke, // smoke suppresses activation
+		report_release_failure = true,
 	}
-
-	block := NS.Block_createLocalWithParam(&app.gpu, gpu_completed)
-	if block == nil {
-		fmt.eprintln("gekko metal demo: completion block allocation failed")
-		return false
-	}
-	app.gpu_block = block
-
-	frame := NS.Rect{{0, 0}, INITIAL_SIZE}
-	app.window = AK.Window.alloc()->initWithContentRect(
-		frame,
-		{.Titled, .Closable, .Resizable, .Miniaturizable},
-		.Buffered,
-		false,
-	)
-	if app.window == nil {
-		fmt.eprintln("gekko metal demo: window allocation failed")
-		return false
-	}
-	app.window->setReleasedWhenClosed(false)
-	app.window->setTitle(NS.AT("Gekko Metal quads"))
-
-	app.view = MTK.View.alloc()->initWithFrame(frame, app.renderer.device)
-	if app.view == nil {
-		fmt.eprintln("gekko metal demo: view allocation failed")
-		return false
-	}
-	app.view->setColorPixelFormat(gm.PIXEL_FORMAT)
-	app.view->setSampleCount(1)
-	app.view->setAutoResizeDrawable(true)
-	app.view->setEnableSetNeedsDisplay(false)
-	app.view->setPaused(false)
-
-	app.window_delegate = AK.window_delegate_register_and_alloc(
-		{
-			windowWillClose = proc(_: ^NS.Notification) {
-				// Stop callbacks first, then end the loop and wake it.
-				stop_loop()
-			},
-		},
-		"GekkoWindowDelegate",
-		context,
-	)
-	if app.window_delegate == nil {
-		fmt.eprintln("gekko metal demo: window delegate allocation failed")
-		return false
-	}
-
-	app.delegate = MTK.OdinViewDelegate {
-		drawInMTKView          = draw_in_view,
-		drawableSizeWillChange = drawable_size_will_change,
-		user_data              = &app,
-	}
-	MTK.View_setOdinDelegate(app.view, &app.delegate)
-
-	app.window->setContentView(app.view) // content view autoresizes with the window
-	app.window->setDelegate(app.window_delegate)
-
-	if app.smoke {
-		app.started = time.now()
-		tblock := NS.Block_createLocalWithParam(nil, smoke_tick)
-		if tblock == nil {
-			fmt.eprintln("gekko metal demo: smoke block allocation failed")
-			return false
-		}
-		app.smoke_block = tblock
-		app.smoke_timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(
-			0.05,
-			true,
-			auto_cast tblock,
-		)
-		if app.smoke_timer == nil {
-			fmt.eprintln("gekko metal demo: smoke timer allocation failed")
-			return false
-		}
-	}
-	return true
 }
 
-run_app :: proc() -> int {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
-	for arg in os.args[1:] {
-		if arg == "--smoke" {
-			app.smoke = true
-		} else {
-			fmt.eprintln("gekko metal demo: unknown argument:", arg)
-			return 2
-		}
-	}
-
-	nsapp := AK.Application.sharedApplication()
-	nsapp->setActivationPolicy(.Regular)
-
-	if startup() {
-		app.window->makeKeyAndOrderFront(nil)
-		if !app.smoke {nsapp->activate()}
-		nsapp->run()
-		if app.smoke && !app.failed && app.stage != .Closing {
-			fmt.eprintfln("smoke closed early in stage %v", app.stage)
-			app.failed = true
-		}
-	} else {
-		app.failed = true
-	}
-	teardown()
-	return 1 if app.failed else 0
+hooks :: proc() -> win.Hooks {
+	return win.Hooks{init = h_init, draw = h_draw, close = h_close}
 }
 
 main :: proc() {
-	if code := run_app(); code != 0 {
-		os.exit(code)
+	demo.encode = gm.encode_quads
+	for arg in os.args[1:] {
+		if arg == "--smoke" {
+			demo.smoke = true
+		} else {
+			fmt.eprintln("gekko metal demo: unknown argument:", arg)
+			os.exit(2)
+		}
 	}
+
+	wd: ^thread.Thread
+	if demo.smoke {
+		wd = thread.create_and_start(watchdog)
+		if wd == nil {
+			fmt.eprintln("gekko metal demo: watchdog thread allocation failed")
+			os.exit(1)
+		}
+	}
+	res := win.run(config(demo.smoke), hooks(), &demo)
+	if wd != nil {
+		sync.atomic_store(&watchdog_cancel, 1)
+		thread.destroy(wd) // joins
+	}
+
+	if !exit_ok(&demo, &res) {
+		os.exit(1)
+	}
+}
+
+// The exit decision of a finished run, with the diagnostics that explain a failure.
+exit_ok :: proc(d: ^Demo, res: ^win.Result) -> bool {
+	ok := win.result_ok(res^) && !d.failed
+	if res.failure != .None {
+		fmt.eprintfln("gekko metal demo: run failed: %v (%s)", res.failure, win.result_diag(res))
+	}
+	if d.smoke {
+		if d.stage != .Closing || res.reason != .Native_Closed || d.closes != 1 {
+			fmt.eprintfln("gekko metal demo: smoke ended in stage %v, reason %v, %d close hooks", d.stage, res.reason, d.closes)
+			ok = false
+		}
+		if !(res.gpu.settled && res.gpu.submitted > 0 && res.gpu.completed == res.gpu.submitted) {
+			fmt.eprintfln("gekko metal demo: GPU not settled: %v", res.gpu)
+			ok = false
+		}
+	}
+	return ok
 }

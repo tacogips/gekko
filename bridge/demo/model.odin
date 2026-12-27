@@ -1,11 +1,12 @@
-package bridge
+package main
 
 // Demo scene model and interaction state, free of AppKit so tests can drive it.
 // The model owns a ui.Window, persistent IDs, the drag anchor and a fixed quad
 // buffer. It must keep a stable address from model_init until model_close.
 
-import metal "../metal"
-import ui "../ui"
+import br ".."
+import metal "../../metal"
+import ui "../../ui"
 
 MAX_QUADS :: 32
 LOG_CAP :: 64
@@ -263,11 +264,11 @@ model_build :: proc(m: ^Model, lw, lh: f64) -> Build_Error {
 
 // Rebuilds when dirty or resized, then projects into the model's quad buffer.
 // A rejected rebuild leaves the previous scene and still projects it.
-model_frame :: proc(m: ^Model, lw, lh: f64) -> (count: int, berr: Build_Error, perr: Project_Error) {
+model_frame :: proc(m: ^Model, lw, lh: f64) -> (count: int, berr: Build_Error, perr: br.Project_Error) {
 	if m.dirty || !m.published || m.published_w != lw || m.published_h != lh {
 		berr = model_build(m, lw, lh)
 	}
-	count, perr = project(&m.win, m.quads[:])
+	count, perr = br.project(&m.win, m.quads[:])
 	return
 }
 

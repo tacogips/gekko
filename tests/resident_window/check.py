@@ -1259,8 +1259,8 @@ def gate_controls(h, traces):
                        "		if a == 1 || !res_in_session(&s) || s.ncl || s.det {",
                        "		if !res_in_session(&s) || s.ncl || s.det {", "staleNativeIgnoredTest", 10, "ph")
     control_production(h, "override-refusal", "window/resident_driver.odin",
-                       "				if a == 1 {\n					s.ph = .Ended\n					s.end_r = 0",
-                       "				if a == 99 {\n					s.ph = .Ended\n					s.end_r = 0",
+                       "				if a == 1 {\n					s.ph = .Ended\n					s.end_r = .None",
+                       "				if a == 99 {\n					s.ph = .Ended\n					s.end_r = .None",
                        "overrideRefusedTest", 1, "ph")
     control_frame_hygiene(h)
     control_milestones(h)

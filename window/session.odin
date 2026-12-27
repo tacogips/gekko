@@ -76,20 +76,15 @@ window_acquire_next :: proc(w: ^Window) -> bool {
 	if w.phase != .Starting || w.stopped {
 		return false
 	}
-	slot: Slot
-	switch {
-	case .Renderer not_in w.acquired:
-		slot = .Renderer
-	case .Block not_in w.acquired:
-		slot = .Block
-	case .View not_in w.acquired:
-		slot = .View
-	case .Delegates not_in w.acquired:
-		slot = .Delegates
-	case .Timer not_in w.acquired:
-		slot = .Timer
-	case:
+	if w.acquired == SLOTS_ALL {
 		return false
+	}
+	slot: Slot
+	for s in Slot { // declaration order is the acquisition order
+		if s not_in w.acquired {
+			slot = s
+			break
+		}
 	}
 	if !w.b.acquire(w.b, w, slot) {
 		failure := Failure.Renderer
@@ -822,6 +817,20 @@ window_finalize :: proc(w: ^Window) {
 call_close :: proc(w: ^Window, ctx: runtime.Context, native: Native, reason: Reason) {
 	context = ctx
 	w.hooks.close(w, w.user, native, reason)
+}
+
+// The renderer release of a drained window, shared by the AppKit and fake backends. A fence that
+// cannot be established falls back to releasing without one, which the drain barrier covers, and
+// is recorded as the run's failure when the config asks (never over an earlier one).
+// lifetime: `r` is owned by the backend of `w` and is Empty on return.
+@(private)
+window_release_renderer :: proc(w: ^Window, r: ^gm.Renderer) {
+	if !gm.renderer_destroy_checked(r) {
+		gm.renderer_release_drained(r)
+		if w.config.report_release_failure {
+			window_fail(w, .Gpu, "renderer teardown fence failed")
+		}
+	}
 }
 
 release_slot :: proc(w: ^Window, slot: Slot) {
