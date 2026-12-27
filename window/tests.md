@@ -65,3 +65,12 @@ Added with the corrective pass recorded in `implementation.md`. `Fake` gained a 
 Expected `odin test window` total after this pass: 62 tests (per the implementer's count; not confirmed by a run).
 
 Still without tests: deferred display, `MAX_RESAMPLES`, nested draw, detached-IMP dispatch, demo smoke-input isolation, and the per-axis nonzero scroll check in `send_synthetic_scroll`.
+
+## Waker tests (`waker_test.odin`)
+
+| Test | What it checks |
+| --- | --- |
+| `waker_owner_refusals_coalescing_and_release` | with fake native steps: refusals acquire nothing, one source per owner, coalescing, a signal during the call gives one more call and never nests, copies and other threads are refused, release from the call is `.Busy`, one invalidation and one drop |
+| `waker_native_delivers_across_threads` | the real source on the main run loop, no window or application object: 1,000 rounds of one signal to a sleeping loop (each within 1 s), a burst of 100,000 signals, one delivery after it, and none after release |
+
+Mutation controls run by hand: clearing the pending word after the call fails the first test; not waking the run loop fails the second.

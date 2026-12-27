@@ -152,3 +152,9 @@ An opt-in hook lets the host allow, refuse or defer a user close and an applicat
 ## Motion (`Hooks.frame_tick`, `Hooks.reduce_motion`, `current_visibility`)
 
 `window/frame_clock.odin` and `window/reduce_motion.odin` decide, without Apple imports, when a native frame source exists and what the host hears; they run unchanged on the fake backend. `window/frame_clock_darwin.odin` holds the window's `CADisplayLink` (macOS 14) and `window/reduce_motion_darwin.odin` the setting and its workspace notification. The stop gate ends the clock before `quiesce`. The design is `docs/migration/gekko-motion.md` (checks: `mise run verify:motion`).
+
+## Waker (`window.Waker`)
+
+A host-owned owner beside `Service_Timer`, independent of any window session, for telling the main thread that work made elsewhere is ready, without polling from a repeating timer. `waker_start` (main thread) adds one version 0 source to the main run loop, in the default mode and with `common_modes` in the common modes, so a delivery happens in the same situations as a timer tick. `waker_signal` may be called from any thread between a successful start and the release. Signals are coalesced and none is lost: the signal exchanges an atomic word to pending, signals the source and wakes the loop, and the delivery exchanges the word to idle before it calls. A delivery never nests; a signal that meets a call on the stack stays pending and the source is signalled again after the call. `waker_release` invalidates and then releases the source, is `.Busy` from inside the call, and nothing is called after `.None`. The host stops its signalling threads, or takes the waker away from them, before it releases: a later signal is a use after free that Gekko cannot detect.
+
+The unattended loop never runs the run loop and calls `Hooks.unattended_service` every turn, so a host on that route needs no waker. `waker_poll` delivers a pending signal for a host or loop that wants one without the run loop.

@@ -130,3 +130,15 @@ ascii_line_asks_for_almost_no_offsets :: proc(t: ^testing.T) {
 	defer line_destroy(&other)
 	testing.expect_value(t, mapping_work.offset_queries, len(line_stops(&other)))
 }
+
+@(test)
+line_init_refuses_a_non_finite_run_position :: proc(t: ^testing.T) {
+	defer non_finite_stop = 0
+	for n in ([]int{1, 3}) {
+		non_finite_stop = n
+		line: Line
+		testing.expect_value(t, line_init(&line, "abc", "Menlo", 13), Error.Native)
+		testing.expect(t, line.stops == nil && line.ct_line == nil, "a refused line kept state")
+		line_destroy(&line)
+	}
+}

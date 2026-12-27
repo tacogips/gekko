@@ -70,3 +70,7 @@ Properties the model abstracts and tests cover instead: metrics and coordinates,
 * **4 hardening**: `ak_frame_begin` skips when `ns.window == nil` and treats a non-finite drawable size as stale; `window_frame_cycle` fails with `Submission` before calling `draw` when `submitted == max(u32)`. The unused `Failure.Class/Window/Tracking` variants are kept for API compatibility.
 * **5** the `libobjc` foreign block is now `@(private = "package")`.
 * **6** new `corrective_test.odin` (4 tests): close inside `front` is clean (`None`/`Requested`, no sample/display/loop), plain front failure still reports `Front`, saturated counter never calls `draw`, gated focus neither delivers nor mutates. `Fake` gained `front_script`. Smoke ignores non-scripted pointer and wheel input and checks both requested scroll axes. Dedicated tests for repeated resize exhaustion, recursive drawing and detached responder dispatch remain open.
+
+## Waker (`waker_darwin.odin`)
+
+The native steps are behind `Waker_Ops` with a thread-local seam, as in the timer; a signalling thread has no seam and always uses the native steps. `CFRunLoopSource` was chosen because it is coalescing and cancellable: after `CFRunLoopSourceInvalidate` on the performing thread no perform follows. The foreign declarations are those of `core:sys/darwin/CoreFoundation`.

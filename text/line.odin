@@ -377,16 +377,25 @@ build_stops :: proc(line: ^Line, total16: int) -> Error {
 		}
 		primary := CT.LineGetOffsetForStringIndex(line.ct_line, CF.Index(stop.utf16_offset), &secondary)
 		p, s := f64(primary), f64(secondary)
-		if !finite(p) || !finite(s) {
-			delete(stops, alloc)
-			return .Native
-		}
 		stop.primary = p
 		stop.secondary = s
 		stop.has_secondary = abs(s - p) > 1e-6
 	}
+	// Every stop, however it was placed.
+	for stop in stops {
+		if !finite(stop.primary) || !finite(stop.secondary) {
+			delete(stops, alloc)
+			return .Native
+		}
+	}
 	line.stops = stops
 	return .None
+}
+
+// Tests set it to n to give the n-th stop (from 1) a NaN position in the one-pass run fill.
+when ODIN_TEST {
+	@(private, thread_local)
+	non_finite_stop: int
 }
 
 // Marks a stop that has no position yet. No caret offset is this far left.
@@ -465,6 +474,11 @@ place_from_runs :: proc(line: ^Line, stops: []Stop) -> bool {
 					CT.RunGetAdvances(run, range, &advances[0])
 					for g in 0 ..< n {
 						x := f64(points[g].x)
+						when ODIN_TEST {
+							if at + 1 == non_finite_stop {
+								x = math.nan_f64()
+							}
+						}
 						stops[at].primary = x
 						stops[at].secondary = x
 						at += 1
