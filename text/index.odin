@@ -201,6 +201,7 @@ index_table_destroy :: proc(t: ^Index_Table) {
 @(private, thread_local)
 mapping_work: struct {
 	comparisons, advances: int,
+	offset_queries: int, // stops that asked Core Text for their offset
 }
 
 // Index of the last entry of the nondecreasing column `col` (col[0] == 0) that is <= v.

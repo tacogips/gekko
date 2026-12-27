@@ -5,12 +5,15 @@ package gekko_text
 // positions and hit testing. A Line owns its Core Text objects and tables; see
 // design.md for units and ownership.
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:strings"
+import "core:unicode/utf8"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
+import NS "core:sys/darwin/Foundation"
 
 Affinity :: enum u8 {
 	Primary,
@@ -357,23 +360,202 @@ build_stops :: proc(line: ^Line, total16: int) -> Error {
 			delete(stops, alloc)
 			return .Inconsistent_Ranges
 		}
+		stops[i] = Stop{byte_offset = line.table.bytes[k], utf16_offset = u, primary = UNPLACED}
+	}
+	if one_pass_is_exact(line) && !place_from_runs(line, stops) {
+		place_stops(line.ct_line, stops)
+	}
+	// Whatever the one pass does not give: the end of the line, stops next to characters
+	// whose two edges disagree, and every stop of a line that is not plain left to right.
+	for &stop in stops {
+		if stop.primary != UNPLACED {
+			continue
+		}
 		secondary: CG.Float
-		primary := CT.LineGetOffsetForStringIndex(line.ct_line, CF.Index(u), &secondary)
+		when ODIN_TEST {
+			mapping_work.offset_queries += 1
+		}
+		primary := CT.LineGetOffsetForStringIndex(line.ct_line, CF.Index(stop.utf16_offset), &secondary)
 		p, s := f64(primary), f64(secondary)
 		if !finite(p) || !finite(s) {
 			delete(stops, alloc)
 			return .Native
 		}
-		stops[i] = Stop {
-			byte_offset   = line.table.bytes[k],
-			utf16_offset  = u,
-			primary       = p,
-			secondary     = s,
-			has_secondary = abs(s - p) > 1e-6,
-		}
+		stop.primary = p
+		stop.secondary = s
+		stop.has_secondary = abs(s - p) > 1e-6
 	}
 	line.stops = stops
 	return .None
+}
+
+// Marks a stop that has no position yet. No caret offset is this far left.
+@(private = "file")
+UNPLACED :: min(f64)
+
+// Whether the one-pass edges are the per-index values for this line. They are not for a line
+// with a soft hyphen or a direction control, a run that is not plain left to right in logical
+// order, or a system font line that opens with full-width punctuation, whose start Core Text
+// trims.
+@(private = "file")
+one_pass_is_exact :: proc(line: ^Line) -> bool {
+	for r in line.text {
+		switch r {
+		case '\u00AD', '\u061C', '\u200E', '\u200F', '\u202A' ..= '\u202E', '\u2066' ..= '\u2069':
+			return false
+		}
+	}
+	if strings.has_prefix(line.family, ".") { // the system UI fonts
+		first, _ := utf8.decode_rune_in_string(line.text)
+		switch first {
+		case '\u2018', '\u201C', '\u3008' ..= '\u301F', '\uFF08', '\uFF3B', '\uFF5B', '\uFF5F':
+			return false
+		}
+	}
+	runs := CT.LineGetGlyphRuns(line.ct_line)
+	if runs == nil {
+		return false
+	}
+	for r in 0 ..< int(CF.ArrayGetCount(runs)) {
+		run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, CF.Index(r)))
+		if run == nil || CT.RunGetStatus(run) != {} {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+RUN_CHUNK :: 64 // glyphs copied at a time, on the stack
+
+// The cheap form of the pass, for ASCII lines with one glyph per byte and no shaped advance:
+// there a glyph's position is its caret offset and the last glyph ends the line. A tab may
+// widen. False, with no stop written, for any other line. No caret query is made: the first
+// one on a line, like place_stops, makes Core Text compute every edge at several times the
+// cost of shaping the line.
+@(private = "file")
+place_from_runs :: proc(line: ^Line, stops: []Stop) -> bool {
+	count := len(line.text)
+	if len(stops) != count + 1 {
+		return false
+	}
+	for i in 0 ..< count {
+		if c := line.text[i]; (c < 0x20 && c != '\t') || c >= 0x7F {
+			return false
+		}
+	}
+	runs := CT.LineGetGlyphRuns(line.ct_line)
+	// Two passes: decide first, so that nothing is written for a line that does not qualify.
+	for write in ([2]bool{false, true}) {
+		at := 0
+		for r in 0 ..< int(CF.ArrayGetCount(runs)) {
+			run := CT.RunRef(CF.ArrayGetValueAtIndex(runs, CF.Index(r)))
+			font := CT.FontRef(CF.DictionaryGetValue(CT.RunGetAttributes(run), rawptr(CT.kFontAttributeName)))
+			total := int(CT.RunGetGlyphCount(run))
+			if font == nil || total > count - at {
+				return false
+			}
+			for first := 0; first < total; first += RUN_CHUNK {
+				n := min(RUN_CHUNK, total - first)
+				range := CF.Range{CF.Index(first), CF.Index(n)}
+				if write {
+					points: [RUN_CHUNK]CG.Point
+					CT.RunGetPositions(run, range, &points[0])
+					advances: [RUN_CHUNK]CG.Size
+					CT.RunGetAdvances(run, range, &advances[0])
+					for g in 0 ..< n {
+						x := f64(points[g].x)
+						stops[at].primary = x
+						stops[at].secondary = x
+						at += 1
+						if at == count {
+							end := x + f64(advances[g].width)
+							stops[count].primary = end
+							stops[count].secondary = end
+						}
+					}
+					continue
+				}
+				indices: [RUN_CHUNK]CF.Index
+				glyphs: [RUN_CHUNK]CG.Glyph
+				shaped, nominal: [RUN_CHUNK]CG.Size
+				CT.RunGetStringIndices(run, range, &indices[0])
+				CT.RunGetGlyphs(run, range, &glyphs[0])
+				CT.RunGetAdvances(run, range, &shaped[0])
+				CT.FontGetAdvancesForGlyphs(font, .Default, &glyphs[0], &nominal[0], CF.Index(n))
+				for g in 0 ..< n {
+					if int(indices[g]) != at || (shaped[g].width != nominal[g].width && line.text[at] != '\t') {
+						return false
+					}
+					at += 1
+				}
+			}
+		}
+		if at != count {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+Placement :: struct {
+	stops:    []Stop,
+	next:     int, // first stop not yet passed
+	trailing: f64, // trailing edge of the character before
+}
+
+// The block ABI literal of a caret edge callback. It is written out because
+// intrinsics.objc_block in a program that also uses Foundation's blocks leaves an
+// undefined symbol at link time with -o:speed.
+@(private = "file")
+Caret_Block :: struct {
+	isa:             ^intrinsics.objc_class,
+	flags, reserved: i32,
+	invoke:          proc "c" (block: ^Caret_Block, offset: f64, index: CF.Index, leading: bool, stop: ^bool),
+	descriptor:      ^Caret_Descriptor,
+	state:           ^Placement,
+}
+
+@(private = "file")
+Caret_Descriptor :: struct {
+	reserved, size: uint,
+}
+
+@(private = "file")
+caret_descriptor := Caret_Descriptor{size = size_of(Caret_Block)}
+
+@(private = "file")
+place_edge :: proc "c" (block: ^Caret_Block, offset: f64, index: CF.Index, leading: bool, stop: ^bool) {
+	state := block.state
+	if !leading {
+		state.trailing = offset
+		return
+	}
+	for state.next < len(state.stops) && state.stops[state.next].utf16_offset < int(index) {
+		state.next += 1
+	}
+	if state.next >= len(state.stops) {
+		return
+	}
+	at := &state.stops[state.next]
+	// Before the first character the trailing edge is zero.
+	if at.utf16_offset == int(index) && at.primary == UNPLACED && offset == state.trailing {
+		at.primary = offset
+		at.secondary = offset
+	}
+}
+
+// Gives stops their x from one enumeration of the line's caret edges. A stop is placed only
+// where the leading edge of its character meets the trailing edge of the one before, which is
+// where the value is the one the per-index query returns.
+@(private = "file")
+place_stops :: proc(ct_line: CT.LineRef, stops: []Stop) {
+	state := Placement{stops = stops}
+	// lifetime: the block and `state` are on this stack; Core Text calls the block only
+	// during this call and keeps no reference.
+	edges := Caret_Block{isa = &NS._NSConcreteStackBlock, invoke = place_edge, descriptor = &caret_descriptor, state = &state}
+	CT.LineEnumerateCaretOffsets(ct_line, auto_cast &edges)
 }
 
 // The scalar at or after `from` whose UTF-16 start is exactly u. Caret stops increase, so a
