@@ -10,6 +10,9 @@ UNATTENDED_CLASS_BYTES :: 48
 
 // NSApplicationActivationPolicy as AppKit reports it. -1: the system has no answer.
 UNATTENDED_POLICY_ACCESSORY :: 1
+// May not create windows or be activated. A hidden session under load can read it for one sample,
+// so an observation accepts it; choosing or reusing the singleton does not.
+UNATTENDED_POLICY_PROHIBITED :: 2
 
 // Bounded copy of an Objective-C class name; longer names are cut.
 Unattended_Class_Name :: struct {
@@ -30,8 +33,8 @@ Unattended_Process_Facts :: struct {
 }
 
 unattended_facts_inert :: proc(f: Unattended_Process_Facts) -> bool {
-	return f.exists && f.policy == UNATTENDED_POLICY_ACCESSORY && !f.active && !f.running && !f.key_window &&
-		f.visible_windows == 0
+	policy := f.policy == UNATTENDED_POLICY_ACCESSORY || f.policy == UNATTENDED_POLICY_PROHIBITED
+	return f.exists && policy && !f.active && !f.running && !f.key_window && f.visible_windows == 0
 }
 
 unattended_singleton_probe :: proc(f: Unattended_Process_Facts) -> Singleton_Probe {

@@ -17,10 +17,11 @@ Gates, in order (missing evidence is a failure, never a skip):
                separate consumer, every column compared per row, each selected mode
   native       the importing native consumer in fresh processes, each selected mode, with
                MTL_DEBUG_LAYER=1 and validation: sequences, invalid configurations, singleton, injected
-               failure with clean reuse, the five-second stall bound, one refused reading with the
-               policy set to Prohibited, and two concurrent five-second load sessions without a refusal
+               failure with clean reuse, the five-second stall bound, one refused reading that prints
+               its facts and one accepted reading with the policy set to Prohibited,
+               and two concurrent five-second load sessions without a refusal
   controls     a false Lean theorem and an ITF trace with one flipped front expectation must fail,
-               the latter at its row and field, after the unflipped trace passed; nine source mutations of
+               the latter at its row and field, after the unflipped trace passed; ten source mutations of
                the process-facts reading and decisions must each fail exactly the named tests (two workers)
 
 Every child is a direct, supervised child with a timeout (60 s per native process, ten minutes for
@@ -379,6 +380,8 @@ SESSION = re.compile(r"^SESSION (\S+) frames=(\d+) committed=(\d+) .* path=(\w+)
                      re.M)
 CONSUMER = re.compile(r"^CONSUMER scenario=([\w-]+) ok=(\w+) checks=(\d+) failed=(\d+)$", re.M)
 SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped", "refusal"]
+REFUSED = re.compile(r"^REFUSED exists=true policy=0 active=false running=false key=false windows=\d+ visible=0 "
+                     r"classes=\[\]$", re.M)
 REFUSAL = re.compile(r"^REFUSAL exists=true policy=2 active=false running=false key=false windows=\d+ visible=0 "
                      r"classes=\[\]$", re.M)
 LOAD = re.compile(r"^LOAD samples=(\d+) refused=(\d+)$", re.M)
@@ -442,7 +445,7 @@ def gate_native(h):
                 st = re.search(r"^STALL seconds=([\d.]+)$", o, re.M)
                 if not st or not 4.5 <= float(st.group(1)) < 20:
                     raise Gate(f"native stall ({mode}): bound not observed")
-            if sc == "refusal" and not REFUSAL.search(o):
+            if sc == "refusal" and not (REFUSAL.search(o) and REFUSED.search(o)):
                 raise Gate(f"native refusal ({mode}): the refused facts were not reported")
         native_load(h, mode, binary)
 
@@ -480,15 +483,16 @@ FACTS, OBSERVE = "unattended_facts.odin", "unattended_observe.odin"
 READ_ACTIVE = "\tf.active = intrinsics.objc_send"
 MUTATIONS = [
     ("pristine", FACTS, None, None, []),
-    ("exists", FACTS, "return f.exists && f.policy", "return f.policy", [TABLE]),
-    ("policy", FACTS, "f.exists && f.policy == UNATTENDED_POLICY_ACCESSORY && !f.active", "f.exists && !f.active",
-     [TABLE]),
-    ("prohibited", FACTS, "f.exists && f.policy == UNATTENDED_POLICY_ACCESSORY &&",
-     "f.exists && (f.policy == 1 || f.policy == 2) &&", [TABLE]),
+    ("exists", FACTS, "return f.exists && policy", "return policy", [TABLE]),
+    ("policy", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||", "policy := true ||", [TABLE]),
+    ("regular", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||",
+     "policy := f.policy == 0 || f.policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE]),
+    ("unknown", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||",
+     "policy := f.policy == -1 || f.policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE]),
     ("active", FACTS, " && !f.active", "", [TABLE]),
     ("running", FACTS, " && !f.running", "", [TABLE]),
     ("key", FACTS, " && !f.key_window", "", [TABLE]),
-    ("visible", FACTS, " &&\n\t\tf.visible_windows == 0", "", [TABLE, ONCE]),
+    ("visible", FACTS, " && f.visible_windows == 0", "", [TABLE, ONCE]),
     ("singleton", FACTS, "accessory      = f.policy == UNATTENDED_POLICY_ACCESSORY",
      "accessory      = f.policy >= UNATTENDED_POLICY_ACCESSORY", [STRICT]),
     ("reread", OBSERVE, READ_ACTIVE,

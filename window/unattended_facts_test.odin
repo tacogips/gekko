@@ -21,14 +21,14 @@ unattended_facts_truth_table :: proc(t: ^testing.T) {
 					rows += 1
 					got := unattended_facts_inert(f)
 					if got {accepted += 1}
-					want := exists && policy == 1 && bits == 0 && v == 0
+					want := exists && (policy == 1 || policy == 2) && bits == 0 && v == 0
 					testing.expectf(t, got == want, "row %v: %v", f, got)
 				}
 			}
 		}
 	}
 	testing.expect_value(t, rows, 240)
-	testing.expect_value(t, accepted, 1)
+	testing.expect_value(t, accepted, 2)
 	testing.expect(t, !unattended_facts_inert({}))
 }
 

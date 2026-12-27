@@ -15,7 +15,8 @@ package main
 //   --scenario singleton   an incompatible existing singleton is rejected unchanged; after the
 //                          client makes it Accessory the same call succeeds
 //   --scenario failure     draw rejection and init rejection, each followed by a clean session
-//   --scenario refusal     one reading with the policy set to Prohibited is refused and says so
+//   --scenario refusal     a refused reading says why; a reading with the policy set to Prohibited
+//                          is accepted
 //   --scenario load        five seconds of drawing with repeated readings; any refusal is printed
 //   --scenario stall       a session that never requests or closes fails with Stalled in about
 //                          five seconds, then a clean session follows
@@ -631,8 +632,15 @@ h_refusal_service :: proc(w: ^window.Window, user: rawptr) {
 	line := window.unattended_facts_text(text[:], facts)
 	expect(facts.exists && facts.policy == POLICY_PROHIBITED, "prohibited reading: %s", line)
 	expect(!facts.active && !facts.running && !facts.key_window && facts.visible_windows == 0, "other facts: %s", line)
-	expect(!window.unattended_facts_inert(facts), "a prohibited reading was accepted: %s", line)
+	expect(window.unattended_facts_inert(facts), "a prohibited reading was refused: %s", line)
 	expect(strings.contains(line, "policy=2 "), "text: %s", line)
+	// A refused reading made by hand: the process is not changed and nothing is shown.
+	regular := facts
+	regular.policy = 0
+	refused_text: [256]u8
+	refused := window.unattended_facts_text(refused_text[:], regular)
+	expect(!window.unattended_facts_inert(regular), "a regular reading was accepted: %s", refused)
+	fmt.printfln("REFUSED %s", refused)
 	expect(window.unattended_process_inert(), "not inert after the policy was restored")
 	fmt.printfln("REFUSAL %s", line)
 	inert(&v.base, "after refusal")

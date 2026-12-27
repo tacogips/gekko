@@ -56,7 +56,7 @@ Existing callers of `unattended_process_inert()` need no change.
 ## Invariants
 
 - I1. One procedure asks AppKit. Each question is asked once per reading (`isVisible` once per window). Decision and text only use the returned value.
-- I2. The decision accepts exactly: exists, policy 1, not active, not running, no key window, no visible window. The zero value is refused.
+- I2. The decision accepts exactly: exists, policy 1 or 2, not active, not running, no key window, no visible window. The zero value is refused.
 - I3. Choosing or reusing the singleton and entering a resident scope go through `unattended_singleton_decide`. A later change to the observation rule cannot reach them.
 - I4. No retry, sleep, second reading or ignored refusal. A refused sample still latches the resident scope.
 - I5. Reading creates and changes nothing. No NSApp gives `exists=false`.
@@ -174,6 +174,17 @@ None. No duplicated code between Emaki and Bukko was examined in this slice.
 
 ## Left open
 
-- The cause of the Bukko failure. Bukko has to move its Gekko pin and print `unattended_facts_text` in its smoke. The next refusal then decides.
 - The scenario `load` would fail the suite on a real transient. That is intended: it prints the facts.
 - `window` already fails `-vet-atomic-access` at `window/fake.odin:163`. Not part of this slice.
+
+## Decision: Prohibited is accepted (2026-12-28)
+
+The condition named above is met. Three refusals were captured in hidden sessions (base eaac6e6, the landing of another change; both processes of one pair in the same instant):
+
+```
+process not inert at draw: exists=true policy=2 active=false running=false key=false windows=1 visible=0 classes=[]
+process not inert at draw: exists=true policy=2 active=false running=false key=false windows=1 visible=0 classes=[]
+process not inert at after load return: exists=true policy=2 active=false running=false key=false windows=0 visible=0 classes=[]
+```
+
+`unattended_facts_inert` now accepts policy 1 or 2 (`UNATTENDED_POLICY_PROHIBITED`); 0, -1 and every other value stay refused, as do the other facts. The table accepts 2 of 240 rows. The `prohibited` mutation control is replaced by `regular` (also accepts 0) and `unknown` (also accepts -1). `unattended_singleton_probe` is unchanged: choosing and reusing the singleton stays Accessory only. There is still one reading per decision, with no retry. The `refusal` scenario reads the forced policy 2 as accepted and shows a refusal with a hand-made value of policy 0. Invariant I2 above now reads "policy 1 or 2".
