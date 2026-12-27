@@ -15,15 +15,25 @@ import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 
 POP_PANEL_CLASS_NAME: cstring : "GekkoPopoverPanel"
-POP_W :: f64(272)
-POP_PAD_X :: f64(10)
-POP_PAD_Y :: f64(8)
-POP_BTN_H :: f64(26)
+POP_W :: f64(284)
+POP_PAD_X :: f64(12)
+POP_PAD_Y :: f64(10)
+POP_BTN_H :: f64(28)
 POP_INFO_H :: f64(21)
 POP_SUB_H :: f64(18)
-POP_SEP_H :: f64(11)
+POP_SEP_H :: f64(12)
 POP_LEVEL :: NS.Integer(101) // NSPopUpMenuWindowLevel
-POP_MAT_POPOVER :: NS.Integer(12) // NSVisualEffectMaterialPopover
+POP_MAT_HUD :: NS.Integer(13) // NSVisualEffectMaterialHUDWindow
+
+@(private = "file")
+srgb_color :: proc(r, g, b, a: f64) -> Id {
+	return intrinsics.objc_send(
+		Id,
+		class_id("NSColor"),
+		"colorWithSRGBRed:green:blue:alpha:",
+		r, g, b, a,
+	)
+}
 
 @(private = "file")
 g_pop_panel_class: NS.Class
@@ -114,6 +124,9 @@ popover_ensure :: proc(slot: u32) -> bool {
 	// CanJoinAllSpaces (1) | FullScreenAuxiliary (256)
 	intrinsics.objc_send(nil, panel, "setCollectionBehavior:", NS.UInteger(257))
 	intrinsics.objc_send(nil, panel, "setDelegate:", panel)
+	if dark := intrinsics.objc_send(Id, class_id("NSAppearance"), "appearanceNamed:", NS.AT("NSAppearanceNameDarkAqua")); dark != nil {
+		intrinsics.objc_send(nil, panel, "setAppearance:", dark)
+	}
 
 	vraw := intrinsics.objc_send(Id, class_id("NSVisualEffectView"), "alloc")
 	effect := intrinsics.objc_send(Id, vraw, "initWithFrame:", rect)
@@ -121,14 +134,20 @@ popover_ensure :: proc(slot: u32) -> bool {
 		intrinsics.objc_send(nil, panel, "release")
 		return false
 	}
-	intrinsics.objc_send(nil, effect, "setMaterial:", POP_MAT_POPOVER)
+	intrinsics.objc_send(nil, effect, "setMaterial:", POP_MAT_HUD)
 	intrinsics.objc_send(nil, effect, "setBlendingMode:", NS.Integer(0)) // BehindWindow
 	intrinsics.objc_send(nil, effect, "setState:", NS.Integer(1)) // Active
 	intrinsics.objc_send(nil, effect, "setWantsLayer:", bool(true))
 	if layer := intrinsics.objc_send(Id, effect, "layer"); layer != nil {
-		intrinsics.objc_send(nil, layer, "setCornerRadius:", f64(10.0))
+		intrinsics.objc_send(nil, layer, "setCornerRadius:", f64(11.0))
 		intrinsics.objc_send(nil, layer, "setMasksToBounds:", bool(true))
-		intrinsics.objc_send(nil, layer, "setBorderWidth:", f64(0.5))
+		intrinsics.objc_send(nil, layer, "setBorderWidth:", f64(1.0))
+		if bg := srgb_color(0.12, 0.13, 0.16, 0.62); bg != nil {
+			intrinsics.objc_send(nil, layer, "setBackgroundColor:", intrinsics.objc_send(rawptr, bg, "CGColor"))
+		}
+		if border := srgb_color(1.0, 1.0, 1.0, 0.14); border != nil {
+			intrinsics.objc_send(nil, layer, "setBorderColor:", intrinsics.objc_send(rawptr, border, "CGColor"))
+		}
 	}
 	intrinsics.objc_send(nil, panel, "setContentView:", effect)
 	intrinsics.objc_send(nil, effect, "release")
@@ -222,13 +241,14 @@ popover_rebuild :: proc(slot: u32, g: ^Graph, plan: ^st.Plan) -> bool {
 		ps.last_h = total_h
 	}
 
-	font_cmd := intrinsics.objc_send(Id, class_id("NSFont"), "menuFontOfSize:", f64(13.0))
+	font_cmd := intrinsics.objc_send(Id, class_id("NSFont"), "systemFontOfSize:weight:", f64(12.5), f64(0.0))
 	font_info := intrinsics.objc_send(Id, class_id("NSFont"), "monospacedDigitSystemFontOfSize:weight:", f64(12.5), f64(0.0))
-	font_head := intrinsics.objc_send(Id, class_id("NSFont"), "systemFontOfSize:weight:", f64(12.0), f64(0.23)) // semibold
+	font_head := intrinsics.objc_send(Id, class_id("NSFont"), "systemFontOfSize:weight:", f64(11.5), f64(0.23)) // semibold
 	font_sub := intrinsics.objc_send(Id, class_id("NSFont"), "systemFontOfSize:", f64(11.0))
-	col_label := intrinsics.objc_send(Id, class_id("NSColor"), "labelColor")
-	col_sec := intrinsics.objc_send(Id, class_id("NSColor"), "secondaryLabelColor")
-	col_sep := intrinsics.objc_send(Id, class_id("NSColor"), "separatorColor")
+	col_label := srgb_color(0.97, 0.97, 0.99, 1.0) // dashboard INK
+	col_sec := srgb_color(0.80, 0.82, 0.86, 1.0) // dashboard DIM
+	col_sep := srgb_color(1.0, 1.0, 1.0, 0.12) // dashboard DIVIDER
+	col_btn := srgb_color(0.17, 0.18, 0.20, 0.88) // dashboard BUTTON
 	sel := ObjC.sel_registerName("popoverAction:")
 
 	// AppKit NSView default coordinates have y=0 at bottom, so lay out from top downward.
@@ -256,7 +276,7 @@ popover_rebuild :: proc(slot: u32, g: ^Graph, plan: ^st.Plan) -> bool {
 
 		if f.enabled {
 			braw := intrinsics.objc_send(Id, class_id("NSButton"), "alloc")
-			btn := intrinsics.objc_send(Id, braw, "initWithFrame:", NS.Rect{{POP_PAD_X, cur_y}, {POP_W - 2*POP_PAD_X, rh}})
+			btn := intrinsics.objc_send(Id, braw, "initWithFrame:", NS.Rect{{POP_PAD_X, cur_y + 2.0}, {POP_W - 2*POP_PAD_X, rh - 4.0}})
 			if btn == nil { return false }
 			intrinsics.objc_send(nil, btn, "setTitle:", title)
 			intrinsics.objc_send(nil, btn, "setBordered:", bool(false))
@@ -264,6 +284,14 @@ popover_rebuild :: proc(slot: u32, g: ^Graph, plan: ^st.Plan) -> bool {
 			intrinsics.objc_send(nil, btn, "setAlignment:", NS.Integer(0)) // Left
 			intrinsics.objc_send(nil, btn, "setFont:", font_cmd)
 			intrinsics.objc_send(nil, btn, "setContentTintColor:", col_label)
+			intrinsics.objc_send(nil, btn, "setWantsLayer:", bool(true))
+			if blayer := intrinsics.objc_send(Id, btn, "layer"); blayer != nil {
+				intrinsics.objc_send(nil, blayer, "setCornerRadius:", f64(5.0))
+				intrinsics.objc_send(nil, blayer, "setMasksToBounds:", bool(true))
+				if col_btn != nil {
+					intrinsics.objc_send(nil, blayer, "setBackgroundColor:", intrinsics.objc_send(rawptr, col_btn, "CGColor"))
+				}
+			}
 			intrinsics.objc_send(nil, btn, "setTarget:", g.target)
 			intrinsics.objc_send(nil, btn, "setAction:", sel)
 			intrinsics.objc_send(nil, btn, "setTag:", NS.Integer(i))
