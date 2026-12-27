@@ -4,6 +4,11 @@
 Run as `mise exec -- python -B tests/resident_window/check.py` from anywhere. Exit status 0 only if
 every gate passed; the last line of the output is PASS or FAIL.
 
+The native consumer is built with -define:WINDOW_HIDDEN_PRESENTATION=true: its window is never
+ordered, made key or activated, and the `ordinary` scenario (regular policy, application loop) is
+left out. `check.py --interactive` shows real windows, takes focus and adds `ordinary`; run it only
+where that is acceptable.
+
 Gates, in order (each failure stops the run with the name of the gate and the log path):
 
   tools        odin dev-2026-12, quint 0.35, lean, the local .raven/raven
@@ -49,6 +54,9 @@ TESTDIR = REPO / "tests" / "resident_window"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 NATIVE_TIMEOUT = 30
+HELD_TIMEOUT = 1800  # the held-window control runs to the consumer's turn budget
+INTERACTIVE = "--interactive" in sys.argv[1:]
+HIDDEN_DEFINE = "-define:WINDOW_HIDDEN_PRESENTATION=true"
 OTHER_TIMEOUT = 900  # the Lean proof elaborates ~25 case-split preservation lemmas
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
 RANDOM_SEEDS = [20261216, 20261217]
@@ -241,6 +249,14 @@ class Harness:
 
 
 # ---- odin helpers --------------------------------------------------------------------------------------
+
+def consumer_scenarios():
+    return [s for s in SCENARIOS if INTERACTIVE or s != "ordinary"]
+
+
+def consumer_extra():
+    return () if INTERACTIVE else (HIDDEN_DEFINE,)
+
 
 def odin_root(h):
     if h.odin_root is None:
@@ -875,7 +891,8 @@ def gate_consumer(h):
     for mode in MODES:
         exe = fresh(h.run_dir / "bin" / f"consumer-{mode}")
         dep = Path(str(exe) + ".deps.json")
-        h.run(f"consumer-build-{mode}", odin_build("tests/resident_window/consumer", mode, exe, dep), mode=mode)
+        h.run(f"consumer-build-{mode}",
+              odin_build("tests/resident_window/consumer", mode, exe, dep, consumer_extra()), mode=mode)
         dirs = closure_dirs(h, dep, REPO)
         if not {"window", "status_item", "scene_paint"} <= dirs or "tests/resident_window/consumer" not in dirs:
             raise Gate(f"consumer-{mode}: closure {sorted(dirs)} lacks a public package under test")
@@ -884,13 +901,14 @@ def gate_consumer(h):
         t = fresh(h.run_dir / "bin" / f"consumer-test-{mode}")
         h.run(f"consumer-test-{mode}", ["odin", "test", "tests/resident_window/consumer", "-vet", *MODES[mode],
                                          "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{t}"], mode=mode)
-        for scenario in SCENARIOS:
+        for scenario in consumer_scenarios():
             out, err = h.run(f"consumer-{scenario}-{mode}", [exe, "--scenario", scenario], env=native_env, mode=mode,
                              timeout=NATIVE_TIMEOUT)
             n = check_consumer_output(out, err, scenario)
             h.coverage[f"consumer_{scenario}_{mode}"] = n
             if scenario == "reopen":
                 h.consumer_sample, h.consumer_sample_err = out, err
+        h.coverage["consumer_presentation"] = "interactive" if INTERACTIVE else "hidden"
 
 
 # ---- controls ---------------------------------------------------------------------------------------------
@@ -1121,6 +1139,25 @@ def control_milestones(h):
     h.coverage["control_milestones"] = "reorder and removal rejected"
 
 
+def control_held_window(h):
+    """Negative control: one retained NSWindow must keep the reopen script from passing."""
+    root = stage_copy(h, "held-window")
+    mutate(root, "tests/resident_window/consumer/main.odin",
+           '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n',
+           '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n	hold_object(nw)\n')
+    bad = fresh(h.run_dir / "bin" / "control-held-window")
+    h.run("control-held-window-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug", "-o:none",
+                                        HIDDEN_DEFINE, f"-out:{bad}"], cwd=root)
+    env = dict(h.env, MTL_DEBUG_LAYER="1", METAL_DEVICE_WRAPPER_TYPE="1", MTL_SHADER_VALIDATION="1")
+    out, err = h.run("control-held-window", [bad, "--scenario", "reopen"], env=env, timeout=HELD_TIMEOUT,
+                     expect_fail=True)
+    for want, where in (("WITNESS Window attached=1 deallocated=0", out),
+                        ("CONSUMER check failed: no window remains", err)):
+        if want not in where:
+            raise Gate(f"control held window: missing {want!r}")
+    h.coverage["control_held_window"] = "no window remains"
+
+
 def control_consumer_memory(h):
     root = stage_copy(h, "consumer-leak")
     exe = fresh(h.run_dir / "bin" / "control-consumer-base")
@@ -1165,7 +1202,10 @@ def control_visibility(h):
               "resident_test_reset": "_ = win.resident_test_reset",
               "resident_test_destroy": "_ = win.resident_test_destroy",
               "resident_test_observe": "_ = win.resident_test_observe",
-              "WINDOW_RESIDENT_TEST_HOOKS": "_ = win.WINDOW_RESIDENT_TEST_HOOKS"}
+              "WINDOW_RESIDENT_TEST_HOOKS": "_ = win.WINDOW_RESIDENT_TEST_HOOKS",
+              # The hidden presentation of the consumer gate is private.
+              "WINDOW_HIDDEN_PRESENTATION": "_ = win.WINDOW_HIDDEN_PRESENTATION",
+              "ak_front_hidden": "_ = win.ak_front_hidden", "ak_hidden_draw": "_ = win.ak_hidden_draw"}
 
     def reject(label, symbol, argv):
         out, err = h.run(label, argv, expect_fail=True)
@@ -1225,6 +1265,7 @@ def gate_controls(h, traces):
     control_frame_hygiene(h)
     control_milestones(h)
     control_consumer_memory(h)
+    control_held_window(h)
     control_visibility(h)
 
 

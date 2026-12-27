@@ -29,6 +29,11 @@ import si "../../../status_item"
 import ui "../../../ui"
 import window "../../../window"
 
+// The gate builds the consumer with -define:WINDOW_HIDDEN_PRESENTATION=true: the window
+// package then never orders, keys or activates the window (window/hidden_darwin.odin). The
+// interactive build omits the define and shows the window as an application would.
+HIDDEN :: #config(WINDOW_HIDDEN_PRESENTATION, false)
+
 CMD_OPEN :: 1
 CMD_CLOSE :: 2
 CMD_EDIT :: 3
@@ -275,7 +280,15 @@ open_request :: proc(a: ^App) -> window.Resident_Request {
 // next turn's single pump dispatches.
 
 live_ready :: proc(a: ^App) -> bool {
-	return a.session_draws >= 1 && visible_windows(a.title) == 1
+	when HIDDEN {
+		if a.session_draws < 1 {
+			return false
+		}
+		check(a, visible_windows(a.title) == 0 && !app_active(), "a live window stays hidden")
+		return count_windows(a.title) == 1
+	} else {
+		return a.session_draws >= 1 && visible_windows(a.title) == 1
+	}
 }
 
 click :: proc(a: ^App, row: string, id: u64) {
@@ -323,6 +336,7 @@ script :: proc(a: ^App, ev: window.Resident_Event) {
 			}
 		case 3:
 			if a.benign_seen {
+				check(a, count_windows(a.title) == 0, "no old window before the menu edit")
 				milestone(a, "closed_event_sent")
 				click(a, "Edited", CMD_EDIT)
 			}
@@ -331,6 +345,7 @@ script :: proc(a: ^App, ev: window.Resident_Event) {
 				milestone(a, "menu_updated_while_closed")
 				checked, found := menu_row_checked("Edited")
 				check(a, found && checked, "edited row is checked in the native menu")
+				check(a, count_windows(a.title) == 0, "no old window before the reopen")
 				click(a, "Open window", CMD_OPEN)
 			}
 		case 5:
@@ -763,6 +778,13 @@ main :: proc() {
 	if !known {
 		fmt.eprintln("CONSUMER: unknown scenario", os.args[2])
 		os.exit(2)
+	}
+	when HIDDEN {
+		// The ordinary run makes the application regular and runs its loop: interactive only.
+		if s == .Ordinary {
+			fmt.eprintln("CONSUMER: the ordinary scenario needs the interactive build")
+			os.exit(2)
+		}
 	}
 	original := context.allocator
 	track: mem.Tracking_Allocator

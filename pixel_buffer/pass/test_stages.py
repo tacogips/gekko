@@ -553,8 +553,12 @@ class StageTests(unittest.TestCase):
                   b'PASS_CASE pre_issue_sibling\nPASS_CASE open_nil_descriptor\nPASS_CASE open_attachment_mismatch\nPASS_CASE open_nil_encoder\nPASS_CASE open_foreign_encoder\nPASS_CASE capability_zero_observation\nPASS_CASE exit_damage_callbacks\nPASS_CASE empty_parent_precedence\nPASS_CASE simultaneous_observe_faults\nPASS_CASE serial_exhaustion\n'
                   b'Finished 1 test in 1ms. The test was successful.\n')
 
+    # `odin test gpu` runs every declared test: three today, in the plural grammar.
     GPU_OK = (b'Memory tracking is enabled.\n'
-              b'Finished 1 test in 1ms. The test was successful.\n')
+              b'Finished 3 tests in 1ms. All tests were successful.\n')
+    # The output of the earlier one-test package must no longer pass.
+    GPU_STALE = (b'Memory tracking is enabled.\n'
+                 b'Finished 1 test in 1ms. The test was successful.\n')
 
     def test_private_output_is_exact(self):
         good = self.PRIVATE_OK.decode()
@@ -716,6 +720,11 @@ class StageTests(unittest.TestCase):
                 self.assertIn('-o:speed', run.call_args.args[0])
                 self.assertIn('-define:ODIN_TEST_TRACK_MEMORY=true', run.call_args.args[0])
                 self.assertIn('exit: 0', (Path(tmp) / 'speed.log').read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
+                    subprocess.CompletedProcess([], 0, self.GPU_STALE)]):
+                with self.assertRaisesRegex(ValueError, 'missing audited output'):
+                    check.run_speed(Path(tmp))
     def test_debug_requires_tracked_nonzero_test_count_and_success(self):
         good = (b'Memory tracking is enabled.\n'
                 b'Finished 47 tests in 1ms. All tests were successful.\n')
@@ -730,6 +739,11 @@ class StageTests(unittest.TestCase):
             with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
                     subprocess.CompletedProcess([], 0, self.GPU_OK), subprocess.CompletedProcess([], 0, self.PRIVATE_OK)]):
                 self.assertEqual(check.run_debug(Path(tmp)), 'debug.log')
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, 'run', side_effect=[subprocess.CompletedProcess([], 0, good),
+                    subprocess.CompletedProcess([], 0, self.GPU_STALE)]):
+                with self.assertRaisesRegex(ValueError, 'missing audited output'):
+                    check.run_debug(Path(tmp))
 
     def test_replay_requires_both_summaries(self):
         with tempfile.TemporaryDirectory() as tmp:

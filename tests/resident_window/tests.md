@@ -258,3 +258,18 @@ the four production mutation controls, visibility probes, the pinned-source chec
 
 Reproduce: `mise run build:raven && mise exec -- python -B tests/resident_window/check.py` (log in
 `.raven/resident-window-check.log`), then `mise run verify:packages`, `mise run test:window`, `mise run test:status-item`.
+
+## Hidden presentation (2026-12-27, GKT-079)
+
+`check.py` builds the native consumer with `-define:WINDOW_HIDDEN_PRESENTATION=true`
+(`window/hidden_darwin.odin`): the production resident backend, window, view, renderer and native
+close, but the window is never ordered, made key or activated, and the owner update draws the view.
+The `ordinary` scenario is left out, and a hidden build refuses it. A held-window control retains
+one NSWindow and requires the reopen run to fail with `no window remains`.
+`python3 -B tests/resident_window/check.py --interactive` shows real windows, takes focus and runs
+every scenario, `ordinary` included.
+
+Not established: the cause of the rare case where a natively closed, visible NSWindow is not
+deallocated and the run later fails the accessory-policy check. A hidden window has no close
+animation or key state, and 200 consecutive hidden reopen runs did not reproduce it, so hidden
+runs do not show that it is repaired.

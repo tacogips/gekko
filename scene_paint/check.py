@@ -1336,7 +1336,7 @@ def bench(h):
     def counted_run():
         mode = list(MODES)[-1]
         counted = build_exe(h, mode, "bench-counted", f"{PKG}/bench", "bench", [HOOKS])
-        out = h.run("bench-counted-run", [counted], mode=mode, timeout=900, env=bench_env)
+        out = h.run("bench-counted-run", [counted], mode=mode, env=bench_env)
         drain_fault_controls(h, "bench-teardown", [counted, "--iters", "2", "--warmup", "1"], mode)
         if "BENCH_DONE counted=1" not in out or "BENCH counted violation" in out:
             raise Gate("bench: counted run did not report ok")
@@ -1345,7 +1345,7 @@ def bench(h):
     release = check_modes.release()
     if release:
         exe = build_exe(h, "speed", "bench", f"{PKG}/bench", "bench")
-        out = h.run("bench-run", [exe], mode="speed", timeout=900, env=bench_env)
+        out = h.run("bench-run", [exe], mode="speed", env=bench_env)
         done = "BENCH_DONE counted=0"
     else:
         print("scene_paint bench: timing runs only with ODIN_CHECK_RELEASE=1", flush=True)

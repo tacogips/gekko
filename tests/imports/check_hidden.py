@@ -72,6 +72,15 @@ def check(folder, root, name, text):
     return done.returncode, done.stdout
 
 
+def refused(name, code, output):
+    """True only when the importer failed normally with one diagnostic, and that diagnostic,
+    after its location, is exactly that `window` does not export `name`. The path of the
+    importer holds `name` too, so nothing before the location counts."""
+    errors = [line for line in output.splitlines() if re.search(r"\bError:", line)]
+    want = rf".*importer\.odin\(\d+:\d+\) Error: '{re.escape(name)}' is not exported by 'window'\s*"
+    return code == 1 and len(errors) == 1 and re.fullmatch(want, errors[0]) is not None
+
+
 def main(argv):
     if len(argv) not in (1, 2):
         print("usage: check_hidden.py OUT [ROOT]", file=sys.stderr)
@@ -90,7 +99,7 @@ def main(argv):
                 failed.append(f"the public names no longer check: {errors[:3]}")
         elif code == 0:
             failed.append(f"{name} is reachable from outside window")
-        elif not errors or not all(re.search(rf"\b{name}\b", line) for line in errors):
+        elif not refused(name, code, output):
             failed.append(f"{name}: refused for another reason: {errors[:3]}")
     for line in failed:
         print(f"FAIL {line}")

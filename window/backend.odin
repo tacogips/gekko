@@ -177,6 +177,9 @@ ak_retained_detach :: proc(b: ^Backend, w: ^Window) {
 }
 
 ak_update :: proc(b: ^Backend, w: ^Window) {
+	when WINDOW_HIDDEN_PRESENTATION {
+		ak_hidden_draw(w)
+	}
 	if app := existing_app(); app != nil {
 		intrinsics.objc_send(nil, app, "updateWindows")
 	}
@@ -656,6 +659,9 @@ ak_renderer :: proc(b: ^Backend, w: ^Window) -> ^gm.Renderer {
 // Fronts the window, makes the view first responder, activates only when requested and
 // rechecks key and responder state.
 ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
+	when WINDOW_HIDDEN_PRESENTATION {
+		return ak_front_hidden(w)
+	}
 	ns := &w.native_state
 	if !bd_front_recheck(w) {
 		return false // .View was recorded by the recheck; first failure wins

@@ -556,6 +556,102 @@ class Drivers(Case):
         self.both_modes(check)
 
 
+class SceneBenchLimits(Case):
+    """Both scene_paint benchmark children keep the long limit, counted and release timed."""
+
+    def effective_limits(self, scene):
+        rows = "".join("BENCH " + json.dumps({"machine": "m", "device": "d", "unified_memory": True, "scale": 2,
+                                              "width": 1, "height": 1, "quads": 1, "labels": 1, "iterations": 1,
+                                              "median_us": 1, "p95_us": 1}) + "\n" for _ in range(8))
+        limits = {}
+
+        def child(argv, *, timeout=None, **kwargs):
+            exe = Path(argv[0]).name
+            limits.setdefault((exe, "drain" if "--iters" in argv else "run"), []).append(timeout)
+            if "--iters" in argv:
+                return subprocess.CompletedProcess(argv, 1, b"renderer teardown failed: native references retained", b"")
+            done = "1" if exe == "bench-counted" else "0"
+            return subprocess.CompletedProcess(argv, 0, (rows + f"BENCH_DONE counted={done}\n").encode(), b"")
+
+        h = self.harness(scene, index=self.tmp / "index", index_copy=self.tmp / "index-copy", index_is_stdout=False)
+        with mock.patch.object(subprocess, "run", child), \
+                mock.patch.object(scene, "build_exe", lambda h, mode, label, *a: h.evidence / "bin" / label), \
+                mock.patch.object(scene, "machine_identity", lambda h: "m"), mock.patch("sys.stdout"):
+            (h.evidence / "bench").mkdir()
+            scene.bench(h)
+        return limits
+
+    def check_limits(self, limits, release):
+        wanted = {("bench-counted", "run")} | ({("bench", "run")} if release else set())
+        self.assertLessEqual(wanted, set(limits), "a benchmark child was not run")
+        for key, seconds in limits.items():
+            for value in seconds:
+                self.assertTrue(value is not None and value >= LONG, f"{key}: shortened limit {value}")
+
+    def test_bench_children_keep_long_limits(self):
+        def check():
+            release = bool(os.environ.get(check_modes.VARIABLE))
+            self.check_limits(self.effective_limits(load("scene_paint/check.py")), release)
+
+        self.both_modes(check)
+
+    def test_each_short_override_is_refused(self):
+        path = DRIVERS / "scene_paint" / "check.py"
+        source = path.read_text()
+        for name, anchor in (("counted", 'out = h.run("bench-counted-run", [counted], mode=mode, env=bench_env)'),
+                             ("timed", 'out = h.run("bench-run", [exe], mode="speed", env=bench_env)')):
+            with self.subTest(name), mock.patch.dict(os.environ, {check_modes.VARIABLE: "1"}):
+                self.assertEqual(source.count(anchor), 1, anchor)
+                mutant = load("scene_paint/check.py")
+                exec(compile(source.replace(anchor, anchor[:-1] + ", timeout=900)"), str(path), "exec"),
+                     mutant.__dict__)
+                with self.assertRaisesRegex(AssertionError, "shortened limit 900"):
+                    self.check_limits(self.effective_limits(mutant), True)
+
+
+class HiddenImports(unittest.TestCase):
+    """check_hidden.py accepts one refusal only: the importer's own not-exported diagnostic."""
+
+    def verdict(self, name, code, output):
+        """main()'s exit status when the probe of `name` answers (code, output); the other
+        probes are refused correctly and the public importer checks."""
+        hidden = load("tests/imports/check_hidden.py")
+
+        def check(folder, root, case, text):
+            if case == "used":
+                return 0, ""
+            if case == name:
+                return code, output
+            return 1, self.refusal(case, case)
+
+        with mock.patch.object(hidden, "check", check), mock.patch("sys.stdout"):
+            return hidden.main([tempfile.mkdtemp(prefix="hidden-double.")])
+
+    def refusal(self, case, name, module="window"):
+        return f"/tmp/hidden.x/{case}/importer.odin(6:6) Error: '{name}' is not exported by '{module}' \n\t_ = w\n"
+
+    def test_the_exact_refusal_passes(self):
+        self.assertEqual(self.verdict("gpu_record", 1, self.refusal("gpu_record", "gpu_record")), 0)
+
+    def test_every_other_answer_fails(self):
+        path = "/tmp/hidden.x/gpu_record/importer.odin(6:6) Error: "
+        good = self.refusal("gpu_record", "gpu_record")
+        for label, code, output in (
+                ("unrelated", 1, path + "Undeclared name: foo\n"),
+                ("unrelated naming the directory only", 1, path + "Syntax error\n"),
+                ("mixed", 1, good + path + "Undeclared name: foo\n"),
+                ("repeated", 1, good + good),
+                ("wrong name", 1, self.refusal("gpu_record", "slot_for")),
+                ("wrong module", 1, self.refusal("gpu_record", "gpu_record", "metal")),
+                ("trailing text", 1, path + "'gpu_record' is not exported by 'window' or not\n"),
+                ("abnormal exit", -11, good),
+                ("other exit", 2, good),
+                ("no diagnostic", 1, ""),
+                ("exported", 0, "")):
+            with self.subTest(label):
+                self.assertEqual(self.verdict("gpu_record", code, output), 1)
+
+
 class SceneLane(unittest.TestCase):
     """The default scene_paint invocation never reaches the visible smoke."""
 

@@ -124,6 +124,16 @@ app_delegate :: proc() -> Id {
 	return intrinsics.objc_send(Id, shared_app(), "delegate")
 }
 
+// Keeps a native object alive forever. Used only by the gate's held-window negative control,
+// which calls it from a mutated private copy.
+hold_object :: proc(obj: Id) {
+	intrinsics.objc_send(nil, obj, "retain")
+}
+
+app_active :: proc() -> bool {
+	return intrinsics.objc_send(bool, shared_app(), "isActive")
+}
+
 app_running :: proc() -> bool {
 	return intrinsics.objc_send(bool, shared_app(), "isRunning")
 }

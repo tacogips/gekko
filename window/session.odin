@@ -795,6 +795,15 @@ window_cleanup :: proc(w: ^Window) -> bool {
 	// The close hook has seen the live snapshot; clear only it before the
 	// views disconnect. last_appearance survives for window_result.
 	w.appearance = {}
+	window_finalize(w)
+	return true
+}
+
+// The common end of every teardown: close a still-open native window once, release the acquired
+// prefix in reverse order and leave the window Closed. The caller owns every precondition (drain
+// barrier, host close hook, release consent) and must not call it with work outstanding.
+@(private)
+window_finalize :: proc(w: ^Window) {
 	if .View in w.acquired && !w.native_closed {
 		w.native_closed = true
 		w.b.close_native(w.b, w)
@@ -808,7 +817,6 @@ window_cleanup :: proc(w: ^Window) -> bool {
 	w.frame_deferral = .None
 	w.callbacks = false
 	w.phase = .Closed
-	return true
 }
 
 call_close :: proc(w: ^Window, ctx: runtime.Context, native: Native, reason: Reason) {

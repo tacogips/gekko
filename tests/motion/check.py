@@ -60,6 +60,9 @@ CASES = tuple("window." + name for name in (
     "retained_stale_handle_across_reuse_and_nested_admission",
     "retained_budget_zero_pending_until_late_completion",
     "retained_independent_combined_hook_ledger_order",
+    "finalize_ordinary_slot_failures",
+    "finalize_resident_slot_failures",
+    "finalize_retained_slot_failures",
 ))
 NO_IMPORTS = ("window/frame_clock.odin", "window/reduce_motion.odin")
 PRODUCTION = NO_IMPORTS + ("window/frame_clock_darwin.odin", "window/reduce_motion_darwin.odin")
@@ -311,6 +314,8 @@ CONTROLS = {
                    "\twindow_frame_clock_end(w) // before native teardown: no tick after stop\n", "",
                    "window.clock_sequences"),
     "gap-counted": ("window/frame_clock.odin", "\tc.stamped = false\n", "", "window.clock_sequences"),
+    "slot-skipped": ("window/session.odin", "[?]Slot{.Timer, .Delegates, .View, .Block, .Renderer}",
+                     "[?]Slot{.Timer, .View, .Block, .Renderer}", "window.finalize_ordinary_slot_failures"),
     "uncapped": ("window/frame_clock.odin", "min(raw, MAX_STEP_US)", "raw", "window.clock_step_table"),
     "stall-uncapped": ("window/frame_clock.odin", "min(raw, MAX_STEP_US)", "raw",
                        "main.stall_is_judged_at_every_refresh_rate"),
@@ -395,7 +400,7 @@ def gate_controls(h, native=False):
     chosen = [n for n, c in CONTROLS.items() if isinstance(c[3], tuple) == native]
     done = parallel([lambda n=n: control(h, n) for n in chosen])
     h.coverage["controls"] = done
-    expected = 3 if native else 11
+    expected = 3 if native else 12
     if len(done) != expected:
         raise Gate(f"expected {expected} controls, ran {len(done)}")
 

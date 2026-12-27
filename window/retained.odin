@@ -301,19 +301,7 @@ ret_rollback :: proc(o: ^Retained_Owner) {
 	if w.phase == .Stopping {
 		window_unwind_begin(w)
 	}
-	if .View in w.acquired && !w.native_closed {
-		w.native_closed = true
-		w.b.close_native(w.b, w)
-	}
-	for slot in ([?]Slot{.Timer, .Delegates, .View, .Block, .Renderer}) {
-		release_slot(w, slot)
-	}
-	w.dirty = false
-	w.deferred_display = false
-	w.draw_depth = 0
-	w.frame_deferral = .None
-	w.callbacks = false
-	w.phase = .Closed
+	window_finalize(w)
 }
 
 // ---- observations ---------------------------------------------------------------
@@ -547,18 +535,5 @@ ret_release_hook :: proc(o: ^Retained_Owner) {
 // final Result is copied by the caller before the owner is freed.
 @(private)
 ret_final_cleanup :: proc(o: ^Retained_Owner) {
-	w := &o.w
-	if .View in w.acquired && !w.native_closed {
-		w.native_closed = true
-		w.b.close_native(w.b, w)
-	}
-	for slot in ([?]Slot{.Timer, .Delegates, .View, .Block, .Renderer}) {
-		release_slot(w, slot)
-	}
-	w.dirty = false
-	w.deferred_display = false
-	w.draw_depth = 0
-	w.frame_deferral = .None
-	w.callbacks = false
-	w.phase = .Closed
+	window_finalize(&o.w)
 }

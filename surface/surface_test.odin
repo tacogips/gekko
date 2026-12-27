@@ -16,6 +16,7 @@ package gekko_surface
 import "base:intrinsics"
 import "base:runtime"
 import "core:math"
+import "core:mem"
 import "core:testing"
 import "core:time"
 import gpu "../gpu"
@@ -258,16 +259,67 @@ when SURFACE_TEST_HOOKS {
 		return pass
 	}
 
-	read_pixels :: proc(tex: ^MTL.Texture) -> []u8 {
-		w, h := int(tex->width()), int(tex->height())
-		buf := make([]u8, w * h * 4)
+	Read_Error :: enum u8 {
+		None,
+		Size,
+		Allocation,
+	}
+
+	// The native call, replaceable so a test can observe whether it was reached.
+	Readback :: #type proc(tex: ^MTL.Texture, dst: rawptr, w, h: int)
+
+	native_readback :: proc(tex: ^MTL.Texture, dst: rawptr, w, h: int) {
 		tex->getBytes_bytesPerRow_fromRegion_mipmapLevel(
-			raw_data(buf),
+			dst,
 			NS.UInteger(w * 4),
 			MTL.Region{origin = {0, 0, 0}, size = {NS.UInteger(w), NS.UInteger(h), 1}},
 			0,
 		)
-		return buf
+	}
+
+	// lifetime: the returned pixels are owned by the caller and come from allocator.
+	read_pixels :: proc(tex: ^MTL.Texture, readback: Readback = native_readback, allocator := context.allocator) -> (px: []u8, err: Read_Error) {
+		w, h := int(tex->width()), int(tex->height())
+		if w <= 0 || h <= 0 || w > max(int) / 4 / h {
+			return nil, .Size
+		}
+		buf, aerr := make([]u8, w * h * 4, allocator)
+		if aerr != nil || len(buf) != w * h * 4 {
+			delete(buf, allocator)
+			return nil, .Allocation
+		}
+		readback(tex, raw_data(buf), w, h)
+		return buf, .None
+	}
+
+	readback_spy_calls: int // ODIN_TEST_THREADS=1: tests run one at a time
+
+	readback_spy :: proc(tex: ^MTL.Texture, dst: rawptr, w, h: int) {
+		readback_spy_calls += 1
+	}
+
+	@(test)
+	native_readback_refusals :: proc(t: ^testing.T) {
+		NS.scoped_autoreleasepool()
+		g: Rig
+		defer rig_down(&g)
+		if !rig_up(t, &g, false) {
+			return
+		}
+		dest := new_texture(&g, 3, 5)
+		if !testing.expect(t, dest != nil, "destination") {
+			return
+		}
+		defer dest->release()
+		readback_spy_calls = 0
+		px, err := read_pixels(dest, readback_spy, mem.nil_allocator())
+		testing.expect_value(t, err, Read_Error.Allocation)
+		testing.expect_value(t, readback_spy_calls, 0)
+		testing.expect_value(t, len(px), 0)
+		real, rerr := read_pixels(dest)
+		testing.expect_value(t, rerr, Read_Error.None)
+		testing.expect_value(t, len(real), 3 * 5 * 4)
+		delete(real)
 	}
 
 	// All bytes of `px` against the pattern, reporting the first mismatch.
@@ -435,9 +487,11 @@ when SURFACE_TEST_HOOKS {
 			f: Frame
 			if produce(t, &g, &tgt, CLEAR_COLOR, true, &f) && present(t, &g, &tgt, dest, &f) {
 				drain(t, &f)
-				px := read_pixels(dest)
-				verify_pattern(t, "destination", px, s.x, s.y)
-				delete(px)
+				px, rerr := read_pixels(dest)
+				if testing.expect_value(t, rerr, Read_Error.None) {
+					verify_pattern(t, "destination", px, s.x, s.y)
+					delete(px)
+				}
 				probe_all(t, &tgt, s)
 			}
 			frame_free(t, &f)
@@ -545,9 +599,11 @@ when SURFACE_TEST_HOOKS {
 			f: Frame
 			if produce(t, &g, &tgt, c.clear, false, &f) && present(t, &g, &tgt, dest, &f) {
 				drain(t, &f)
-				px := read_pixels(dest)
-				verify_uniform(t, "destination", px, c.bgra)
-				delete(px)
+				px, rerr := read_pixels(dest)
+				if testing.expect_value(t, rerr, Read_Error.None) {
+					verify_uniform(t, "destination", px, c.bgra)
+					delete(px)
+				}
 				for y in 0 ..< 2 {
 					for x in 0 ..< 2 {
 						got, err := probe(&tgt, x, y)
@@ -765,9 +821,11 @@ when SURFACE_TEST_HOOKS {
 		disposed(t, 1)
 		mailbox_never(t, &f.pres, "presentation")
 		// The abandoned window command never ran: the destination is unchanged.
-		px := read_pixels(dest)
-		verify_uniform(t, "abandoned destination", px, MAGENTA)
-		delete(px)
+		px, rerr := read_pixels(dest)
+		if testing.expect_value(t, rerr, Read_Error.None) {
+			verify_uniform(t, "abandoned destination", px, MAGENTA)
+			delete(px)
+		}
 		testing.expect_value(t, hooks_counts()[.Composite_End], 1)
 
 		// Successful reuse of the same target and destination afterwards.
@@ -775,9 +833,11 @@ when SURFACE_TEST_HOOKS {
 		defer frame_free(t, &f2)
 		if produce(t, &g, &tgt, CLEAR_COLOR, true, &f2) && present(t, &g, &tgt, dest, &f2) {
 			drain(t, &f2)
-			px2 := read_pixels(dest)
-			verify_pattern(t, "reused destination", px2, 3, 5)
-			delete(px2)
+			px2, rerr2 := read_pixels(dest)
+			if testing.expect_value(t, rerr2, Read_Error.None) {
+				verify_pattern(t, "reused destination", px2, 3, 5)
+				delete(px2)
+			}
 		}
 		return
 	}
@@ -936,9 +996,11 @@ when SURFACE_TEST_HOOKS {
 		defer frame_free(t, &f2)
 		if produce(t, &g, &tgt, CLEAR_COLOR, true, &f2) && present(t, &g, &tgt, dest, &f2) {
 			drain(t, &f2)
-			px := read_pixels(dest)
-			verify_pattern(t, "after failed presentation", px, 3, 5)
-			delete(px)
+			px, rerr := read_pixels(dest)
+			if testing.expect_value(t, rerr, Read_Error.None) {
+				verify_pattern(t, "after failed presentation", px, 3, 5)
+				delete(px)
+			}
 		}
 		// Whatever the release did, no handler may outlive the stack-owned mailboxes.
 		fence(&g)
@@ -1446,9 +1508,11 @@ when SURFACE_TEST_HOOKS {
 					commit(&p)
 					if present(t, &g, &tgt, dest, &f) {
 						drain(t, &f)
-						px := read_pixels(dest)
-						verify_hash(t, "destination", px, s.x, s.y)
-						delete(px)
+						px, rerr := read_pixels(dest)
+						if testing.expect_value(t, rerr, Read_Error.None) {
+							verify_hash(t, "destination", px, s.x, s.y)
+							delete(px)
+						}
 						probes_ok := true
 						for y in 0 ..< s.y {
 							for x in 0 ..< s.x {
@@ -1503,9 +1567,11 @@ when SURFACE_TEST_HOOKS {
 		want := Pixel{10, 0, 200, 255}
 		if produce(t, &g, &tgt, next, false, &second) && present(t, &g, &tgt, dest, &second) {
 			drain(t, &second)
-			px := read_pixels(dest)
-			verify_uniform(t, "reused destination", px, want)
-			delete(px)
+			px, rerr := read_pixels(dest)
+			if testing.expect_value(t, rerr, Read_Error.None) {
+				verify_uniform(t, "reused destination", px, want)
+				delete(px)
+			}
 			stale := 0
 			for y in 0 ..< s.y {
 				for x in 0 ..< s.x {
