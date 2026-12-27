@@ -248,7 +248,6 @@ popover_rebuild :: proc(slot: u32, g: ^Graph, plan: ^st.Plan) -> bool {
 	col_label := srgb_color(0.97, 0.97, 0.99, 1.0) // dashboard INK
 	col_sec := srgb_color(0.80, 0.82, 0.86, 1.0) // dashboard DIM
 	col_sep := srgb_color(1.0, 1.0, 1.0, 0.12) // dashboard DIVIDER
-	col_btn := srgb_color(0.17, 0.18, 0.20, 0.88) // dashboard BUTTON
 	sel := ObjC.sel_registerName("popoverAction:")
 
 	// AppKit NSView default coordinates have y=0 at bottom, so lay out from top downward.
@@ -284,14 +283,6 @@ popover_rebuild :: proc(slot: u32, g: ^Graph, plan: ^st.Plan) -> bool {
 			intrinsics.objc_send(nil, btn, "setAlignment:", NS.Integer(0)) // Left
 			intrinsics.objc_send(nil, btn, "setFont:", font_cmd)
 			intrinsics.objc_send(nil, btn, "setContentTintColor:", col_label)
-			intrinsics.objc_send(nil, btn, "setWantsLayer:", bool(true))
-			if blayer := intrinsics.objc_send(Id, btn, "layer"); blayer != nil {
-				intrinsics.objc_send(nil, blayer, "setCornerRadius:", f64(5.0))
-				intrinsics.objc_send(nil, blayer, "setMasksToBounds:", bool(true))
-				if col_btn != nil {
-					intrinsics.objc_send(nil, blayer, "setBackgroundColor:", intrinsics.objc_send(rawptr, col_btn, "CGColor"))
-				}
-			}
 			intrinsics.objc_send(nil, btn, "setTarget:", g.target)
 			intrinsics.objc_send(nil, btn, "setAction:", sel)
 			intrinsics.objc_send(nil, btn, "setTag:", NS.Integer(i))
