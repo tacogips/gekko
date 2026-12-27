@@ -69,6 +69,7 @@ UNIT_TESTS = [
     "rdu_refused_config_ends_once_with_bad_config", "rdu_quarantine_retains_everything_and_ends_failed",
     "rdu_late_clean_close_after_stall_fails_stalled", "rdu_reopen_after_init_rejection_is_clean",
     "rdu_refused_facts_reach_the_result",
+    "rdu_reopen_refusal_retires_each_admitted_attempt",
 ]
 REQUIRED_THEOREMS = [
     "exhaust_never_clean", "violate_never_clean", "quarantine_never_clean", "first_failure_kept",

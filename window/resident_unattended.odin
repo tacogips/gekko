@@ -134,6 +134,17 @@ Rdu :: struct {
 	progress:    time.Tick, // last submission, or attempt start
 	refused:     Unattended_Process_Facts, // the first refused reading of the scope
 	refusal:     bool, // `refused` is set
+	test:        Rdu_Test,
+}
+
+when ODIN_TEST {
+	Rdu_Test :: struct {
+		phase: Res_Phase,
+		epoch: u64,
+		remaining: int, // matching checks until the scripted refusal
+	}
+} else {
+	Rdu_Test :: struct {}
 }
 
 rdu_class :: proc(d: ^Driver) -> Rdu_Class {
@@ -180,6 +191,20 @@ rdu_bound :: proc(d: ^Driver) -> bool {
 // Missing observations fail closed.
 rdu_verify :: proc(d: ^Driver) -> bool {
 	if !d.u.real {
+		when ODIN_TEST {
+			if d.u.test.remaining > 0 && d.rs.ph == d.u.test.phase && d.rs.epoch == d.u.test.epoch {
+				d.u.test.remaining -= 1
+				if d.u.test.remaining == 0 {
+					facts := Unattended_Process_Facts{exists = true, policy = -1}
+					if !unattended_facts_inert(facts) {
+						if !d.u.refusal {
+							d.u.refused, d.u.refusal = facts, true
+						}
+						return false
+					}
+				}
+			}
+		}
 		return true
 	}
 	if unattended_forbidden_count() != d.u.forb0 {

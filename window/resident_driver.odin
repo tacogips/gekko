@@ -694,7 +694,11 @@ rd_run :: proc(d: ^Driver) -> Result {
 			break
 		}
 		rd_boundary(d)
+		was_live := d.rs.ph == .Live
 		rdu_check(d)
+		if was_live && d.rs.ph == .Stopping && d.u.latch.quit {
+			continue // unwind the newly stopped attempt at the next boundary
+		}
 		if d.u.on && d.rs.ph == .Draining && d.rs.timed && rdu_quarantine(d) {
 			continue
 		}

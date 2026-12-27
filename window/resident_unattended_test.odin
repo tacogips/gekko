@@ -120,6 +120,8 @@ Rdu_Scn :: struct {
 	turns:   [Resident_Phase]int,
 	ended:   int,
 	ended_r: Result,
+	first_ended_failure: Failure,
+	ended_epoch: u64,
 	step:    int,
 	cfg:     Config,
 }
@@ -128,8 +130,12 @@ rdu_scn_turn :: proc(event: Resident_Event, user: rawptr) -> Resident_Request {
 	s := (^Rdu_Scn)(user)
 	s.turns[event.phase] += 1
 	if event.phase == .Ended {
+		if s.ended == 0 {
+			s.first_ended_failure = event.result.failure
+		}
 		s.ended += 1
 		s.ended_r = event.result
+		s.ended_epoch = event.attempt
 	}
 	return s.script(s, event)
 }
@@ -146,6 +152,59 @@ rdu_scn_run :: proc(s: ^Rdu_Scn, script: proc(s: ^Rdu_Scn, ev: Resident_Event) -
 	rd_init(&s.d, &s.f.b, rdu_scn_turn, s)
 	s.d.u = Rdu{on = true, real = false, t0 = time.tick_now()}
 	return rd_run(&s.d)
+}
+
+@(test)
+rdu_reopen_refusal_retires_each_admitted_attempt :: proc(t: ^testing.T) {
+	schedules := [?]struct{phase: Res_Phase, epoch: u64, checks, attempts: int, last_failure: Failure} {
+		{.Idle, 1, 1, 1, .None},
+		// rdu_started, rdu_top, then the check after rd_boundary.
+		{.Live, 2, 3, 2, .Bad_Config},
+	}
+	for schedule in schedules {
+		s: Rdu_Scn
+		fake_init(&s.f)
+		defer fake_destroy(&s.f)
+		s.cfg = Config{title = "rdu", width = 800, height = 600, unattended = true}
+		s.script = proc(s: ^Rdu_Scn, ev: Resident_Event) -> Resident_Request {
+			#partial switch ev.phase {
+			case .Idle:
+				// A missing refusal must fail the assertions instead of reopening forever.
+				if ev.attempt == 2 {return {action = .Quit}}
+				return rdu_scn_open(s)
+			case .Live:
+				return {action = .Close}
+			}
+			return {}
+		}
+		rd_init(&s.d, &s.f.b, rdu_scn_turn, &s)
+		s.d.u = Rdu{
+			on = true,
+			t0 = time.tick_now(),
+			test = {phase = schedule.phase, epoch = schedule.epoch, remaining = schedule.checks},
+		}
+		r := rd_run(&s.d)
+
+		testing.expect_value(t, s.ended, schedule.attempts)
+		testing.expect_value(t, s.p.closes, schedule.attempts)
+		testing.expect_value(t, s.p.inits, schedule.attempts)
+		testing.expect_value(t, s.d.rs.starts, schedule.attempts)
+		testing.expect_value(t, s.turns[.Idle], schedule.attempts)
+		testing.expect_value(t, s.turns[.Live], 1)
+		testing.expect_value(t, s.first_ended_failure, Failure.None)
+		testing.expect_value(t, s.ended_epoch, u64(schedule.attempts))
+		testing.expect_value(t, s.ended_r.failure, schedule.last_failure)
+		testing.expect_value(t, s.d.u.test.remaining, 0)
+		testing.expect(t, s.d.u.refusal && s.d.u.refused.exists && s.d.u.refused.policy == -1)
+		testing.expect(t, s.d.u.latch.quit && s.d.u.latch.fail == .Bad_Config)
+		testing.expect_value(t, r.failure, Failure.Bad_Config)
+		testing.expect(t, strings.contains(result_diag(&r), "exists=true policy=-1"))
+		if schedule.last_failure != .None {
+			testing.expect_value(t, result_diag(&s.ended_r), result_diag(&r))
+		}
+		testing.expect(t, s.d.rs.ph == .Done && !s.d.bad && !s.d.rs.xf && !s.d.u.quarantined)
+		testing.expect(t, s.d.w.phase == .Closed)
+	}
 }
 
 @(test)
