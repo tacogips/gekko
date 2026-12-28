@@ -815,7 +815,7 @@ centered_pen_x :: proc(m: Metrics, center_x: f64) -> f64 {
 	return center_x - m.advance / 2
 }
 
-// Bukko's label box height for a font size.
+// Label box height is 1.25 times the font size.
 label_height :: proc(size_pt: f64) -> f64 {
 	return 1.25 * size_pt
 }

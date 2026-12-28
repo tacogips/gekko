@@ -393,6 +393,7 @@ production_deps tests/resident_unattended/consumer --require window --require me
 production_deps tests/close_request/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
 production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui
+production_deps gputest/frame --require gputest --require gpu --forbid window --forbid ui
 production_deps atlas --require gpu --forbid window --forbid ui
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths

@@ -95,7 +95,8 @@ fixture, submission lifecycle, timestamps and completed pixel readback.
 Keep each fixture and resource at a stable address until release. Run
 `mise run test:gputest` for the lifecycle model, proofs and native checks.
 Its image helpers (render, read back, compare, describe) return RGBA bytes and
-text, so consumers need no readback code of their own.
+text, so consumers need no readback code of their own. Use `gputest/frame` for
+a windowless Clear frame with a private color target and optional RGBA capture.
 
 Rectangle and segment arithmetic lives in ui/areas.odin, which imports only
 base:intrinsics and accepts the consumer's own float rectangle types. Panel
