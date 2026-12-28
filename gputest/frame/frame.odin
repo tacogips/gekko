@@ -20,13 +20,16 @@ Frame :: struct {
 begin :: proc(f: ^Frame, fixture: ^gt.Fixture, pixels: [2]int) -> gt.Status {
 	if st := gt.make_color(fixture, &f.color, pixels, .Private); st != .Ok {return st}
 	if st := gt.begin(fixture, &f.work, &f.color, pixels); st != .Ok {
-		assert(gt.release_color(&f.color) == .Ok)
+		release_color_status := gt.release_color(&f.color)
+		assert(release_color_status == .Ok)
 		return st
 	}
 	pass, st := gt.pass(&f.work, .Clear)
 	if st != .Ok {
-		assert(gt.discard(&f.work) == .Ok)
-		assert(gt.release_color(&f.color) == .Ok)
+		discard_status := gt.discard(&f.work)
+		assert(discard_status == .Ok)
+		release_color_status := gt.release_color(&f.color)
+		assert(release_color_status == .Ok)
 		return st
 	}
 	f.pass, f.cmd, f.target = pass, gt.handle(&f.work), gt.target(&f.color)
@@ -53,10 +56,13 @@ take_rgba :: proc(k: ^gt.Command, allocator := context.allocator) -> (bytes: []u
 
 release :: proc(f: ^Frame) {
 	if f.submitted {
-		assert(gt.close(&f.work) == .Ok)
+		close_status := gt.close(&f.work)
+		assert(close_status == .Ok)
 	} else {
-		assert(gt.discard(&f.work) == .Ok)
+		discard_status := gt.discard(&f.work)
+		assert(discard_status == .Ok)
 	}
-	assert(gt.release_color(&f.color) == .Ok)
+	release_color_status := gt.release_color(&f.color)
+	assert(release_color_status == .Ok)
 	f.cmd, f.pass, f.target = nil, nil, nil
 }

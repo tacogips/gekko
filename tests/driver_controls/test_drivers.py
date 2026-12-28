@@ -544,14 +544,16 @@ class Drivers(Case):
                     return original(argv, built, names, env)
                 folder = Path(built[3]).parent.name
                 failing = next(m[4] for m in window.MUTATIONS if f"facts-{m[0]}" == folder)
-                out = "Finished 3 tests in 1ms.\n" + "".join(f" - window.{n}\n" for n in failing)
+                out = f"Finished {len(window.FACT_TESTS)} tests in 1ms.\n"
+                out += "".join(f" - window.{n}\n" for n in failing)
                 return (1 if failing else 0), out
 
             stub.tests = tests
             window.gate_unit(h)
             window.gate_fact_controls(h)
             self.judge("unattended_window", stub, deadlines=(window.NATIVE_TIMEOUT,))
-            self.assertEqual(window.UNIT_TESTS[-3:], [window.TABLE, window.STRICT, window.ONCE])
+            self.assertEqual(window.UNIT_TESTS[-4:], [window.CREATED, window.TABLE, window.STRICT, window.ONCE])
+            self.assertEqual(len(window.FACT_TESTS), 4)
 
         self.both_modes(check)
 

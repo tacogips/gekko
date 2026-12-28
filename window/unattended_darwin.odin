@@ -57,43 +57,61 @@ run_unattended :: proc(config: Config, hooks: Hooks, user: rawptr) -> Result {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	backend := unattended_backend
+	// lifetime: preflight writes only during run_session, while this result is live.
+	preflight: Result
+	backend.data = &preflight
 	cfg := config
 	cfg.backend = &backend
-	return run_session(cfg, hooks, user)
+	result := run_session(cfg, hooks, user)
+	if preflight.failure != .None && result.failure == preflight.failure && result.diag_len == 0 {
+		result.diag, result.diag_len = preflight.diag, preflight.diag_len
+	}
+	return result
 }
 
 // ---- application singleton ---------------------------------------------------------
 
-// Inspects NSApp without creating it. Creates it, establishes verified Accessory policy
-// and never finishes launching only for a fresh process. Incompatible state is rejected
-// unchanged.
 ak_unattended_preflight :: proc(b: ^Backend) -> Failure {
+	result := ak_unattended_start()
+	if b.data != nil {
+		(cast(^Result)b.data)^ = result
+	}
+	return result.failure
+}
+
+// Existing applications use the singleton rule. A fresh application needs a
+// successful policy write and one inert observation after that write.
+ak_unattended_start :: proc() -> Result {
 	if !bool(NS.Thread.isMainThreadStatic()) {
-		return .Not_Main_Thread
+		return Result{failure = .Not_Main_Thread}
 	}
 	app := existing_app()
-	probe := unattended_singleton_probe(unattended_facts_of(app))
-	switch unattended_singleton_decide(probe) {
+	facts := unattended_facts_of(app)
+	switch unattended_singleton_decide(unattended_singleton_probe(facts)) {
 	case .Reject_Nested:
-		return .Nested_Run
+		return Result{failure = .Nested_Run}
 	case .Reject_Config:
-		return .Bad_Config
 	case .Reuse:
-		return .None
+		return {}
 	case .Create:
 		created := AK.Application.sharedApplication()
-		if created == nil {
-			return .Bad_Config
+		set_ok := false
+		if created != nil {
+			app = (^NS.Object)(created)
+			// A fresh app can briefly refuse the write while AppKit is starting.
+			for _ in 0 ..< 3 {
+				set_ok = intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
+				if set_ok {break}
+			}
+			facts = unattended_facts_of(app)
 		}
-		app = (^NS.Object)(created)
-		intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
-		if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) ||
-		   intrinsics.objc_send(bool, app, "isActive") || intrinsics.objc_send(bool, app, "isRunning") {
-			return .Bad_Config
+		if unattended_created_ok(set_ok, facts) {
+			return {}
 		}
-		return .None
 	}
-	return .Bad_Config
+	refused := Result{failure = .Bad_Config}
+	refused.diag_len = len(unattended_facts_text(refused.diag[:], facts))
+	return refused
 }
 
 // ---- slots -----------------------------------------------------------------------
