@@ -38,3 +38,6 @@ def main : IO Unit := do
   for (d, e) in sources do
     for (w, h) in targets do
       IO.println s!"ROW edge d={d} e={e} w={w} h={h} | edge={edge d e w h}"
+  for w in [1, 2, 3, 31, 32, 33, 32768] do
+    for bpp in [1, 4, 8, 16, 24, 32] do
+      IO.println s!"ROW stride w={w} bpp={bpp} | stride={bmpStride w bpp}"

@@ -1,6 +1,7 @@
 #+build darwin
 package gekko_scene_paint
 
+
 // Test instrumentation. Every type, state, counter, observation and fault procedure lives
 // under `when SCENE_PAINT_TEST_HOOKS`, which is false for production, the consumer and the
 // smoke executable, so none of it exists in the public surface there. The call-site helpers
@@ -84,6 +85,7 @@ when SCENE_PAINT_TEST_HOOKS {
 		size:   f64,
 		tint:   [4]f32,
 		scale:  [2]f64,
+		weight: Label_Weight,
 	}
 
 	@(private)
@@ -156,7 +158,7 @@ when SCENE_PAINT_TEST_HOOKS {
 			return {}, false
 		}
 		s := &st.slots[st.active[i]]
-		return Key_Observed{text = s.key.text, family = s.key.family, size = s.key.size, tint = s.key.tint, scale = s.key.scale}, true
+		return Key_Observed{text = s.key.text, family = s.key.family, size = s.key.size, tint = s.key.tint, scale = s.key.scale, weight = s.key.weight}, true
 	}
 
 	@(private)

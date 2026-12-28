@@ -204,3 +204,92 @@ all_files :: proc(allocator := context.allocator) -> []File {
 	append(&out, File{"jpeg-exif", oriented_jpeg(two_jpg[:], 6, allocator)})
 	return out[:]
 }
+
+// Hand-written BMP. The top row is red/blue and every other row is blue/red.
+// Header 124 with bitfields uses alpha 128. Other files are opaque.
+bmp :: proc(depth: u16, height: i32, header: int = 40, bitfields := false, allocator := context.allocator) -> []u8 {
+	rows := abs(int(height))
+	stride := (2*int(depth) + 31)/32*4
+	colors := (1 << uint(depth)) if depth <= 8 else 0
+	extra_masks := 12 if bitfields && header == 40 else 0
+	offset := 14 + header + extra_masks + 4*colors
+	data, alloc_err := make([]u8, offset+stride*rows, allocator)
+	if alloc_err != nil {return nil}
+	copy(data, "BM")
+	put_le(data, 2, u32(len(data)), 4)
+	put_le(data, 10, u32(offset), 4)
+	put_le(data, 14, u32(header), 4)
+	put_le(data, 18, 2, 4)
+	put_le(data, 22, u32(height), 4)
+	put_le(data, 26, 1, 2)
+	put_le(data, 28, u32(depth), 2)
+	if bitfields {
+		put_le(data, 30, 3, 4)
+		switch depth {
+		case 16:
+			put_le(data, 54, 0xf800, 4)
+			put_le(data, 58, 0x07e0, 4)
+			put_le(data, 62, 0x001f, 4)
+		case 32:
+			put_le(data, 54, 0xff0000, 4)
+			put_le(data, 58, 0x00ff00, 4)
+			put_le(data, 62, 0x0000ff, 4)
+			if header == 124 {put_le(data, 66, 0xff000000, 4)}
+		}
+	}
+	if header >= 108 {
+		put_le(data, 70, 0x73524742, 4) // LCS_sRGB
+	}
+	if colors > 0 {
+		put_le(data, 14+header, 0x00ff0000, 4)
+		put_le(data, 18+header, 0x000000ff, 4)
+	}
+	for y in 0..<rows {
+		row := y if height < 0 else rows-1-y
+		at := offset+row*stride
+		for x in 0..<2 {
+			red := (x == 0) == (y == 0)
+			switch depth {
+			case 1:
+				if !red {data[at] |= 128 >> uint(x)}
+			case 4:
+				if !red {data[at] |= 16 >> uint(4*x)}
+			case 8:
+				data[at+x] = 0 if red else 1
+			case 16:
+				r := u32(0xf800 if bitfields else 0x7c00)
+				put_le(data, at+2*x, r if red else 0x1f, 2)
+			case 24, 32:
+				value := u32(0xff0000 if red else 0xff)
+				if depth == 32 {value |= 0x80000000}
+				put_le(data, at+int(depth)/8*x, value, int(depth)/8)
+			}
+		}
+	}
+	return data
+}
+
+put_le :: proc(data: []u8, at: int, value: u32, count: int) {
+	for i in 0..<count {data[at+i] = u8(value >> uint(8*i))}
+}
+
+put_be :: proc(data: []u8, at: int, value: u32, count: int) {
+	for i in 0..<count {data[at+i] = u8(value >> uint(8*(count-1-i)))}
+}
+
+// Position of a known field in these fixtures. Callers must check success before editing.
+field_at :: proc(data: []u8, field: string) -> int {
+	for at in 0..=len(data)-len(field) {
+		if string(data[at:at+len(field)]) == field {return at}
+	}
+	return -1
+}
+
+// The AVIF fixtures are immutable; tests make a copy before patching.
+more_files :: proc() -> [3]File {
+	return {
+		{"avif", ([]u8)(AVIF_RED_BLUE)},
+		{"avif-alpha", ([]u8)(AVIF_RED_BLUE_ALPHA)},
+		{"avif-grid", ([]u8)(AVIF_RED_BLUE_GRID)},
+	}
+}

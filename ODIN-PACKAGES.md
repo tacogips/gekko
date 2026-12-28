@@ -119,6 +119,12 @@ Apple framework. image_codec/texture is the only bridge to a Metal texture. It
 looks framework keys up with dlsym, so it can be linked beside packages that
 still declare them. Run `mise run verify:image-codec`.
 
+`image_codec/svg` adds AppKit vector rasterization and returns the same owned
+codec image. Its only parser, `image_codec/svg/markup`, is portable and validates
+markup before AppKit sees it. Neither package imports GPU, window, UI or text
+code. The raster codec has no dependency on SVG or AppKit. Run
+`mise run verify:rest-gekko`.
+
 The popup package imports only core:math and depends on no other Gekko package.
 It does not use ui or window: hosts without a ui.Window also need it, and its
 rectangles are f64. Hosts keep key codes and map window pointer events with an

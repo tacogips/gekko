@@ -408,3 +408,50 @@ Check the returned frame errors in production. Fills paint in submission order;
 labels paint afterward. Degenerate triangles produce no paint. A triangle can be
 accepted into a scene but rejected at capture or draw if its coordinates cannot be
 represented safely for that target extent.
+
+### Prewarming the Import dialog
+
+After creating the shared AppKit application, call `file_sheet.prewarm()` on
+the main thread while the app is idle. It synchronously builds one panel without
+showing it or changing focus. A second call reuses the waiting panel. The next
+request that reaches panel setup takes ownership of it.
+`file_sheet.discard_prewarmed()` releases a panel the host no longer needs.
+
+### BMP, AVIF and SVG
+
+Empty `image_codec.Options.formats` still selects PNG, JPEG, WebP, GIF and TIFF.
+Opt in to BMP or single-image AVIF explicitly, or use
+`image_codec.KNOWN_FORMATS` for all supported raster formats. The decoder checks
+the container and dimensions before ImageIO and refuses raster output whose
+pixels exceed the configured limits.
+
+Use `image_codec/svg.decode` with a required output box for self-contained SVG.
+It fits the drawing proportionally inside the box and returns a codec image
+released with `image_codec.destroy`. The SVG reader accepts a strict subset of
+XML and SVG, including common shapes, text, gradients, clips and document-local
+references. It refuses external references, scripts, filters and embedded
+images. The encoded input is limited to 4 MiB, 20,000 elements, 64 levels and 256 attributes per element.
+Drawing work is bounded by input and output limits. Call it on a worker for
+interactive use.
+
+### Font weights
+
+Pass `weight = .Regular`, `.Medium`, `.Semibold` or `.Bold` to `text.font_init`
+or `text.line_init`. An empty family uses the interface font. A named family
+uses the nearest upright weight Core Text resolves within that family.
+`Font.weight` and `Line.weight` expose the resolved weight. A
+`scene_paint.Label` or `text_field.Layout_Spec` accepts the same requests.
+Synthetic bold from `text.Emphasis` changes only the ink and can be combined
+with a font weight.
+
+### Rounded quads between fills and text
+
+Use the renderer, command buffer and pass borrowed from the window frame.
+Before opening the pass, produce records with `shapes.panel_records`, upload
+them with `shapes.upload` and validate text with `text.validate_draws`.
+Open one encoder with `gpu.begin_clear`. In paint order, emit square fills
+with `gpu.emit_quads`, restore the full viewport and clip with
+`gpu.restore_full` before each rounded span, emit the span with
+`shapes.emit`, and draw text with `text.emit_draws`. End the pass with
+`gpu.end_overlay`. Keep one shapes painter per frame in flight, since an
+upload replaces the records that earlier GPU work may still be reading.

@@ -57,7 +57,7 @@ size_of_fixture :: proc(name: string) -> [2]u32 {
 		return {16, 8}
 	case .WebP:
 		return {5, 3}
-	case .Unknown:
+	case .BMP, .AVIF, .Unknown:
 	}
 	return {}
 }

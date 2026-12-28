@@ -120,6 +120,8 @@ Counters :: struct {
 }
 
 World :: struct {
+	app_ready: bool,
+	on_panel_new: proc(),
 	fail:            Stage,
 	wins:            [16]Win,
 	panels:          [16]Panel,
@@ -153,6 +155,7 @@ g_sheet: rawptr
 
 install_fake :: proc() -> fs.Presenter {
 	p := G
+	p.app_ready = f_app_ready
 	p.window = f_window
 	p.has_sheet = f_has_sheet
 	p.observe = f_observe
@@ -259,7 +262,16 @@ f_unobserve :: proc(token: rawptr) {
 	o^ = {}
 }
 
+f_app_ready :: proc() -> bool {
+	return W.app_ready
+}
+
 f_panel_new :: proc() -> rawptr {
+	if W.on_panel_new != nil {
+		callback := W.on_panel_new
+		W.on_panel_new = nil
+		callback()
+	}
 	if W.fail == .Panel {
 		return nil
 	}
@@ -1062,6 +1074,70 @@ real_observer :: proc() {
 	baseline("real observer")
 }
 
+prewarm_worker :: proc(result: ^bool) {
+	reason, ok := fs.prewarm()
+	fs.discard_prewarmed()
+	result^ = reason == .Unavailable && !ok
+}
+
+prewarm_reentry :: proc() {
+	reason, ok := fs.prewarm()
+	check(reason == .Busy && !ok, "nested prewarm is busy")
+	r, _, began := fs.begin(101, {})
+	check(began, "nested begin makes an independent panel")
+	fs.cancel(r)
+}
+
+prewarm :: proc() {
+	new_world()
+	reason, ok := fs.prewarm()
+	check(reason == .Unavailable && !ok && W.c == {}, "prewarm requires the existing application")
+	W.app_ready = true
+	W.fail = .Panel
+	reason, ok = fs.prewarm()
+	check(reason == .Allocation && !ok && !fs.test_prewarmed(), "failed prewarm leaves an empty slot")
+	W.fail = .None
+	_, ok = fs.prewarm()
+	check(ok && fs.test_prewarmed(), "prewarm stores a panel")
+	_, ok = fs.prewarm()
+	check(ok && W.c == Counters{panels_new = 1}, "prewarm twice creates one panel without a window query or begin")
+
+	worker_refused := false
+	// lifetime: the fixture owns worker_refused until thread.destroy joins the worker.
+	worker := thread.create_and_start_with_poly_data(&worker_refused, prewarm_worker) // safety: joined before worker_refused leaves scope.
+	check(worker != nil, "prewarm worker starts")
+	if worker == nil {return}
+	thread.destroy(worker)
+	check(worker_refused && W.c == Counters{panels_new = 1} && fs.test_prewarmed(), "worker prewarm and discard touch nothing")
+
+	r, _, began := fs.begin(100, {title = "First"})
+	check(began && !fs.test_prewarmed(), "begin clears the prewarmed slot")
+	check(W.c.panels_new == 1 && W.c.begins == 1, "begin uses the prewarmed panel")
+	fs.cancel(r)
+	r, _, began = fs.begin(100, {})
+	check(began && W.c.panels_new == 2 && W.c.begins == 2, "next begin builds its own panel")
+	for panel in W.panels {
+		if panel.live {check(panel.title == "", "new panel has no old title")}
+	}
+	fs.cancel(r)
+
+	W.on_panel_new = prewarm_reentry
+	_, ok = fs.prewarm()
+	check(ok && fs.test_prewarmed() && W.c.panels_new == 4 && W.c.begins == 3, "outer warming survives reentry")
+	W.fail = .Setup
+	before := W.c.panels_rel
+	_, reason, began = fs.begin(100, {})
+	check(!began && reason == .Allocation && W.c.panels_rel == before+1, "failed setup releases the prewarmed panel once")
+	W.fail = .None
+	_, ok = fs.prewarm()
+	check(ok, "prewarm after a setup failure succeeds")
+	before = W.c.panels_rel
+	fs.discard_prewarmed()
+	fs.discard_prewarmed()
+	check(!fs.test_prewarmed() && W.c.panels_rel == before+1, "discard twice releases once")
+	baseline("prewarm")
+}
+
 main :: proc() {
 	if pthread_main_np() != 1 || len(os.args) != 2 {
 		fmt.eprintln("usage: fixture SCENARIO (on the main thread)")
@@ -1072,6 +1148,8 @@ main :: proc() {
 	context.allocator = mem.tracking_allocator(&track)
 	name := os.args[1]
 	switch name {
+	case "prewarm":
+		prewarm()
 	case "validation":
 		validation()
 	case "worker":

@@ -118,4 +118,23 @@ theorem edge_least (d e w h k : Nat) (hd : 0 < d) (he : 0 < e) (hk : 0 < k)
   have r2 := ceilDiv_le (min h e * max d e) e k he (by omega)
   unfold edge; omega
 
+def bmpStride (w bpp : Nat) : Nat := (w * bpp + 31) / 32 * 4
+
+theorem bmp_stride_alignment (w bpp : Nat) : bmpStride w bpp % 4 = 0 := by
+  simp [bmpStride]
+
+theorem bmp_stride_bounds (w bpp : Nat) :
+    w * bpp ≤ 8 * bmpStride w bpp ∧ 8 * bmpStride w bpp < w * bpp + 32 := by
+  unfold bmpStride
+  have h := Nat.div_add_mod (w * bpp + 31) 32
+  have r := Nat.mod_lt (w * bpp + 31) (by decide : 0 < 32)
+  omega
+
+theorem bmp_pixel_bytes_fit (w bpp h : Nat) (hw : w < 2^31) (hb : bpp ≤ 32)
+    (hh : h ≤ 2^31) : bmpStride w bpp * h < 2^64 := by
+  have prod := Nat.mul_le_mul (show w ≤ 2147483647 by omega) hb
+  have stride : bmpStride w bpp ≤ 8589934588 := by unfold bmpStride; omega
+  have bytes := Nat.mul_le_mul stride hh
+  exact Nat.lt_of_le_of_lt bytes (by decide)
+
 end Gekko.ImageCodec

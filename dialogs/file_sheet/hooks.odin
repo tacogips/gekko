@@ -28,6 +28,10 @@ when TEST_HOOKS {
 		return n_close_block_new(id)
 	}
 
+	test_prewarmed :: proc() -> bool {
+		return on_main() && g_prewarm.panel != nil
+	}
+
 	Test_Counts :: struct {
 		records:   int, // requests not yet Free
 		observers: int, // live close observers

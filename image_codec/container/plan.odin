@@ -47,3 +47,8 @@ output_size :: proc "contextless" (sw, sh: u32, orientation: u8, size: Size) -> 
 	}
 	return dw, dh
 }
+
+// BMP scanlines are padded to a multiple of four bytes.
+bmp_stride :: proc "contextless" (w, bpp: u32) -> u64 {
+	return (u64(w) * u64(bpp) + 31) / 32 * 4
+}

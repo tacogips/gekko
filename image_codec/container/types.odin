@@ -10,11 +10,15 @@ Format :: enum u8 {
 	WebP,
 	GIF,
 	TIFF,
+	BMP,
+	AVIF,
 }
 
 Formats :: bit_set[Format;u8]
 
 ALL_FORMATS :: Formats{.PNG, .JPEG, .WebP, .GIF, .TIFF}
+
+KNOWN_FORMATS :: ALL_FORMATS + Formats{.BMP, .AVIF}
 
 Error :: enum u8 {
 	None,

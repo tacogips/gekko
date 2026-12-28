@@ -22,6 +22,8 @@ Cancel   :: container.Cancel
 Options  :: container.Options
 Info     :: container.Info
 
+KNOWN_FORMATS :: container.KNOWN_FORMATS
+
 MAX_ENCODED :: container.MAX_ENCODED
 MAX_AXIS    :: container.MAX_AXIS
 MAX_PIXELS  :: container.MAX_PIXELS

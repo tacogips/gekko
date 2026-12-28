@@ -115,7 +115,7 @@ Other choices:
 ```odin
 package gekko_image_codec // Format through Info are aliases of the container package
 
-Format  :: enum u8 {Unknown, PNG, JPEG, WebP, GIF, TIFF}
+Format  :: enum u8 {Unknown, PNG, JPEG, WebP, GIF, TIFF, BMP, AVIF}
 Formats :: bit_set[Format; u8]
 
 Error :: enum u8 {
@@ -583,7 +583,9 @@ builder and type check are repeated in all four decoders, and the orientation ma
 
 - Consumer migration, including Bukko's wrong blend constant.
 - Resizing, colour-managed wide-gamut or HDR output, 16-bit output and animation playback.
-- Metadata other than orientation. HEIC, AVIF, BMP and SVG.
+- Metadata other than orientation and HEIC remain open. BMP and single-image AVIF are opt-in formats.
+  Empty `formats` still selects the original five formats. Self-contained SVG uses
+  `image_codec/svg`. Format restrictions and acceptance coverage are tracked in [rest-gekko](rest-gekko.md).
 - Reading files. Callers pass bytes and keep their own path and change checks.
 - With `.Framing`, a PNG with valid CRCs but too few scanlines decodes with transparent rows and
   returns `None`. `.Stream` detects it. Similar damage inside a complete JPEG, WebP, GIF or TIFF is

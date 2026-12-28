@@ -24,15 +24,17 @@ Font :: struct {
 	size:      f64,
 	ref:       CT.FontRef,
 	ready:     bool,
+	weight:    Weight,
 }
 
 // An empty family selects the system UI font. On error the record is zero and
 // nothing is retained.
-font_init :: proc(font: ^Font, family: string, size_pt: f64, allocator := context.allocator) -> (err: Error) {
+font_init :: proc(font: ^Font, family: string, size_pt: f64, allocator := context.allocator, weight := Weight.Regular) -> (err: Error) {
 	if font == nil {
 		return .Bad_Input
 	}
 	font^ = {}
+	if weight > .Bold {return .Bad_Input}
 	if !finite(size_pt) || !(size_pt > 0) || size_pt > MAX_FONT_SIZE {
 		return .Bad_Size
 	}
@@ -47,10 +49,11 @@ font_init :: proc(font: ^Font, family: string, size_pt: f64, allocator := contex
 	defer if err != .None {
 		font_destroy(font)
 	}
-	font.ref = create_font(family, size_pt)
+	font.ref = create_font(family, size_pt, weight)
 	if font.ref == nil {
 		return .Native
 	}
+	if weight != .Regular {font.weight = resolved_weight(font.ref)}
 	fam := CT.FontCopyFamilyName(font.ref)
 	if fam == nil {
 		return .Native
@@ -87,6 +90,7 @@ line_init_font :: proc(line: ^Line, text: string, font: ^Font, allocator := cont
 
 	line.allocator = allocator
 	line.size = font.size
+	line.weight = font.weight
 	defer if err != .None {
 		line_destroy(line)
 	}

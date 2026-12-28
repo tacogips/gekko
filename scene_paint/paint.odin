@@ -67,12 +67,17 @@ Painter :: struct {
 // One text label. All strings are borrowed through the call. `baseline` is the logical
 // pen (top-left origin, y down). `clip` is the explicit effective clip in logical points,
 // independent of hit testing. An empty family selects the system UI font.
+@(private)
+Label_Weight :: txt.Weight
+
+
 Label :: struct {
 	text, family: string,
 	size_pt:      f64,
 	tint:         ui.Color,
 	baseline:     [2]f64,
 	clip:         ui.Rect,
+	weight:       txt.Weight,
 }
 
 // One frame request. The ui window must be initialized, open and committed; labels paint
@@ -123,6 +128,7 @@ Key :: struct {
 	tint:         [4]f32,
 	scale:        [2]f64,
 	hash:         u64,
+	weight:       txt.Weight,
 }
 
 @(private)
@@ -301,7 +307,7 @@ renderer_ready :: proc(r: ^metal.Renderer) -> bool {
 @(private)
 scan_labels :: proc(labels: []Label, scale: [2]f64) -> Error {
 	for l in labels {
-		if !metal.color_valid(l.tint) {
+		if !metal.color_valid(l.tint) || l.weight > .Bold {
 			return .Bad_Input
 		}
 		if _, cr := clip_rect(l.clip); cr == .Bad {
@@ -579,7 +585,7 @@ key_hash :: proc(k: Key) -> u64 {
 	}
 	h = mix(h, transmute(u64)k.scale.x)
 	h = mix(h, transmute(u64)k.scale.y)
-	return h
+	return mix(h, u64(k.weight))
 }
 
 // Borrowed key of a label at an effective scale, canonical in every float component.
@@ -588,6 +594,7 @@ key_of :: proc(l: Label, scale: [2]f64) -> Key {
 	k := Key {
 		text   = l.text,
 		family = l.family,
+		weight = l.weight,
 		size   = canon_f64(l.size_pt),
 		tint   = {canon_f32(l.tint[0]), canon_f32(l.tint[1]), canon_f32(l.tint[2]), canon_f32(l.tint[3])},
 		scale  = {canon_f64(scale.x), canon_f64(scale.y)},
@@ -599,7 +606,7 @@ key_of :: proc(l: Label, scale: [2]f64) -> Key {
 // Complete key equality, including the bytes, after the hash matched.
 @(private)
 key_equal :: proc(a, b: Key) -> bool {
-	return a.hash == b.hash && a.size == b.size && a.tint == b.tint && a.scale == b.scale && a.text == b.text && a.family == b.family
+	return a.hash == b.hash && a.size == b.size && a.tint == b.tint && a.scale == b.scale && a.text == b.text && a.family == b.family && a.weight == b.weight
 }
 
 @(private)
@@ -714,7 +721,7 @@ upload_sprite :: proc(st: ^State, s: ^txt.Sprite, bm: ^txt.Bitmap) -> txt.Error 
 @(private)
 build_sprite :: proc(st: ^State, l: Label, scale: [2]f64) -> (sp: txt.Sprite, err: Error) {
 	line: txt.Line
-	if e := txt.line_init(&line, l.text, l.family, l.size_pt, st.allocator); e != .None {
+	if e := txt.line_init(&line, l.text, l.family, l.size_pt, st.allocator, l.weight); e != .None {
 		txt.line_destroy(&line)
 		return {}, map_text_error(e)
 	}

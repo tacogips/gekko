@@ -75,3 +75,12 @@ two_jpg := [639]u8 {
 	0xfa, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0xcf,
 	0xaf, 0xe5, 0x73, 0xfb, 0x60, 0xfc, 0xeb, 0xaf, 0xfa, 0x1c, 0x3f, 0xcc, 0x33, 0xff, 0xd9,
 }
+
+// avifenc encoded an RGB picture with a red top-left quarter over blue.
+// The two small pictures have a 65x33 clean aperture in 66x34 coded pixels and
+// an irot property that tests patch. The alpha copy is uniformly 128.
+// The 3000x2000 picture uses a 3-by-4 grid. Its grid item was moved to idat
+// with an iloc method-1 reference; the AV1 tile payloads use method 0.
+AVIF_RED_BLUE :: #load("data/red-blue.avif")
+AVIF_RED_BLUE_ALPHA :: #load("data/red-blue-alpha.avif")
+AVIF_RED_BLUE_GRID :: #load("data/red-blue-grid.avif")
