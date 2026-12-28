@@ -183,8 +183,16 @@ ak_unattended_deliver :: proc(w: ^Window) {
 ak_unattended_turn :: proc(w: ^Window, last_sub: ^u32, progress: ^time.Tick) -> bool {
 	ns := &w.native_state
 	window_poll(w)
+	window_side_pump(w)
+	side_unattended_turn(w)
+	replacing := replace_pending(w)
+	window_replace_step(w)
+	if replace_pending(w) && !w.stopped {
+		time.sleep(time.Millisecond)
+		return true
+	}
 	sub := sync.atomic_load(&w.gpu.submitted)
-	if sub != last_sub^ {
+	if sub != last_sub^ || replacing {
 		last_sub^ = sub
 		progress^ = time.tick_now()
 	}
@@ -255,6 +263,9 @@ ak_unattended_turn :: proc(w: ^Window, last_sub: ^u32, progress: ^time.Tick) -> 
 
 // ---- frame ----------------------------------------------------------------------------
 
+// The hidden GPU readback fixture needs a texture it can sample on every machine.
+WINDOW_UNATTENDED_OFFSCREEN_TEST :: #config(WINDOW_UNATTENDED_OFFSCREEN_TEST, false)
+
 // Mirrors ak_frame_begin; the target is the view's real drawable or the owned texture.
 ak_unattended_frame_begin :: proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_Decision {
 	if w.appearance.valid && !bd_recheck(w) {
@@ -278,6 +289,9 @@ ak_unattended_frame_begin :: proc(b: ^Backend, w: ^Window, f: ^Frame) -> Frame_D
 	tex: ^MTL.Texture
 	drawable: ^CA.MetalDrawable
 
+	when WINDOW_UNATTENDED_OFFSCREEN_TEST {
+		ns.u_path = .Offscreen
+	}
 	if ns.u_path != .Offscreen {
 		vr := view->currentRenderPassDescriptor()
 		dr := view->currentDrawable()

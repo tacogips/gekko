@@ -184,6 +184,19 @@ accessibility.publish(&bridge, generation, []accessibility.Element{
 })
 ```
 
+### Canvas accessibility
+
+Attach an `accessibility.Canvas` to the view's bridge, put named nodes under
+stable IDs, and set the viewport and camera as the canvas scrolls or zooms.
+Call `canvas_commit` with `settled = false` during a gesture and once with
+`true` when it settles. Use a begin/end pass when the model changes to remove
+nodes you no longer put. Keep the canvas at a stable address until detachment.
+
+A bridge can share a view with an installed text input client. Register
+`wake_on_press` to request a display or signal the host's waker, then drain
+`next_press` and `canvas_next_action` when the host resumes. The wake callback
+must return before the host calls the bridge or canvas API or closes the window.
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
@@ -244,14 +257,31 @@ Set `Hooks.visibility` to hear when a window stops being seen. It reports
 (ordered out, minimised, or the application is hidden), only on change, only
 while Live, never after stop and never inside another hook. A window is
 assumed Visible until a sample says otherwise. Covered is told after two health
-ticks in a row. Without the hook nothing is sampled; unattended windows ignore
-it. With a popup, call `popup.interrupt(&owner, .Hide)` on `.Hidden` and do
-nothing on `.Covered`. `window/keys.odin` names the macOS virtual key codes
+ticks in a row. Samples for visibility notifications are only taken when the
+hook is set. Unattended windows ignore this hook. With a popup, call
+`popup.interrupt(&owner, .Hide)` on `.Hidden` and do nothing on `.Covered`.
+`window/keys.odin` names the macOS virtual key codes
 (`window.KEY_ESCAPE`); a code is a key position, not the letter typed.
 
 See the [menu example](tests/draw_helpers/consumer/main.odin) and run
 `mise run verify:draw-helpers`. It shows a window without activating the
 application.
+
+### Pinch, additional mouse buttons and cursor shapes
+
+Set `Hooks.pinch` for the phase, incremental magnification, modifiers and
+position of a pinch. Multiply zoom by `1 + change` after clamping or rejecting
+changes at or below `-1`. Set `Hooks.button` for secondary and middle press,
+drag and release. `Hooks.pointer` continues to receive primary button events
+and pointer movement. An installer that supplies its own responder method
+retains that method.
+
+Use `set_cursor_regions` after layout or scrolling to copy up to 64 regions in
+top-left logical points. The last matching region wins. Use `set_cursor` for
+an override and clear it with `nil` when the interaction ends. Set shapes
+from the resize hook or later. `current_cursor` reports the window's
+decision, including in unattended runs. For unattended input, use
+`send_synthetic_pinch` and `send_synthetic_button` to target one window.
 
 ### Current visibility, reduce motion and the frame clock
 
@@ -277,6 +307,8 @@ See the [glide example](tests/motion/consumer/main.odin) and run
 [docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
 
 ## Native file sheet
+
+The sheet accepts up to `file_sheet.MAX_EXTENSIONS` (64) bare file extensions.
 
 `dialogs/file_sheet` attaches one nonblocking single-file chooser to a
 window as a sheet. It is main-thread only, never runs a nested loop,

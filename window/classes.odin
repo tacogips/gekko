@@ -142,7 +142,11 @@ build_view_class :: proc(mode: Key_Mode, installer: Class_Installer, name: cstri
 			return nil, .Installer
 		}
 	}
-	if mode == .Text_Client && !verify_text_client(c, super) {
+	if !add_extra_input(c, super) {
+		ObjC.objc_disposeClassPair(c)
+		return nil, .Method
+	}
+	if mode == .Text_Client && (!verify_text_client(c, super) || !replace_wrap_text_key(c)) {
 		ObjC.objc_disposeClassPair(c)
 		return nil, .Verify
 	}
@@ -434,6 +438,7 @@ imp_geometry :: proc "c" (self: ^NS.Object, _: NS.SEL, note: ^NS.Notification) {
 	if !note_is_window(w, note) {
 		return
 	}
+	side_relayout(w)
 	bd_geometry_recheck(w)
 	window_geometry_changed(w)
 	window_visibility_poll(w, false)
@@ -449,8 +454,9 @@ focus_sync :: proc(w: ^Window) {
 		return
 	}
 	key := bool(ns.window->isKeyWindow())
-	responder := (^NS.Object)(ns.window->firstResponder()) == (^NS.Object)(ns.view)
+	responder := side_native_has_focus(w) if w.side.pane != nil || w.side.host != nil else (^NS.Object)(ns.window->firstResponder()) == (^NS.Object)(ns.view)
 	focus_apply(w, key, responder)
+	if p := w.side.pane; p != nil do focus_sync(p)
 }
 
 @(private)
@@ -461,6 +467,11 @@ focus_apply :: proc(w: ^Window, key, responder: bool) {
 	changed, active := focus_update(&w.native_state.focus, key, responder)
 	if !changed {
 		return
+	}
+	host := side_host(w)
+	if active && !host.side.focusing {
+		host.side.entry = .Direct
+		host.side.target = .Content if host == w else .Side
 	}
 	if window_deliver_focus(w, active) {
 		window_request_display(w)

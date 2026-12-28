@@ -121,7 +121,7 @@ FORBIDDEN_PACKAGES = ["window", "gpu", "metal", "ui", "bridge", "text", "ime", "
                       "scene_paint", "pasteboard", "surface", "atlas", "quad_store", "gputest", "layout"]
 HOOK_SYMBOLS = [b"test_install", b"test_close_block", b"Test_Counts", b"test_set_last_id", b"test_native_clear",
                 b"test_production", b"test_restore", b"FILE_SHEET_TEST_HOOKS"]
-PUBLIC_DECLS = ["MAX_PATH", "Options", "Reason", "Request", "Status", "begin", "cancel", "poll"]
+PUBLIC_DECLS = ["MAX_EXTENSIONS", "MAX_PATH", "Options", "Reason", "Request", "Status", "begin", "cancel", "poll"]
 # Binary names every public type or signature must avoid.
 LEAKS = ["rawptr", "^NS.", "NS.", "AK.", "MTL.", "cstring", "objc", "Id", "^", "context"]
 

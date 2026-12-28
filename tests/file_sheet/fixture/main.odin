@@ -86,7 +86,7 @@ Panel :: struct {
 	title:      string,
 	message:    string,
 	prompt:     string,
-	ext:        [8]string,
+	ext:        [64]string,
 	ext_n:      int,
 	configured: bool,
 	creator:    mem.Allocator, // allocator that cloned the strings; set only when configured
@@ -579,6 +579,26 @@ validation :: proc() {
 	check(W.panels[0].ext_n == 0 && W.panels[0].prompt == "Go" && W.panels[0].title == "", "unrestricted request")
 	fs.cancel(r)
 	baseline("unrestricted request cancelled")
+	check(fs.MAX_EXTENSIONS == 64, "public limit is 64")
+	// Distinct suffixes make both truncation and reordering observable.
+	text: [65][3]u8
+	filters: [65]string
+	for &bytes, i in text {
+		bytes = {'x', '0' + u8(i / 10), '0' + u8(i % 10)}
+		filters[i] = string(bytes[:])
+	}
+	for count in ([2]int{48, 64}) {
+		r = begin_ok(OWNER, fs.Options{extensions = filters[:count]})
+		panel := panel_of(OWNER)
+		check(panel.ext_n == count, "all extensions reach the presenter")
+		for ext, i in filters[:count] {
+			check(panel.ext[i] == ext, "extensions retain their order")
+		}
+		fs.cancel(r)
+		baseline("long filter cancelled")
+	}
+	begin_fails(OWNER, .Invalid, fs.Options{extensions = filters[:]})
+	baseline("65 extensions rejected")
 	// An unknown parent is unavailable, a closed parent too.
 	begin_fails(9999, .Unavailable, opts())
 	W.wins[0].open = false

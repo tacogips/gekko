@@ -79,11 +79,16 @@ foreign view_objc {
  result := intrinsics.objc_send(rawptr, cast(^NS.Object)(intrinsics.objc_find_class("NSMutableArray")), "array")
  count := intrinsics.objc_send(uint, cast(^NS.Object)(array), "count")
  cls := element_class()
+ canvas_cls := ObjC.objc_getClass("GekkoCanvasElement")
  for i in 0..<count {
   item := intrinsics.objc_send(rawptr, cast(^NS.Object)(array), "objectAtIndex:", i)
   owned := false
   if intrinsics.objc_send(bool, cast(^NS.Object)(item), "isKindOfClass:", cls) {
    state := element_state(item)
+   owned = state != nil && state.attachment == attachment
+  }
+  if !owned && canvas_cls != nil && intrinsics.objc_send(bool, cast(^NS.Object)(item), "isKindOfClass:", canvas_cls) {
+   state := canvas_element_state(item)
    owned = state != nil && state.attachment == attachment
   }
   if !owned {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", item)}
@@ -125,6 +130,7 @@ foreign view_objc {
  for i in 0..<s.count {
   if top_level(s.items[i]) {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}
  }
+ append_canvas_roots(s.bridge, result)
  return result
 }
 // The view lists only elements without a parent; groups list the others.
@@ -155,6 +161,7 @@ foreign view_objc {
  if s != nil {for i in 0..<s.count {
   if top_level(s.items[i]) {intrinsics.objc_send(rawptr, cast(^NS.Object)(result), "addObject:", s.items[i])}
  }}
+ append_canvas_roots(s.bridge, result)
  return result
 }
 @(private) view_set_children :: proc "c" (view: rawptr, _: NS.SEL, value: rawptr) {
@@ -198,6 +205,15 @@ foreign view_objc {
  ok = bool(ObjC.class_addMethod(s.subclass, ObjC.sel_registerName("accessibilityChildrenInNavigationOrder"), auto_cast view_navigation, "@@:")) && ok
  ok = bool(ObjC.class_addMethod(s.subclass, ObjC.sel_registerName("setAccessibilityChildren:"), auto_cast view_set_children, "v@:@")) && ok
  ok = bool(ObjC.class_addMethod(s.subclass, ObjC.sel_registerName("setAccessibilityChildrenInNavigationOrder:"), auto_cast view_set_navigation, "v@:@")) && ok
+ // The IME adapter checks conformance on the view's exact runtime class.
+ if protocol := ObjC.objc_getProtocol("NSTextInputClient"); protocol != nil {
+  for cls := s.original; cls != nil; cls = ObjC.class_getSuperclass(cls) {
+   if ObjC.class_conformsToProtocol(cls, protocol) {
+    ok = ObjC.class_addProtocol(s.subclass, protocol) && ok
+    break
+   }
+  }
+ }
  if !ok {ObjC.objc_disposeClassPair(s.subclass); intrinsics.objc_send(rawptr, cast(^NS.Object)(s.attachment), "release"); free(s, runtime.heap_allocator()); return false}
  ObjC.objc_registerClassPair(s.subclass)
  object_setClass(view, s.subclass)

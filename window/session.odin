@@ -199,7 +199,7 @@ window_go_live :: proc(w: ^Window) -> bool {
 		window_request_display(w)
 		return true
 	}
-	window_publish_metrics(w, m)
+	window_publish_metrics(w, side_fake_metrics(w, m))
 	if w.stopped {
 		return false
 	}
@@ -211,7 +211,7 @@ window_go_live :: proc(w: ^Window) -> bool {
 // True while code that borrows the session is on the stack: a dispatch callback (depth)
 // or any startup callout (startup_frame_guard). Teardown waits for it to return.
 callback_active :: proc(w: ^Window) -> bool {
-	return w.depth > 0 || w.startup_frame_guard
+	return w.depth > 0 || w.startup_frame_guard || w.replace.text_dispatch
 }
 
 // ---- loop -------------------------------------------------------------------
@@ -258,6 +258,8 @@ window_stop :: proc(w: ^Window, reason: Reason) {
 	}
 	w.callbacks = false
 	window_frame_clock_end(w) // before native teardown: no tick after stop
+	window_cursor_end(w)
+	window_side_stop(w)
 	w.b.quiesce(w.b, w)
 	if w.loop_active {
 		w.stop_count += 1
@@ -408,7 +410,9 @@ window_health_tick :: proc(w: ^Window) {
 		return
 	}
 	window_poll(w)
-	if dirty_draw_eligible(w) && !w.in_draw && w.depth == 0 && !w.startup_frame_guard {
+	window_side_pump(w)
+	window_replace_step(w)
+	if dirty_draw_eligible(w) && !w.in_draw && !replace_pending(w) && w.depth == 0 && !w.startup_frame_guard {
 		w.native_state.retry_ticks += 1
 		if w.native_state.retry_ticks >= RETRY_TICKS {
 			w.native_state.retry_ticks = 0
@@ -499,9 +503,12 @@ window_publish_metrics :: proc(w: ^Window, m: Metrics) -> bool {
 	w.metrics_valid = true
 	w.metrics_stale = false
 	if w.hooks.resize != nil {
+		was_resizing := w.in_resize
+		w.in_resize = true
 		w.depth += 1
 		call_resize(w, w.ctx, next)
 		w.depth -= 1
+		w.in_resize = was_resizing
 	}
 	return true
 }
@@ -518,10 +525,13 @@ window_deliver_pointer :: proc(w: ^Window, e: Pointer) -> bool {
 		return false
 	}
 	defer dispatch_end(w)
+	window_cursor_track(w, e.kind, e.x, e.y)
+	if !replace_pointer_allowed(w, e.kind) do return false
 	if w.hooks.pointer != nil {
 		context = w.ctx
 		w.hooks.pointer(w, w.user, e)
 	}
+	window_cursor_sync(w)
 	return true
 }
 
@@ -543,11 +553,12 @@ window_deliver_key :: proc(w: ^Window, e: Key) -> (consumed, delivered: bool) {
 		return false, false
 	}
 	defer dispatch_end(w)
+	if !replace_key_allowed(w, e) do return true, true
 	if w.hooks.key != nil {
 		context = w.ctx
 		consumed = w.hooks.key(w, w.user, e)
 	}
-	return consumed, true
+	return consumed || side_tab(w, e), true
 }
 
 window_deliver_focus :: proc(w: ^Window, active: bool) -> bool {
@@ -579,6 +590,9 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 	if !deliverable(w) || w.startup_frame_guard || (w.config.capture_drawable && !w.loop_ever) {
 		return .Idle
 	}
+	if replace_pending(w) || w.side.host != nil && !side_visible(w.side.host) {
+		return .Idle
+	}
 	if w.in_draw {
 		w.deferred_display = true
 		return .Idle
@@ -605,6 +619,7 @@ window_frame_cycle :: proc(w: ^Window) -> Frame_Outcome {
 			settled = true
 			break
 		}
+		f.metrics = side_fake_metrics(w, f.metrics)
 		if !metrics_valid(f.metrics) {
 			w.b.frame_abandon(w.b, w)
 			decision = .Skip
@@ -875,6 +890,8 @@ window_run_session :: proc(w: ^Window) {
 	if w.phase == .Starting || w.phase == .Live {
 		window_stop(w, .Failure) // defensive: never leave a live phase behind
 	}
+	window_replace_end(w)
+	window_side_end(w)
 	window_unwind_begin(w)
 	if w.phase == .Draining {
 		if w.config.capture_drawable {

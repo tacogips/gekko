@@ -138,6 +138,16 @@ test files of imported packages in a consumer's `odin test`, and a consumer with
 its own copy would get a duplicate package. Keep model replays in `main`
 packages. Run `mise run verify:consumer-gaps`.
 
+The portable accessibility/nodes package owns canvas slots, coordinate
+transforms, visible sibling order and the action queue. The AppKit accessibility
+package owns native identities and notifications and preserves NSTextInputClient
+conformance without importing ime.
+
+The window package owns AppKit pinch and secondary and middle mouse dispatch,
+cursor decisions, and application and restoration of native cursor shapes. It
+copies cursor regions in top-left logical points into the window. Docked side
+views and replacement sessions share the window package and its renderer API.
+
 text.Font resolves one Core Text font for many lines, and text.fit breaks plain
 text with it. image_codec takes a caller-given orientation through
 `Options.orientation = .Given`.

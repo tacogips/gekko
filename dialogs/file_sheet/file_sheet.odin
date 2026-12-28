@@ -46,6 +46,9 @@ Options :: struct {
 // The longest path poll can deliver (a 4096 byte representation includes its NUL).
 MAX_PATH :: st.MAX_PATH - 1
 
+// Maximum number of bare suffixes accepted by begin.
+MAX_EXTENSIONS :: st.MAX_EXTENSIONS
+
 // The package state; touched only on the main thread.
 @(private)
 g_table := st.Table {

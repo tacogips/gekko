@@ -92,6 +92,9 @@ Native_State :: struct {
 	u_last:          Frame_Outcome, // outcome of the last delegate draw
 	u_delegate_calls: int,
 	u_direct_draws:  int, // turns that had to call the draw delegate directly
+	synthetic_button: int,
+	synthetic_pinch: bool, // targeted dispatch has no NSEvent
+	cursor_area: ^AK.TrackingArea, // lifetime: session owns +1 until ak_detach
 }
 
 // ---- public controls ----------------------------------------------------------

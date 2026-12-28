@@ -77,3 +77,12 @@ reads = ["."]
 # The Lean model lives one directory above its verifiers.
 [tasks."verify:pass-lifetime"]
 reads = ["pixel_buffer"]
+
+[tasks."verify:gekko-input"]
+reads = ["."]
+
+[tasks."verify:gekko-ax"]
+reads = ["."]
+
+[tasks."verify:gekko-side"]
+reads = ["."]

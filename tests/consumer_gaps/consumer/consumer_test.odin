@@ -10,6 +10,7 @@ import "core:testing"
 import q "raven:quint-odin"
 
 import ax "gekko:accessibility"
+import _ "gekko:accessibility/nodes"
 import _ "gekko:accessibility/press"
 import _ "gekko:atlas"
 import _ "gekko:bridge"

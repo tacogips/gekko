@@ -49,6 +49,7 @@ Close_State :: struct {
 Close_Registry :: struct {
 	windows:  [MAX_CLOSE_WINDOWS]^Window, // ascending order, no holes
 	count:    int,
+	reserved: int, // slots held across replacement prepare and close
 	order:    u64, // last order issued
 	quitting: bool, // a quit is waiting for an answer
 	last:     u64, // order of the last window that allowed the quit
@@ -73,7 +74,7 @@ close_register :: proc(w: ^Window) -> bool {
 		return true
 	}
 	r := &g_close
-	if r.count == len(r.windows) {
+	if r.count + r.reserved >= len(r.windows) {
 		return false
 	}
 	r.order += 1
