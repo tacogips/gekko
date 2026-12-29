@@ -388,6 +388,7 @@ Window :: struct {
 	last_appearance: Appearance,
 	native_state:  Native_State,
 	side:          Side_State,
+	text_subviews: bool,
 	replace:       Replace_State,
 	resident:      bool,
 	is_retained:      bool, // legacy `window_cleanup` refuses retained sessions

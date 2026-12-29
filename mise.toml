@@ -182,14 +182,19 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/rest_gekko/check.py"
 
+[tasks."verify:text-panes"]
+description = "Verify native text panes, focus, close, clipping, Quint replay and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/text_panes/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region", "verify:text-panes"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region", "verify:text-panes"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -410,6 +415,7 @@ production_deps atlas --require gpu --forbid window --forbid ui
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths
 production_deps ime --require text --forbid window
+production_deps text_panes --require ime --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid text_field --forbid pasteboard --forbid accessibility
 production_deps text_field --require ime --require text --require pasteboard --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid surface
 production_deps text_field/consumer --require text_field --require window --forbid ui --forbid bridge --forbid scene_paint
 production_deps scene_paint --require bridge --require text --require window --forbid gputest --forbid gpu

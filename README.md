@@ -219,6 +219,19 @@ The [IME adapter](ime/design.md) installs NSTextInputClient on a native
 view subclass. Run `mise run test:ime` to exercise composition, native
 selectors, UTF-16 conversion and model replay.
 
+### Several text panes in one window
+
+For multiple editing areas, create a `text_panes.Group` on a normal window
+view and enable `window.allow_text_subviews`. Each pane has its own native
+view and input context. Attach an IME session or text-field slot to that
+view, pass visible rectangles to `place`, and use `focus` to move the
+keyboard. Select commit or cancel when opening each pane. A wake callback
+schedules `service` after the current callback, and the pane's `closed`
+callback is the point to detach and release its editor.
+
+The [text-pane design](docs/migration/gekko-text-panes.md) describes the host
+wiring and the offscreen checks in `mise run verify:text-panes`.
+
 ## Native window
 
 The [window package](window/design.md) hosts a MetalKit view with

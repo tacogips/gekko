@@ -454,7 +454,7 @@ focus_sync :: proc(w: ^Window) {
 		return
 	}
 	key := bool(ns.window->isKeyWindow())
-	responder := side_native_has_focus(w) if w.side.pane != nil || w.side.host != nil else (^NS.Object)(ns.window->firstResponder()) == (^NS.Object)(ns.view)
+	responder := side_native_has_focus(w) if w.side.pane != nil || w.side.host != nil || w.text_subviews else (^NS.Object)(ns.window->firstResponder()) == (^NS.Object)(ns.view)
 	focus_apply(w, key, responder)
 	if p := w.side.pane; p != nil do focus_sync(p)
 }
@@ -663,7 +663,7 @@ imp_resign_first_responder :: proc "c" (self: ^MTK.View, _: NS.SEL) -> bool {
 	if w := bound_window(self); w != nil && w.native_state.window != nil {
 		pool := NS.AutoreleasePool.alloc()->init()
 		defer pool->drain()
-		focus_apply(w, bool(w.native_state.window->isKeyWindow()), false)
+		if !w.text_subviews do focus_apply(w, bool(w.native_state.window->isKeyWindow()), false)
 	}
 	return true
 }

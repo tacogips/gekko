@@ -119,3 +119,17 @@ A host that owns more than the session document routes native messages with `Rou
 `selectors.odin` (command names and shortcuts) and `ranges.odin` (UTF-16 and byte ranges)
 have no platform import, so editors with their own storage share them. `geometry.odin`
 converts between view and screen points and notifies the input context.
+
+## Gate
+
+`install_gated` adds a per-view gate to the routed adapter. The view owner
+sets it before attaching a session and clears it after detachment. The
+session copies the gate on attach. Its user data stays alive through the last
+`leave`, even if `Route.settled` detaches and destroys the session.
+
+The gate can decline native edits, commands and queries before they reach
+the route, and clip the screen rectangle returned for a candidate window.
+`enter` runs before the session is pinned and must preserve the binding.
+`leave` runs after unpinning and any settlement, without consulting the
+session again. `view_document` borrows the bound client's snapshot for
+immediate use, including during composition resolution.

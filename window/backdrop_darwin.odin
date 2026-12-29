@@ -199,7 +199,7 @@ bd_hit_reaches_view :: proc(w: ^Window) -> bool {
 	if sup == nil {return false}
 	in_super := intrinsics.objc_send(NS.Point, root, "convertPoint:toView:", pt, sup)
 	hit := intrinsics.objc_send(Id, root, "hitTest:", in_super)
-	return hit == Id(ns.view) || hit != nil && (w.side.opened || w.side.pane != nil) && intrinsics.objc_send(bool, hit, "isDescendantOf:", ns.view)
+	return hit == Id(ns.view) || hit != nil && (w.side.opened || w.side.pane != nil || w.text_subviews) && intrinsics.objc_send(bool, hit, "isDescendantOf:", ns.view)
 }
 
 // Verifies the live hierarchy and properties for an effective appearance.

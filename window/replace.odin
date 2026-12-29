@@ -174,6 +174,7 @@ window_replace_step :: proc(w: ^Window) {
 	w.frame_deferral, w.deferred_display = .None, false
 	w.vis = {}
 	w.native_state.focus = {}
+	w.text_subviews = false
 	w.metrics_valid = false
 	w.replace.next, w.replace.active = {}, false
 	w.replace.filter, w.replace.buttons, w.replace.keys, w.replace.pinch = true, {}, {}, false

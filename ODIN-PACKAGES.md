@@ -39,6 +39,13 @@ metal. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only
 import alone does not justify moving the rendering code.
 
+The `text_panes` package owns native view identity, focus, composition
+handover and visible geometry for several editing areas. It uses the gate
+in `ime` and has no dependency on the window, UI, bridge, accessibility,
+pasteboard or text-field packages. The host keeps the group at a stable
+address, arranges service after callbacks and destroys the group before
+releasing the root view.
+
 Run `mise run verify:packages` to check package boundaries. For individual checks use the following commands.
 
 ```sh

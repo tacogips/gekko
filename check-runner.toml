@@ -86,3 +86,7 @@ reads = ["."]
 
 [tasks."verify:gekko-side"]
 reads = ["."]
+
+# Mutation copies link the other top-level packages.
+[tasks."verify:text-panes"]
+reads = ["."]

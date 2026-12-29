@@ -410,6 +410,7 @@ window_health_tick :: proc(w: ^Window) {
 		return
 	}
 	window_poll(w)
+	if w.text_subviews do focus_sync(w)
 	window_side_pump(w)
 	window_replace_step(w)
 	if dirty_draw_eligible(w) && !w.in_draw && !replace_pending(w) && w.depth == 0 && !w.startup_frame_guard {

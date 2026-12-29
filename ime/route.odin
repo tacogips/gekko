@@ -79,7 +79,7 @@ current_key :: proc(s: ^Session) -> Key_State {
 @(private = "package")
 routed :: proc(s: ^Session) -> bool {
 	r := s.route
-	return r.permit != nil || r.deliver != nil || r.key != nil || r.equivalent != nil || r.action != nil || r.snapshot != nil || r.settled != nil
+	return s.gate != {} || r.permit != nil || r.deliver != nil || r.key != nil || r.equivalent != nil || r.action != nil || r.snapshot != nil || r.settled != nil
 }
 
 // The pair around every native edit message. A false result means the message is
@@ -94,8 +94,8 @@ message_begin :: proc(s: ^Session, kind: Message_Kind) -> bool {
 		s.last = .Busy
 		return false
 	}
-	s.pins += 1
-	if s.route.permit != nil && !s.route.permit(s.user, kind) {
+	pin(s)
+	if !gate_permitted(s, kind) || (s.route.permit != nil && !s.route.permit(s.user, kind)) {
 		s.last = .Rejected
 		message_end(s)
 		return false
@@ -113,13 +113,14 @@ message_end :: proc(s: ^Session) {
 
 @(private = "package")
 query_release :: proc(s: ^Session) {
+	gate := s.gate
 	s.pins -= 1
-	if s.pins != 0 || s.busy != 0 || !s.settlement_pending {
-		return
+	if s.pins == 0 && s.busy == 0 && s.settlement_pending {
+		s.settlement_pending = false
+		settled, user := s.route.settled, s.user
+		if settled != nil do settled(user)
 	}
-	s.settlement_pending = false
-	settled, user := s.route.settled, s.user
-	if settled != nil {settled(user)}
+	if gate.leave != nil do gate.leave(gate.user)
 }
 
 // Runs deliver with the guard down and the session pinned by the caller.
@@ -149,7 +150,7 @@ query_view :: proc(s: ^Session) -> (View, bool) {
 
 @(private = "package")
 query_permitted :: proc(s: ^Session) -> bool {
-	return s.route.permit == nil || s.route.permit(s.user, .Query)
+	return gate_permitted(s, .Query) && (s.route.permit == nil || s.route.permit(s.user, .Query))
 }
 
 @(private = "file")
