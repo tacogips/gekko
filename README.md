@@ -127,6 +127,22 @@ frame scheduling and decides when a target is safe to reuse. Gekko owns
 allocation, encoding, submission of the producer and pixel probes.
 Run `mise run test:surface` to verify geometry, lifetime and GPU readback.
 
+To draw a target into an encoder the caller already opened, pass the
+destination bounds and one to 32 clips in logical points.
+
+```odin
+open_frame := surface.Open_Frame{cmd, encoder, color_target, logical_size}
+region := surface.Region{bounds = {12, 8, 40, 24}, clips = {{12, 8, 28, 24}}}
+err := surface.composite_region(&compositor, &target, open_frame, region, done)
+```
+
+Pixels outside the clips keep their values. With a difference of at most one
+pixel on each axis, the draw copies texels directly and repeats or omits the
+last texel when needed. Other sizes use bilinear filtering with clamped edges.
+Commit all source producers before drawing, and keep the source and the
+completion's captured storage live until completion or confirmed abandonment.
+Run `mise run verify:surface-region` for the placement proof and offscreen checks.
+
 ## Region blur
 
 Use `region_blur` to frost a rounded region of content already rendered into

@@ -68,6 +68,8 @@ SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
 
 # Reviewed direct imports per source file.
 IMPORTS = {
+    "surface/region.odin": {"../gpu", "placement", "core:sys/darwin/Foundation"},
+    "surface/placement/placement.odin": {"core:math"},
     "surface/geometry.odin": {"core:sys/darwin/Foundation"},
     "surface/hooks.odin": set(),
     "surface/surface.odin": {"base:intrinsics", "../gpu", "../metal", "core:sys/darwin/Foundation",
@@ -89,10 +91,10 @@ IMPORTS = {
 }
 FORBIDDEN_IMPORT = re.compile(r"window|bridge|/ui\b|images|emaki|bukko|pdf|AppKit|MetalKit", re.I)
 CLOSURES = {
-    "surface": {"surface", "gpu", "metal"},
-    "test": {"surface", "gpu", "metal"},
-    "consumer": {"surface/consumer", "surface", "gpu", "metal"},
-    "replay": {"surface/replay", "surface", "gpu", "metal", "vendor/raven/quint-odin"},
+    "surface": {"surface", "surface/placement", "gpu", "metal"},
+    "test": {"surface", "surface/placement", "gpu", "metal"},
+    "consumer": {"surface/consumer", "surface", "surface/placement", "gpu", "metal"},
+    "replay": {"surface/replay", "surface", "surface/placement", "gpu", "metal", "vendor/raven/quint-odin"},
 }
 
 

@@ -103,6 +103,11 @@ base:intrinsics and accepts the consumer's own float rectangle types. Panel
 records live in shapes, which never imports ui. Run
 `mise run verify:draw-helpers`.
 
+The `surface` package uses `gpu` and `metal` to composite a borrowed target into
+an open frame. Its portable `surface/placement` package imports only `core:math`
+and decides edge snapping, clip intersection and whether to scale the source.
+The Lean row driver and offscreen tests exercise the same placement procedures.
+
 The region_blur package depends only on gpu, metal and surface. Putting it
 in scene_paint would force text, bridge and window on every consumer. The
 host retires each draw ticket after its command completed, failed or was

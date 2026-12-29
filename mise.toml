@@ -141,6 +141,12 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B region_blur/check.py"
 
+[tasks."verify:surface-region"]
+description = "Verify clipped composition of a target into an open pass with Lean rows, offscreen pixels, completion, refusals and mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/surface_region/check.py"
+
 [tasks."verify:popup"]
 description = "Verify anchored popup placement, event ownership and row selection: Lean rows, Quint replay, tests, consumer and mutation controls"
 depends = ["build:raven"]
@@ -177,13 +183,13 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/rest_gekko/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:surface-region"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -376,7 +382,7 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
@@ -411,6 +417,8 @@ production_deps scene_paint/consumer --require scene_paint --forbid gputest
 production_deps pasteboard --require text --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window
+production_deps surface --require gpu --require metal --require surface/placement --forbid window --forbid images --forbid ui --forbid bridge --forbid text
+production_deps surface/placement --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps region_blur --require gpu --require surface --require region_blur/lifetime --forbid window --forbid ui --forbid bridge --forbid text --forbid scene_paint --forbid gputest
 production_deps region_blur/lifetime --forbid gpu --forbid metal --forbid surface
 production_deps region_blur/consumer --require region_blur --require surface --forbid window --forbid ui --forbid bridge --forbid scene_paint
