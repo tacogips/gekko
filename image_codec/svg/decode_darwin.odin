@@ -68,6 +68,16 @@ decode :: proc(encoded: []u8, options: Options, allocator := context.allocator) 
 	prepared, _, prepare_err := markup.prepare(encoded, allocator)
 	if prepare_err != .None {return {}, prepare_err}
 	defer markup.prepared_destroy(&prepared)
+	for picture in prepared.pictures {
+		raster, raster_err := codec.decode(picture.bytes, {
+			formats = {picture.format}, size = codec.Fit{1, 1}, trailing = .Reject,
+			animation = .Reject, cancel = options.cancel,
+		}, allocator)
+		if raster_err != .None {return {}, raster_err}
+		orientation := raster.info.orientation
+		codec.destroy(&raster)
+		if orientation != 1 {return {}, .Unsupported}
+	}
 	if cancelled(options.cancel) {return {}, .Cancelled}
 
 	NS.scoped_autoreleasepool()

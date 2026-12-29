@@ -133,10 +133,12 @@ still declare them. Run `mise run verify:image-codec`.
 
 `image_codec/svg` adds AppKit vector rasterization and returns the same owned
 codec image. The portable `image_codec/svg/markup` package validates the input,
-bounds expansion of document-local references, and prepares markup for AppKit.
-Its `inspect` report is also available through `image_codec/svg`. Neither package
-imports GPU, window, UI or text code. The raster codec has no dependency on SVG
-or AppKit. Run `mise run verify:nested-svg`.
+bounds and expands document-local references, checks inline PNG and JPEG
+containers, and bounds pattern work. Its `inspect` report is also available
+through `image_codec/svg`. The native decoder checks the embedded rasters
+before passing the rewritten drawing to AppKit. Neither package imports GPU,
+window, UI or text code. The raster codec has no dependency on SVG or AppKit.
+Run `mise run verify:svg-image` and `mise run verify:nested-svg`.
 
 The popup package imports only core:math and depends on no other Gekko package.
 It does not use ui or window: hosts without a ui.Window also need it, and its

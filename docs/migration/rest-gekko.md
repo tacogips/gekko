@@ -179,6 +179,9 @@ by the caller as on every other error.
 
 ### 5.5 SVG: `image_codec/svg` and `image_codec/svg/markup`
 
+The restrictions below describe this slice. See [nested SVG](gekko-nested-svg.md)
+and [SVG pictures and patterns](gekko-svg-image.md) for the subsequent changes.
+
 A separate package, because `image_codec` must stay free of AppKit (`image_codec/check.py` checks the
 linked frameworks). `image_codec.decode` keeps answering `.Unsupported` for SVG.
 

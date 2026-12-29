@@ -12,7 +12,7 @@ import "core:unicode/utf8"
 Element :: struct {
 	name: string, // lifetime: borrows the encoded input for read.
 	index: int,
-	in_text, in_clip: bool,
+	in_text, in_clip, plain: bool,
 }
 
 @(private)
@@ -86,7 +86,7 @@ element_allowed :: proc "contextless" (full: string) -> bool {
 	switch full {
 	case "svg", "g", "defs", "symbol", "use", "title", "desc", "metadata", "path",
 	     "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan",
-	     "linearGradient", "radialGradient", "stop", "clipPath", "style",
+	     "linearGradient", "radialGradient", "stop", "clipPath", "style", "image", "pattern",
 	     "sodipodi:namedview", "sodipodi:guide", "inkscape:grid", "inkscape:page",
 	     "inkscape:path-effect", "inkscape:perspective", "rdf:RDF", "rdf:Bag", "rdf:Seq",
 	     "rdf:Alt", "rdf:li", "rdf:Description", "cc:Work", "cc:License", "cc:license",
@@ -381,8 +381,11 @@ read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Erro
 
 		index := doc.elements
 		node := Node{kind = full, first = first, attrs_at = at, ref_first = doc.references, use_ref = -1,
+		             picture = -1, pattern = -1, box_pattern = -1, plain = parent.plain,
 		             in_text = parent.in_text || parent.name == "text", in_clip = parent.in_clip || parent.name == "clipPath"}
+		plain := (depth == 0 || parent.plain) && (full == "svg" || full == "defs" || full == "g")
 		root_namespace := false
+		has_inline := false
 		names: [MAX_ATTRIBUTES+2]string // lifetime: names borrow s for duplicate detection in this tag.
 		attrs := 0
 		for {
@@ -408,7 +411,16 @@ read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Erro
 			if folded_prefix(local, "on") || folded_equal(local, "src") || folded_equal(local, "base") {
 				return .Unsupported
 			}
-			if folded_equal(local, "href") && !fragment(value) {return .Unsupported}
+			inline: bool
+			if full == "image" && folded_equal(local, "href") {
+				format, encoded := inline_picture(value)
+				inline = format != .Unknown
+				if inline {
+					has_inline = true
+					doc.raster_capacity += len(encoded)/4*3
+				}
+			}
+			if folded_equal(local, "href") && !fragment(value) && !inline {return .Unsupported}
 			if folded_equal(local, "href") && fragment(value) {
 				if full == "use" && (node.use_ref < 0 || attr == "href") {node.use_ref = doc.references}
 				record_reference(doc, value[1:], true)
@@ -417,12 +429,21 @@ read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Erro
 				if doc.ids != nil {doc.ids[doc.identifiers] = {name = value, node = index}}
 				doc.identifiers += 1
 			}
-			if !safe_value(value, folded_equal(local, "style"), true, doc) {return .Unsupported}
+			if !inline && !safe_value(value, folded_equal(local, "style"), true, doc) {return .Unsupported}
+			if (full == "g" || full == "defs") && attr != "id" {plain = false}
+			if full == "svg" && (attr == "fill" || attr == "stroke" || attr == "style") &&
+			   contains_folded(value, "url") {plain = false}
 			if attr == "xmlns" {root_namespace = value == "http://www.w3.org/2000/svg"}
 		}
 		at += 1
 		if depth == 0 && !root_namespace {return .Unsupported}
 		if full == "use" {doc.uses += 1}
+		if full == "image" {doc.images += 1}
+		if has_inline {doc.inline_images += 1}
+		if full == "pattern" {
+			node.pattern = doc.pattern_count
+			doc.pattern_count += 1
+		}
 		doc.elements += 1
 		doc.depth = max(doc.depth, depth+1)
 		node.ref_end = doc.references
@@ -432,7 +453,7 @@ read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Erro
 		node.tag_end, node.close, node.last, node.next = at, at, at, doc.elements
 		if doc.nodes != nil {doc.nodes[index] = node}
 		if !node.empty {
-			stack[depth] = {full, index, node.in_text, node.in_clip}
+			stack[depth] = {full, index, node.in_text, node.in_clip, plain}
 			depth += 1
 		}
 	}

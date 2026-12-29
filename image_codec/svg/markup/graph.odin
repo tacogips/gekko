@@ -8,7 +8,8 @@ refuse :: proc(doc: ^Document, reason: Reason, at: int) -> container.Error {
 	doc.report.reason = reason
 	doc.report.at = at
 	#partial switch reason {
-	case .References, .Depth, .Elements, .Bytes: return .Too_Large
+	case .References, .Depth, .Elements, .Bytes, .Pictures, .Tiles: return .Too_Large
+	case .Base64: return .Malformed
 	case: return .Unsupported
 	}
 }
@@ -53,6 +54,9 @@ gradient :: proc(kind: string) -> bool {
 }
 
 @(private)
+paint_server :: proc(kind: string) -> bool {return gradient(kind) || kind == "pattern"}
+
+@(private)
 sum_within :: proc(a, b, cap: int) -> (int, bool) {
 	if a > cap || b > cap-a {return 0, false}
 	return a+b, true
@@ -64,6 +68,11 @@ add_cost :: proc(doc: ^Document, total: ^Cost, extra: Cost, at: int) -> containe
 	if !elements_ok {return refuse(doc, .Elements, at)}
 	bytes, bytes_ok := sum_within(total.bytes, extra.bytes, MAX_EXPANDED_BYTES)
 	if !bytes_ok {return refuse(doc, .Bytes, at)}
+	// Each child was already bounded. These sums fit int even before the cap.
+	pictures := total.pictures + extra.pictures
+	pixels := total.pixels + extra.pixels
+	if !picture_budget(pictures, pixels) {return refuse(doc, .Pictures, at)}
+	total.pictures, total.pixels = pictures, pixels
 	total.elements = elements
 	total.bytes = bytes
 	total.height = max(total.height, extra.height)
@@ -87,7 +96,7 @@ visit_bucket :: proc(doc: ^Document, index, depth, from: int) -> (result: Cost, 
 		target := doc.ids[i].node
 		if i > index && doc.ids[i-1].node == target {continue}
 		cost := visit(doc, target, depth, from) or_return
-		if gradient(doc.nodes[target].kind) {cost.elements, cost.bytes = 0, 0}
+		if paint_server(doc.nodes[target].kind) {cost.elements, cost.bytes, cost.pictures, cost.pixels = 0, 0, 0, 0}
 		add_cost(doc, &total, cost, from) or_return
 	}
 	bucket.cost, bucket.state = total, .Done
@@ -103,17 +112,24 @@ visit :: proc(doc: ^Document, index, depth, from: int) -> (result: Cost, err: co
 		if depth+node.cost.height-1 > MAX_EXPANDED_DEPTH {return {}, refuse(doc, .Depth, from)}
 		return node.cost, .None
 	}
-	levels := 2 if node.kind == "use" else 1
+	box_candidate := doc.pattern_count > 0 && node.ref_first < node.ref_end &&
+	                 (node.kind == "rect" || node.kind == "circle" || node.kind == "ellipse")
+	levels := 2 if node.kind == "use" || node.kind == "image" || box_candidate else 1
 	if depth+levels-1 > MAX_EXPANDED_DEPTH {return {}, refuse(doc, .Depth, node.first)}
 	node.state = .Active
 	own_bytes := node.last-node.first
 	for child := index+1; child < node.next; child = doc.nodes[child].next {
 		own_bytes -= doc.nodes[child].last-doc.nodes[child].first
 	}
-	if node.kind == "use" {own_bytes += 64}
+	if node.kind == "use" || node.kind == "image" {own_bytes += 64}
+	if box_candidate {own_bytes += 256}
 	if node.kind == "style" {own_bytes += 64*stroke_star_count(doc.source[node.tag_end:node.close])}
 	if own_bytes > MAX_EXPANDED_BYTES {return {}, refuse(doc, .Bytes, node.first)}
 	total := Cost{elements = levels, bytes = own_bytes}
+	if node.picture >= 0 {
+		picture := doc.pictures[node.picture]
+		total.pictures, total.pixels = 1, int(picture.width)*int(picture.height)
+	}
 	for child := index+1; child < node.next; child = doc.nodes[child].next {
 		cost := visit(doc, child, depth+levels, from) or_return
 		add_cost(doc, &total, cost, node.first) or_return
@@ -127,7 +143,7 @@ visit :: proc(doc: ^Document, index, depth, from: int) -> (result: Cost, err: co
 		if node.kind == "use" && reference.href {
 			target := doc.ids[id].node
 			cost = visit(doc, target, depth+levels, node.first) or_return
-			if gradient(doc.nodes[target].kind) {cost.elements, cost.bytes = 0, 0}
+			if paint_server(doc.nodes[target].kind) {cost.elements, cost.bytes, cost.pictures, cost.pixels = 0, 0, 0, 0}
 		} else {
 			cost = visit_bucket(doc, id, depth+levels, node.first) or_return
 		}

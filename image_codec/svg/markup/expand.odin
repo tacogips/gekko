@@ -109,7 +109,7 @@ discarded :: proc(kind: string) -> bool {
 
 @(private)
 definition :: proc(kind: string) -> bool {
-	return gradient(kind) || kind == "clipPath" || kind == "style"
+	return paint_server(kind) || kind == "clipPath" || kind == "style"
 }
 
 @(private)
@@ -221,6 +221,11 @@ write_clip_use :: proc(w: ^Writer, target: Node, attrs: Use_Attributes, at: int)
 }
 
 @(private)
+skipped_use_target :: proc(kind: string) -> bool {
+	return discarded(kind) || definition(kind) || kind == "stop" || kind == "tspan" || kind == "defs"
+}
+
+@(private)
 write_use :: proc(w: ^Writer, node: Node, in_clip: bool) -> container.Error {
 	at := node.first
 	attrs := use_attrs(w.doc, node, in_clip) or_return
@@ -231,8 +236,7 @@ write_use :: proc(w: ^Writer, node: Node, in_clip: bool) -> container.Error {
 		if !plain_shape(target.kind) {return refuse(w.doc, .Clip, at)}
 		return write_clip_use(w, target, attrs, at)
 	}
-	if discarded(target.kind) || definition(target.kind) || target.kind == "stop" ||
-	   target.kind == "tspan" || target.kind == "defs" {return .None}
+	if skipped_use_target(target.kind) {return .None}
 	view := viewport(w.doc, target, attrs, at) or_return
 	emit(w, "<g", at) or_return
 	emit_transform(w, attrs, "", at) or_return
@@ -306,6 +310,8 @@ write_node :: proc(w: ^Writer, index: int, copying, in_clip, in_text: bool, view
 		if node.empty {return emit(w, "<defs/>", node.first)}
 		return write_definitions(w, index)
 	}
+	if node.kind == "image" {return write_image(w, node)}
+	if node.box_pattern >= 0 {return write_box_shape(w, node, index == 0 && !copying)}
 	at := node.first
 	kind := node.kind
 	if view.enabled {kind = "svg"} else if kind == "symbol" {kind = "g"}
@@ -315,7 +321,8 @@ write_node :: proc(w: ^Writer, index: int, copying, in_clip, in_text: bool, view
 	for cursor := node.attrs_at; true; {
 		attr, ok := next_attr(w.doc, &cursor)
 		if !ok {break}
-		if gradient(node.kind) {
+		if node.kind == "pattern" && (attr.key == "opacity" || attr.key == "clip-path") {continue}
+		if paint_server(node.kind) {
 			local_at := 0
 			_, local, err := name(attr.key, &local_at)
 			if err == .None && folded_equal(local, "href") {
@@ -356,4 +363,88 @@ write_node :: proc(w: ^Writer, index: int, copying, in_clip, in_text: bool, view
 	emit(w, "</", at) or_return
 	emit(w, kind, at) or_return
 	return emit(w, ">", at)
+}
+
+@(private)
+write_image :: proc(w: ^Writer, node: Node) -> container.Error {
+	at := node.first
+	attrs := image_attributes(w.doc, node) or_return
+	if attrs.hidden_size || node.picture < 0 {return .None}
+	wrapped := attrs.transform != ""
+	if wrapped {
+		emit(w, "<g", at) or_return
+		emit_transform(w, {transform = attrs.transform}, "", at) or_return
+		emit(w, ">", at) or_return
+	}
+	emit(w, "<image", at) or_return
+	for cursor := node.attrs_at; true; {
+		attr, ok := next_attr(w.doc, &cursor)
+		if !ok {break}
+		if !kept_attr(attr.key, false) || folded_equal(attribute_local(attr), "href") ||
+		   (wrapped && attr.key == "transform") {continue}
+		emit_attr(w, attr, at) or_return
+	}
+	format, encoded := inline_picture(attrs.href.value)
+	emit(w, ` href="`, at) or_return
+	emit(w, PNG_DATA if format == .PNG else JPEG_DATA, at) or_return
+	start := 0
+	for c, i in transmute([]u8)encoded {
+		if !space(c) {continue}
+		emit(w, encoded[start:i], at) or_return
+		start = i+1
+	}
+	emit(w, encoded[start:], at) or_return
+	emit(w, `"/>`, at) or_return
+	if wrapped {return emit(w, "</g>", at)}
+	return .None
+}
+
+@(private)
+emit_negative :: proc(w: ^Writer, value: string, at: int) -> container.Error {
+	if value[0] == '-' {return emit(w, value[1:], at)}
+	emit(w, "-", at) or_return
+	return emit(w, value[1:] if value[0] == '+' else value, at)
+}
+
+@(private)
+write_box_shape :: proc(w: ^Writer, node: Node, root: bool) -> container.Error {
+	at := node.first
+	box, ok := box_attributes(w.doc, node, true)
+	if !ok {return refuse(w.doc, .Length, at)}
+	transform := trim(node_attribute(w.doc, node, "transform").value)
+	emit(w, `<g transform="`, at) or_return
+	if transform != "" {
+		emit(w, transform, at) or_return
+		emit(w, " ", at) or_return
+	}
+	emit(w, "translate(", at) or_return
+	emit(w, box.x, at) or_return
+	emit(w, " ", at) or_return
+	emit(w, box.y, at) or_return
+	emit(w, ")", at) or_return
+	if node.kind != "rect" {
+		emit(w, " translate(", at) or_return
+		emit_negative(w, box.rx, at) or_return
+		emit(w, " ", at) or_return
+		emit_negative(w, box.ry, at) or_return
+		emit(w, ")", at) or_return
+	}
+	emit(w, `"><`, at) or_return
+	emit(w, node.kind, at) or_return
+	for cursor := node.attrs_at; true; {
+		attr, present := next_attr(w.doc, &cursor)
+		if !present {break}
+		if !kept_attr(attr.key, root) || attr.key == "transform" {continue}
+		if node.kind == "rect" && (attr.key == "x" || attr.key == "y") {continue}
+		if node.kind != "rect" && (attr.key == "cx" || attr.key == "cy") {continue}
+		emit_attr(w, attr, at) or_return
+	}
+	if node.kind != "rect" {
+		emit(w, ` cx="`, at) or_return
+		emit(w, box.rx, at) or_return
+		emit(w, `" cy="`, at) or_return
+		emit(w, box.ry, at) or_return
+		emit(w, `"`, at) or_return
+	}
+	return emit(w, "/></g>", at)
 }

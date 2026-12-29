@@ -314,7 +314,9 @@ and `tests/nested_svg`. The oracle path goes in `SVG_EXPANSION_ORACLE`; without 
 
 ## 11. Left open
 
-- `image` elements, also with `data:` (Matplotlib `imshow`), and `pattern` (hatches), `mask`, `filter`, `marker`: refused as before.
+- Inline PNG and JPEG pictures and supported pattern paints are covered by
+  [SVG with embedded pictures and patterns](gekko-svg-image.md).
+- `mask`, `filter` and `marker` remain unsupported.
 - Percent and unit positions on a `use`, a `viewBox` target without a size, combinators in style sheets beside a `use`: refused with a reason.
 - `*` rules with properties other than `stroke*`: ignored by AppKit, as before.
 - AppKit's own faults without any reference include same-element presentation attribute and inline style precedence, `clip-path` beside `transform` on one element, and `opacity` on a group and on the shape in it (measured: 0.5 and 0.5 do not give 0.25): not repaired. Such a drawing looks like its flat form.

@@ -54,6 +54,33 @@ css_delimiter :: proc "contextless" (s: string, from: int, delimiter: u8) -> int
 }
 
 @(private)
+style_property :: proc(s, property: string) -> (string, bool) {
+	value: string
+	found, winning_important := false, false
+	for at := 0; at < len(s); {
+		end := css_delimiter(s, at, ';')
+		if end < 0 {end = len(s)}
+		declaration := s[at:end]
+		colon := css_delimiter(declaration, 0, ':')
+		if colon >= 0 && folded_equal(trim(declaration[:colon]), property) {
+			// An empty declaration does not override another value.
+			candidate := trim(declaration[colon+1:])
+			important := false
+			if bang := css_delimiter(candidate, 0, '!'); bang >= 0 &&
+			   folded_equal(trim(candidate[bang+1:]), "important") {
+				candidate = trim(candidate[:bang])
+				important = true
+			}
+			if candidate != "" && (!winning_important || important) {
+				value, found, winning_important = candidate, true, important
+			}
+		}
+		at = end+1
+	}
+	return value, found
+}
+
+@(private)
 stroke_properties :: proc "contextless" (s: string) -> bool {
 	found := false
 	for at := 0; at < len(s); {
