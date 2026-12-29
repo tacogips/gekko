@@ -74,4 +74,5 @@ compiling again for another `ODIN_TEST_NAMES`. Run independent checks concurrent
 with bounded workers, and do not repeat a check that passed on unchanged inputs.
 A check that compiles a package with generated or prepared dependencies names the task
 that makes them in `depends`; prove it once in a fresh clone.
-Run `mise run test` before delivery. Report model coverage and proof scope separately.
+While working, run the tests of the changed package. Run the complete `mise run check` once,
+on the final version before a merge or release, as "When to verify" in AGENTS.md describes. Report model coverage and proof scope separately.
