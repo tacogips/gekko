@@ -1,10 +1,8 @@
-// Strict, bounded XML subset for SVG rendered by AppKit. This package owns no storage.
+// Strict, bounded XML subset for SVG rendered by AppKit. The reader can count without allocating.
 package gekko_svg_markup
 
 import "../../container"
 import "core:unicode/utf8"
-
-MAX_BYTES :: 4 << 20
 
 @(private) MAX_DEPTH :: 64
 @(private) MAX_ELEMENTS :: 20000
@@ -12,8 +10,9 @@ MAX_BYTES :: 4 << 20
 
 @(private)
 Element :: struct {
-	name: string, // lifetime: borrows the encoded input for check.
-	inside_id, style: bool,
+	name: string, // lifetime: borrows the encoded input for read.
+	index: int,
+	in_text, in_clip: bool,
 }
 
 @(private)
@@ -113,7 +112,7 @@ fragment :: proc "contextless" (value: string) -> bool {
 // In attributes, only the five predefined XML entities are permitted. Within CSS
 // attributes refuse them too so expansion cannot change CSS token boundaries.
 @(private)
-safe_value :: proc "contextless" (s: string, css: bool, attribute: bool) -> bool {
+safe_value :: proc "contextless" (s: string, css: bool, attribute: bool, doc: ^Document = nil, paint := false) -> bool {
 	for i := 0; i < len(s); i += 1 {
 		c := s[i]
 		if c == '\\' || (css && (c == '@' || starts(s, i, "/*"))) {return false}
@@ -146,12 +145,19 @@ safe_value :: proc "contextless" (s: string, css: bool, attribute: bool) -> bool
 			at += 1
 			for at < len(s) && plain_name(s[at]) {at += 1}
 			if !fragment(s[first:at]) {return false}
+			ref := s[first+1:at]
 			if quote != 0 {
 				if at == len(s) || s[at] != quote {return false}
 				at += 1
 			}
 			skip_space(s, &at)
 			if at == len(s) || s[at] != ')' {return false}
+			if paint {
+				id := find_id(doc, ref)
+				if id >= 0 && !doc.ids[id].paint_only {return false}
+			} else if doc != nil {
+				record_reference(doc, ref, false)
+			}
 			i = at
 		}
 	}
@@ -233,9 +239,77 @@ comment :: proc "contextless" (s: string, at: ^int) -> container.Error {
 	return .Truncated
 }
 
-check :: proc "contextless" (encoded: []u8) -> container.Error {
-	if len(encoded) > MAX_BYTES {return .Too_Large}
-	s := string(encoded)
+@(private)
+record_reference :: proc "contextless" (doc: ^Document, id: string, href: bool) {
+	if doc.refs != nil {doc.refs[doc.references] = {id, href}}
+	doc.references += 1
+}
+
+@(private)
+doctype_space :: proc "contextless" (s: string, at: ^int) -> container.Error {
+	if at^ == len(s) {return .Truncated}
+	if !space(s[at^]) {return .Unsupported}
+	skip_space(s, at)
+	return .None
+}
+
+@(private)
+doctype_word :: proc "contextless" (s: string, at: ^int, word: string) -> container.Error {
+	remaining := s[at^:]
+	if len(remaining) < len(word) && word[:len(remaining)] == remaining {return .Truncated}
+	if !starts(s, at^, word) {return .Unsupported}
+	at^ += len(word)
+	return .None
+}
+
+@(private)
+doctype_literal :: proc "contextless" (s: string, at: ^int) -> (string, container.Error) {
+	if at^ == len(s) {return "", .Truncated}
+	q := s[at^]
+	if q != '"' && q != '\'' {return "", .Unsupported}
+	at^ += 1
+	first := at^
+	for at^ < len(s) {
+		c := s[at^]
+		if c == q {
+			value := s[first:at^]
+			at^ += 1
+			return value, .None
+		}
+		if c == '<' || c == '>' || c == '&' || c == '[' {return "", .Unsupported}
+		at^ += 1
+	}
+	return "", .Truncated
+}
+
+@(private)
+doctype :: proc "contextless" (s: string, at: ^int) -> container.Error {
+	doctype_word(s, at, "<!DOCTYPE") or_return
+	doctype_space(s, at) or_return
+	doctype_word(s, at, "svg") or_return
+	doctype_space(s, at) or_return
+	doctype_word(s, at, "PUBLIC") or_return
+	doctype_space(s, at) or_return
+	public_id := doctype_literal(s, at) or_return
+	doctype_space(s, at) or_return
+	system_id := doctype_literal(s, at) or_return
+	skip_space(s, at)
+	if at^ == len(s) {return .Truncated}
+	if s[at^] != '>' || !starts(public_id, 0, "-//W3C//DTD SVG ") ||
+	   !starts(system_id, 0, "http://www.w3.org/") {return .Unsupported}
+	at^ += 1
+	return .None
+}
+
+@(private)
+read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Error {
+	s := doc.source
+	max_bytes := MAX_EXPANDED_BYTES if expanded else MAX_BYTES
+	max_depth := MAX_EXPANDED_DEPTH if expanded else MAX_DEPTH
+	max_elements := MAX_EXPANDED_ELEMENTS if expanded else MAX_ELEMENTS
+	// A rewritten viewport or clip shape can acquire two attributes from its use.
+	max_attributes := MAX_ATTRIBUTES+2 if expanded else MAX_ATTRIBUTES
+	if len(s) > max_bytes {return .Too_Large}
 	for at := 0; at < len(s); {
 		r, size := utf8.decode_rune_in_string(s[at:])
 		if (r == 0xfffd && size == 1) || (r < 32 && !space(s[at])) || r == 0xfffe || r == 0xffff {
@@ -247,8 +321,8 @@ check :: proc "contextless" (encoded: []u8) -> container.Error {
 	at := 0
 	if starts(s, at, "\xef\xbb\xbf") {at += 3}
 	if starts(s, at, "<?xml") {declaration(s, &at) or_return}
-	stack: [MAX_DEPTH]Element
-	depth, count, uses := 0, 0, 0
+	stack: [MAX_EXPANDED_DEPTH]Element
+	depth := 0
 	for at < len(s) {
 		if s[at] != '<' {
 			first := at
@@ -257,17 +331,27 @@ check :: proc "contextless" (encoded: []u8) -> container.Error {
 				if starts(s, at, "]]>") {return .Malformed}
 				at += 1
 			}
-			if depth > 0 && stack[depth-1].style && !safe_value(s[first:at], true, false) {
-				return .Unsupported
+			if depth > 0 && stack[depth-1].name == "style" {
+				body := s[first:at]
+				if !safe_value(body, true, false) {return .Unsupported}
+				doc.stars += stroke_star_count(body)
 			}
 			continue
 		}
-		style := depth > 0 && stack[depth-1].style
+		parent: Element
+		if depth > 0 {parent = stack[depth-1]}
+		style := parent.name == "style"
 		if starts(s, at, "<!--") {
 			if style {return .Unsupported}
 			comment(s, &at) or_return
 			continue
 		}
+		if doc.elements == 0 && !doc.has_doctype && starts("<!DOCTYPE", 0, s[at:min(at+9, len(s))]) {
+			doctype(s, &at) or_return
+			doc.has_doctype = true
+			continue
+		}
+		first := at
 		at += 1
 		if at == len(s) {return .Truncated}
 		if s[at] == '!' || s[at] == '?' {return .Unsupported}
@@ -276,36 +360,45 @@ check :: proc "contextless" (encoded: []u8) -> container.Error {
 			full, _ := name(s, &at) or_return
 			skip_space(s, &at)
 			if at == len(s) {return .Truncated}
-			if s[at] != '>' || depth == 0 || full != stack[depth-1].name {return .Malformed}
+			if s[at] != '>' || depth == 0 || full != parent.name {return .Malformed}
 			at += 1
+			if doc.nodes != nil {
+				doc.nodes[parent.index].last = at
+				doc.nodes[parent.index].close = first
+				doc.nodes[parent.index].next = doc.elements
+			}
 			depth -= 1
 			continue
 		}
-		if style || (depth == 0 && count > 0) {return .Malformed}
-		if depth == MAX_DEPTH || count == MAX_ELEMENTS {return .Too_Large}
+		if style || (depth == 0 && doc.elements > 0) {return .Malformed}
+		if depth == max_depth || doc.elements == max_elements {return .Too_Large}
 		full, _ := name(s, &at) or_return
 		if !element_allowed(full) {return .Unsupported}
-		if depth == 0 && full != "svg" {return .Unsupported}
+		if depth == 0 {
+			if full != "svg" {return .Unsupported}
+			doc.first = first
+		}
 
+		index := doc.elements
+		node := Node{kind = full, first = first, attrs_at = at, ref_first = doc.references, use_ref = -1,
+		             in_text = parent.in_text || parent.name == "text", in_clip = parent.in_clip || parent.name == "clipPath"}
 		root_namespace := false
-		inside_id := depth > 0 && stack[depth-1].inside_id
-		names: [MAX_ATTRIBUTES]string // lifetime: names borrow s for duplicate detection in this tag.
+		names: [MAX_ATTRIBUTES+2]string // lifetime: names borrow s for duplicate detection in this tag.
 		attrs := 0
-		empty := false
 		for {
 			before := at
 			skip_space(s, &at)
 			if at == len(s) {return .Truncated}
 			if s[at] == '>' {break}
 			if s[at] == '/' {
-				empty = true
+				node.empty = true
 				at += 1
 				if at == len(s) {return .Truncated}
 				if s[at] != '>' {return .Malformed}
 				break
 			}
 			if at == before {return .Malformed}
-			if attrs == len(names) {return .Too_Large}
+			if attrs == max_attributes {return .Too_Large}
 			attr, local, value := attribute(s, &at) or_return
 			for previous in names[:attrs] {
 				if previous == attr {return .Malformed}
@@ -316,21 +409,32 @@ check :: proc "contextless" (encoded: []u8) -> container.Error {
 				return .Unsupported
 			}
 			if folded_equal(local, "href") && !fragment(value) {return .Unsupported}
-			if folded_equal(local, "id") {inside_id = true}
-			if !safe_value(value, folded_equal(local, "style"), true) {return .Unsupported}
+			if folded_equal(local, "href") && fragment(value) {
+				if full == "use" && (node.use_ref < 0 || attr == "href") {node.use_ref = doc.references}
+				record_reference(doc, value[1:], true)
+			}
+			if folded_equal(local, "id") {
+				if doc.ids != nil {doc.ids[doc.identifiers] = {name = value, node = index}}
+				doc.identifiers += 1
+			}
+			if !safe_value(value, folded_equal(local, "style"), true, doc) {return .Unsupported}
 			if attr == "xmlns" {root_namespace = value == "http://www.w3.org/2000/svg"}
 		}
 		at += 1
 		if depth == 0 && !root_namespace {return .Unsupported}
-		if full == "use" {
-			uses += 1
-			if uses > 256 || inside_id {return .Unsupported}
+		if full == "use" {doc.uses += 1}
+		doc.elements += 1
+		doc.depth = max(doc.depth, depth+1)
+		node.ref_end = doc.references
+		if node.ref_first <= MAX_REFERENCES && node.ref_end > MAX_REFERENCES {
+			doc.reference_limit_at = first
 		}
-		count += 1
-		if !empty {
-			stack[depth] = {full, inside_id, full == "style"}
+		node.tag_end, node.close, node.last, node.next = at, at, at, doc.elements
+		if doc.nodes != nil {doc.nodes[index] = node}
+		if !node.empty {
+			stack[depth] = {full, index, node.in_text, node.in_clip}
 			depth += 1
 		}
 	}
-	return .None if count > 0 && depth == 0 else .Truncated
+	return .None if doc.elements > 0 && depth == 0 else .Truncated
 }

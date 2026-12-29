@@ -78,7 +78,7 @@ markup_limits :: proc(t: ^testing.T) {
 
 	limits := [?]struct{count: int, item, close: string, want: container.Error}{
 		{64,"<g>","</g>",.Too_Large}, {20000,"<g/>","",.Too_Large},
-		{257,`<use href="#r"/>`,"",.Unsupported},
+		{257,`<use href="#r"/>`,"",.None},
 	}
 	for limit in limits {
 		size := len(ROOT) + limit.count*(len(limit.item)+len(limit.close)) + len("</svg>")

@@ -3,6 +3,11 @@
 package gekko_image_svg
 
 import codec ".."
+import "markup"
+
+Report :: markup.Report
+Reason :: markup.Reason
+inspect :: markup.inspect
 
 Options :: struct {
 	box:    [2]u32,       // required; the drawing fits proportionally inside this box

@@ -199,7 +199,7 @@ decode    :: proc(encoded: []u8, options: Options, allocator := context.allocato
 The result is released with `codec.destroy`. `info.format` is `.Unknown`, `info.width`, `height` and
 `displayed` are the output size, `orientation` and `frames` are 1.
 
-Order: options, `markup.check`, autorelease pool, `available` (else `.Unsupported`), `NSImage
+Order: options, `markup.prepare`, cancellation poll, autorelease pool, `available` (else `.Unsupported`), `NSImage
 initWithData:`, first representation (none: `.Malformed`), its `size`. Both sides must be finite and in
 0.001 to 1e6, else `.Unsupported`. Output size `fit_vector(size, box)`: scale by the smaller ratio, round to
 nearest, at least 1, at most the box. Then `pixels_ok` and the output limit, **then** the allocation, a
@@ -208,8 +208,9 @@ save, set current, `drawInRect:`, restore, release. A false result of the draw i
 runs on every path after the save. All native objects belong to the call. Any thread may call it; the
 current graphics context is per thread and is put back.
 
-`markup.check :: proc(encoded: []u8) -> container.Error` is pure: it imports only `image_codec/container` and
-`core:unicode/utf8`. It is a strict reader, not a general XML parser. What it does not know, it refuses.
+The portable `markup.check` validates a strict XML subset and checks reference
+expansion limits before rasterization. See [SVG pictures with nested references](gekko-nested-svg.md)
+for the expansion rules and diagnostics.
 
 | Rule | Error |
 | --- | --- |
@@ -217,7 +218,8 @@ current graphics context is per thread and is put back.
 | Input ends before the root element closes | `.Truncated` |
 | Not strict UTF-8, a NUL, wrong nesting, unquoted or duplicate attribute, text after the root | `.Malformed` |
 | Root is not `svg` in namespace `http://www.w3.org/2000/svg` | `.Unsupported` |
-| XML declaration with an encoding other than UTF-8, `DOCTYPE`, `CDATA`, any other processing instruction | `.Unsupported` |
+| XML declaration with an encoding other than UTF-8, `CDATA`, any other processing instruction | `.Unsupported` |
+| `DOCTYPE` outside the restricted SVG PUBLIC form | `.Unsupported` |
 | An element outside the list below | `.Unsupported` |
 | An element or attribute name with more than one `:`, or with nothing before or after it | `.Malformed` |
 | An attribute whose **local name** starts with `on`, or is `src` or `base` | `.Unsupported` |
@@ -225,7 +227,7 @@ current graphics context is per thread and is put back.
 | `url(` in any case, in an attribute or `style` text, not followed by optional space or quote and `#` | `.Unsupported` |
 | `\` in an attribute, or `\`, `@` or `&` in `style` text (escapes and `@import` could hide a reference) | `.Unsupported` |
 | `&` in an attribute other than `&amp; &lt; &gt; &quot; &apos;` | `.Unsupported` |
-| `use` more than 256 times, or inside or on an element that has an attribute with the local name `id` | `.Unsupported` |
+| `use` and other document-local references that exceed expansion limits, form cycles, or use unsupported placement or attributes | See [nested SVG rules](gekko-nested-svg.md) |
 
 Elements: `svg g defs symbol use title desc metadata path rect circle ellipse line polyline polygon text
 tspan linearGradient radialGradient stop clipPath style`, all without a prefix (the root too), and exactly
@@ -239,8 +241,8 @@ these prefixed names that editors write and that draw nothing:
   language subject coverage`
 
 Any other prefixed element is refused, `dc:image`, `dc:use` and `svg:rect` included. So `script`, `image`,
-`foreignObject`, `a`, `filter`, `mask`, `pattern`, `marker` and animation are refused. The `use` rule makes
-the expansion linear: no referenced element contains another `use`.
+`foreignObject`, `a`, `filter`, `mask`, `pattern`, `marker` and animation are refused. The reference graph
+bounds unfolding before the drawing reaches AppKit.
 
 **Names are matched without namespaces, because AppKit does the same.** The local name is the part after
 `:`, or the whole name. Attribute local names are compared without ASCII case; element names exactly.

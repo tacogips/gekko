@@ -458,10 +458,13 @@ Use `image_codec/svg.decode` with a required output box for self-contained SVG.
 It fits the drawing proportionally inside the box and returns a codec image
 released with `image_codec.destroy`. The SVG reader accepts a strict subset of
 XML and SVG, including common shapes, text, gradients, clips and document-local
-references. It refuses external references, scripts, filters and embedded
-images. The encoded input is limited to 4 MiB, 20,000 elements, 64 levels and 256 attributes per element.
-Drawing work is bounded by input and output limits. Call it on a worker for
-interactive use.
+references, including nested `use` in drawings structured like Matplotlib plots.
+It refuses external references, scripts, filters and embedded images. The encoded
+input is limited to 4 MiB, 20,000 elements, 64 levels and 256 attributes per element.
+Expansion is capped at 100,000 references, 100,000 elements, 16 MiB of markup and
+160 levels. `image_codec/svg.inspect` returns the expansion counts or the reason
+and location of a refusal, including reference cycles. Call `decode` on a worker
+for interactive use.
 
 ### Font weights
 

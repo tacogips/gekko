@@ -65,14 +65,17 @@ decode :: proc(encoded: []u8, options: Options, allocator := context.allocator) 
 		return {}, .Invalid_Argument
 	}
 	if len(encoded) > limits.encoded {return {}, .Too_Large}
-	markup.check(encoded) or_return
+	prepared, _, prepare_err := markup.prepare(encoded, allocator)
+	if prepare_err != .None {return {}, prepare_err}
+	defer markup.prepared_destroy(&prepared)
+	if cancelled(options.cancel) {return {}, .Cancelled}
 
 	NS.scoped_autoreleasepool()
 	if !svg_available() {return {}, .Unsupported}
 	data_alloc := intrinsics.objc_send(Id, class_id("NSData"), "alloc")
 	if data_alloc == nil {return {}, .Native}
 	// NSData copies the caller's encoded bytes. This call owns the data and image.
-	datum := intrinsics.objc_send(Id, data_alloc, "initWithBytes:length:", raw_data(encoded), NS.UInteger(len(encoded)))
+	datum := intrinsics.objc_send(Id, data_alloc, "initWithBytes:length:", raw_data(prepared.bytes), NS.UInteger(len(prepared.bytes)))
 	if datum == nil {return {}, .Native}
 	defer release_object(datum)
 	image_alloc := intrinsics.objc_send(Id, class_id("NSImage"), "alloc")
