@@ -1,4 +1,5 @@
 """Noninteractive checks for the smoke IPC decoder."""
+import contextlib
 import json
 import errno
 import struct
@@ -444,20 +445,37 @@ while True: time.sleep(.05)
                     evidence = base / mode
                     evidence.mkdir()
                     (evidence / 'logs').mkdir()
+                    root = evidence / ('smoke-run-' + mode)
+                    ready = root / 'ready'
                     h = SimpleNamespace(evidence=evidence, counter=0, env=dict(os.environ),
                                         commands=[], note_index=lambda _: None)
+                    monotonic = time.monotonic
+                    gate_start = None
+
+                    def gate_clock():
+                        nonlocal gate_start
+                        now = monotonic()
+                        if gate_start is None:
+                            if not ready.exists() and now < startup_deadline:
+                                return 0.0
+                            gate_start = now
+                        return now - gate_start
+
                     def watchdog(*_):
                         raise TimeoutError('smoke watchdog expired')
                     previous = signal.signal(signal.SIGALRM, watchdog)
+                    # Reserve the remaining watchdog time for the gate's 1 + 10 + 5 seconds.
+                    startup_deadline = monotonic() + 8
                     signal.alarm(25)
                     try:
-                        with mock.patch.object(check, 'PKG', base):
+                        with mock.patch.object(check, 'PKG', base), mock.patch.object(
+                            check.time, 'monotonic', gate_clock
+                        ):
                             with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                                 check.run_smoke(h, mode, mode, timeout=1)
                     finally:
                         signal.alarm(0)
                         signal.signal(signal.SIGALRM, previous)
-                    root = evidence / ('smoke-run-' + mode)
                     self.assertTrue((root / 'ready').exists())
                     self.assertFalse((root / 'late').exists())
                     with self.assertRaises(ProcessLookupError):
@@ -1004,7 +1022,17 @@ int main(int argc, char **argv) {
 
 @mock.patch('check.os.waitid', return_value=mock.Mock(si_pid=123, si_code=os.CLD_EXITED))
 class GateEvidenceTests(unittest.TestCase):
-    import contextlib
+    @contextlib.contextmanager
+    def recorded_screen_lock(self):
+        entered = []
+
+        @contextlib.contextmanager
+        def exclusive(name):
+            entered.append(name)
+            yield
+
+        with mock.patch.object(check.check_runner, 'exclusive', exclusive):
+            yield entered
 
     @contextlib.contextmanager
     def recorded_cleanup(self, h, process):
@@ -1247,13 +1275,15 @@ class GateEvidenceTests(unittest.TestCase):
             with self.subTest(out=out, err=err):
                 h = SimpleNamespace(coverage={})
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
-                     mock.patch('check.run_smoke', return_value=(out, err)):
+                     mock.patch('check.run_smoke', return_value=(out, err)), \
+                     self.recorded_screen_lock() as entered:
                     if accepted:
                         check.gate_smoke(h)
                         self.assertEqual(h.coverage['smoke_submitted_debug'], 3)
                     else:
                         with self.assertRaisesRegex(check.Gate, 'missing foreground PID or Metal validation'):
                             check.gate_smoke(h)
+                self.assertEqual(entered, ['screen'])
 
     def test_metal_diagnostics_in_either_child_stream_fail(self, _waitid):
         from types import SimpleNamespace
@@ -1266,9 +1296,11 @@ class GateEvidenceTests(unittest.TestCase):
             with self.subTest(out=out, err=err):
                 h = SimpleNamespace(coverage={})
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
-                     mock.patch('check.run_smoke', return_value=(out, err)):
+                     mock.patch('check.run_smoke', return_value=(out, err)), \
+                     self.recorded_screen_lock() as entered:
                     with self.assertRaisesRegex(check.Gate, 'Metal validation diagnostics'):
                         check.gate_smoke(h)
+                self.assertEqual(entered, ['screen'])
 
     def test_gate_rejects_incomplete_or_inconsistent_child_evidence(self, _waitid):
         from types import SimpleNamespace

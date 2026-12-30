@@ -66,6 +66,9 @@ reads = [".raven/layout-reference"]
 # darwin_imports.py scans the whole tree.
 [tasks."verify:file-sheet"]
 reads = ["."]
+# Copies the tree for its mutants.
+[tasks."verify:rest-gekko"]
+reads = ["."]
 [tasks."verify:dialogs"]
 exclusive = ["screen"]
 reads = ["."]

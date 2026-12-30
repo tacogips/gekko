@@ -309,7 +309,7 @@ class Drivers(Case):
                 root = h.evidence / "mut" / case
                 folders = [d.name for d in DRIVERS.iterdir()
                            if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor")]
-                for rel in (*folders, "tests/image_codec", "tests/consumer_gaps/consumer"):
+                for rel in (*folders, "tests/image_codec", "tests/consumer_gaps/consumer", "tests/nested_svg/files"):
                     shutil.copytree(DRIVERS / rel, root / rel, dirs_exist_ok=True,
                                     ignore=shutil.ignore_patterns("__pycache__", "lean-odin", "*.olean"))
                 shutil.copytree(DRIVERS / gaps.RUNNER, root / gaps.RUNNER)
