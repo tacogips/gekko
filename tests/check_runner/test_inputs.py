@@ -1,7 +1,10 @@
 """Result reuse: what causes a run and what is never believed."""
+import hashlib
+import os
 import shutil
 import sys
 import unittest
+from unittest.mock import patch
 
 from support import FIXTURE, Case
 
@@ -185,6 +188,55 @@ class Reuse(Case):
         self.settled(repo)
         (repo / "secret.txt").write_text("two\n")
         self.expect(repo, ["a"])
+
+    def test_raven_outputs_can_resolve_inside_ignored_directory(self):
+        command = ('test "$RAVEN_BUILD_ROOT" = "$PWD/output" && '
+                   'test "$(cat .raven/generated)" = raven && '
+                   'test "$(cat _apalache-out/generated)" = apalache')
+        files = {".gitignore": "/output/\n/.raven\n/_apalache-out\n",
+                 "output/checkout/generated": "raven\n", "output/checkout/_apalache-out/generated": "apalache\n"}
+        repo = self.repo({"read": ([command], [])}, files=files)
+        (repo / ".raven").symlink_to("output/checkout")
+        (repo / "_apalache-out").symlink_to("output/checkout/_apalache-out")
+        with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(repo / "output")}):
+            self.run_check(repo)
+
+    def test_raven_outputs_can_be_created_on_fresh_checkout(self):
+        create = '''
+target="$RAVEN_BUILD_ROOT/$(basename "$PWD")-$1"
+mkdir -p "$target/_apalache-out"
+ln -s "$target" .raven
+ln -s "$target/_apalache-out" _apalache-out
+test -L .raven && test -L _apalache-out
+echo raven > .raven/generated
+echo apalache > _apalache-out/generated
+test "$(cat .raven/generated)" = raven
+test "$(cat _apalache-out/generated)" = apalache
+'''
+        for placement in ("external", "existing-ignored", "missing-ignored"):
+            with self.subTest(placement=placement):
+                digest = hashlib.sha256(os.fsencode(self.base / placement)).hexdigest()[:16]
+                repo = self.repo({"prepare": ([f"sh -e prepare.sh {digest}"], [])},
+                                 files={".gitignore": "/output/\n/.raven\n/_apalache-out\n",
+                                        "prepare.sh": create}, name=placement)
+                output = self.out if placement == "external" else repo / "output" / "raven-builds"
+                if placement == "existing-ignored":
+                    output.mkdir(parents=True)
+                    (output / "secret.txt").write_text("ignored sibling\n")
+                    with (repo / "prepare.sh").open("a") as script:
+                        script.write('if cat "$RAVEN_BUILD_ROOT/secret.txt"; then exit 1; '
+                                     'else test "$?" -eq 137; fi\n')
+                with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(output)}):
+                    self.run_check(repo, "prepare", "--force")
+                self.assertEqual((repo / ".raven").resolve(), output / f"{repo.name}-{digest}")
+
+    def test_raven_output_grant_excludes_an_ignored_file_at_the_destination(self):
+        digest = hashlib.sha256(os.fsencode(self.base / "repo")).hexdigest()[:16]
+        name = f"repo-{digest}"
+        repo = self.repo({"read": ([f'cat "$RAVEN_BUILD_ROOT/{name}"'], [])},
+                         files={".gitignore": "/output/\n", f"output/{name}": "ignored file\n"})
+        with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(repo / "output")}):
+            self.assertIn("a process was killed", self.run_check(repo, code=1))
 
     def test_inputs_changed_during_the_run_are_not_recorded(self):
         repo = self.repo({"a": ([f"{self.mark('a')} && echo more >> note.txt"], [])}, files={"note.txt": "x\n"})
