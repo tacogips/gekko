@@ -353,6 +353,7 @@ run = [
 depends = ["build:raven"]
 run = [
   ".raven/raven lean prove paths/Geometry.lean",
+  "odin test color -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/color-tests",
   "odin test paths -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/paths-tests",
 ]
 
@@ -403,7 +404,7 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable color --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
@@ -428,6 +429,7 @@ production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui
 production_deps gputest/frame --require gputest --require gpu --forbid window --forbid ui
 production_deps atlas --require gpu --forbid window --forbid ui
+production_deps color --forbid accessibility --forbid atlas --forbid bridge --forbid dialogs --forbid gpu --forbid gputest --forbid image_codec --forbid images --forbid ime --forbid layout --forbid metal --forbid pasteboard --forbid paths --forbid pixel_buffer --forbid popup --forbid projected --forbid quad_store --forbid region_blur --forbid scene_paint --forbid shapes --forbid spawn_attrs --forbid status_item --forbid surface --forbid text --forbid text_field --forbid text_panes --forbid ui --forbid window
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths
 production_deps ime --require text --forbid window

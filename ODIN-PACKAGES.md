@@ -56,6 +56,12 @@ mise exec -- python "$deps" bridge --require ui --require metal
 mise exec -- python "$deps" window --require metal --forbid bridge
 ```
 
+## Drawing values
+
+`paths.rrect_commands` builds a rounded rectangle in the existing path command
+language. The portable `color` package owns `Hsla` and its conversion to straight
+RGBA and imports only `core:math`.
+
 ## Spawn attributes
 
 `spawn_attrs` is a Darwin-only leaf that owns one checked posix_spawnattr_t. It imports no
