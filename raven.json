@@ -9,8 +9,8 @@
     "tests/accessibility/Press.qnt": {"verify": ["safe"]},
     "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
     "text/sweep/sweep.qnt": {"verify": ["safe"]},
-    "ui/scene.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 1945 states."}},
-    "window/capture/lifecycle.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 3832 states."}},
+    "ui/scene.qnt": {"verify": ["safe"]},
+    "window/capture/lifecycle.qnt": {"verify": ["safe"]},
     "window/fixture/scale.qnt": {"verify": ["safe"]}
   },
   "replays": {

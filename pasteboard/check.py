@@ -29,6 +29,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 
 from pathlib import Path as _RavenPath
 import sys as _raven_sys
@@ -131,11 +132,7 @@ class Harness:
         os.chdir(REPO)
         # Raven resolves Lean through mise (vendor/raven/cli/lean.odin use_mise_lean). A bare `lean` on
         # PATH may be an elan shim without a toolchain, so put the pinned mise toolchain first.
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "otool"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

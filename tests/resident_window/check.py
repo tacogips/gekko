@@ -151,11 +151,7 @@ class Harness:
                 print(f"previous {old} (tail):", flush=True)
                 print("".join(text.splitlines(True)[-12:]), flush=True)
         self.run_dir = raven_output.fresh("resident-window.")
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

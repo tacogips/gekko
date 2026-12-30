@@ -26,6 +26,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -80,11 +81,7 @@ class Harness:
     def __init__(self):
         os.chdir(REPO)
         self.started = time.time()
-        if shutil.which("mise"):
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            root = where.stdout.strip()
-            if where.returncode == 0 and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        check_tools.use_pinned_lean(REPO, os.environ)
         build_root = subprocess.run(
             [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
         ).stdout.strip()

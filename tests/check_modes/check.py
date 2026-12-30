@@ -59,7 +59,7 @@ HELPER = "scripts/check_modes.py"
 EXEMPT = "tests/check_modes/"
 # These name the variable: the runner forwards it, and its tests set it.
 READERS = ("scripts/check_runner.py", "tests/check_runner/")
-RELEASE_TASK = {"env": {VARIABLE: "1"}, "run": "mise run test"}
+RELEASE_TASK = {"env": {VARIABLE: "1", "RAVEN_VERIFY_FRESH": "1"}, "run": "mise run test"}
 OPTIMIZED = re.compile(r"(?<![\w-])speed(?![\w])|-o:size|-o:aggressive")
 OPTIMIZED_TEXT = re.compile(r"-o:(speed|size|aggressive)")
 SELECT_SHELL = re.compile(r"check_modes\.py select [\w.-]+ [\w.-]+")
@@ -197,7 +197,7 @@ def tasks(report, root):
                     queue.append(wanted)
     release = all_tasks.get("test:release", {})
     if {k: release.get(k) for k in ("env", "run")} != RELEASE_TASK or set(release) - {"env", "run", "description"}:
-        report.fail("R9", "test:release", "must set only ODIN_CHECK_RELEASE=1 and run `mise run test`")
+        report.fail("R9", "test:release", "must set exactly ODIN_CHECK_RELEASE=1 and RAVEN_VERIFY_FRESH=1 and run `mise run test`")
     if "verify:check-modes" not in depends(all_tasks.get("test", {})):
         report.fail("R9", "test", "does not depend on verify:check-modes")
     return all_tasks

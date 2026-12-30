@@ -48,6 +48,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -123,11 +124,7 @@ class Harness:
         lean_key = next(k for k in tomllib.loads((REPO / "mise.toml").read_text())["tools"] if k.endswith("/lean4"))
         # The pinned mise install must win over any PATH shim (an elan shim without a default
         # toolchain resolves on PATH yet cannot run), so mise is always consulted first.
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", lean_key], capture_output=True, text=True)
-            root = where.stdout.strip()
-            if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "python3", "codesign"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

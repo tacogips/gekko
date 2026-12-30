@@ -2,10 +2,13 @@
 
 Run from the checkout root via mise exec -- python -B tests/backdrop_model.py.
 The production specification stays unchanged. All output goes to Raven home.
+Veil cannot translate the backdrop's shared state updates at the pinned revision.
+The graph check still uses TLC with Java scoped to that command.
 """
 from pathlib import Path
 import hashlib
 import itertools
+import os
 import re
 import subprocess
 import tempfile
@@ -67,13 +70,13 @@ def main():
     cases = list(witnesses())
     base = source.rstrip().removesuffix("}")
 
-    def check(stage, text, argv):
+    def check(stage, text, argv, *, env=None):
         work = out / stage
         work.mkdir()
         (work / "appearance.qnt").write_text(text)
         log = out / (stage + ".log")
         with log.open("w") as stream:
-            subprocess.run(argv, cwd=work, stdout=stream, stderr=subprocess.STDOUT, check=True)
+            subprocess.run(argv, cwd=work, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
         return log.read_text()
 
     # Quint sends the model to each test evaluator. Bound the input size
@@ -88,9 +91,12 @@ def main():
     if sorted(names) != sorted(line.split()[1] for line in cases):
         raise ValueError("missing or duplicate configuration witness")
     print(f"{len(names)} directed cases passed", flush=True)
+    # The graph runs outside the checkout, where mise's Quint shim cannot read the pin.
+    quint = subprocess.check_output(["mise", "which", "quint"], text=True).strip()
     result = check("graph", separate_initial_action(source),
-                   # Veil refused to translate this model; TLC checks the adapted finite copy.
-                   [raven, "quint", "verify", "appearance.qnt", "--backend", "tlc", "--invariant", "safe"])
+                   ["mise", "exec", "java@temurin-21.0.13.1+2.0.LTS", "--",
+                    raven, "quint", "verify", "appearance.qnt", "--backend", "tlc", "--invariant", "safe"],
+                   env=dict(os.environ, RAVEN_TOOL_QUINT=quint))
     graph = re.search(r"([1-9]\d*) distinct states found, 0 states left on queue\.", result)
     if not graph or "[ok] No violation found" not in result or model.read_text() != source:
         raise ValueError("incomplete exploration or changed model")

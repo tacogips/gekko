@@ -221,7 +221,7 @@ Start from Bukko's `tests/check_modes/check.py` and `test_check.py` and keep the
 
   Take the counts from the scan after the edits and look at each hit. A file that is not in this list needs a reason in the handoff.
 - R8: only the helper, `scripts/check_runner.py`, `tests/check_runner/` and `tests/check_modes/` may name the variable as a string value. No task except `test:release` and no `[env]` sets it.
-- R9: as in Bukko.
+- R9: require the release task to set `ODIN_CHECK_RELEASE=1` and `RAVEN_VERIFY_FRESH=1` and run `mise run test`.
 - R10: at least 55 tasks, 20 `odin` commands and 45 files that use the helper.
 - R11 (new): each of the three release-only entries has the guard as the first statement of its `__main__` block (check with `ast`).
 
@@ -239,7 +239,7 @@ Expected values come from the rule, not from the code.
   - C2: `MODES = ("none", "speed")` back in `popup/check.py` (R6)
   - C3: `|| exit 2` removed in `test:metal` (R4)
   - C4: `verify:popup` depends on `bench:composite` (R3)
-  - C5: `env` removed from `test:release` (R9)
+  - C5: `ODIN_CHECK_RELEASE` removed from `test:release` (R9)
   - C6: one more `"-o:speed"` in `layout/check.py`, which is in `ALLOWED` (R6)
   - C7: the guard removed from `pixel_buffer/pass/check.py` (R11)
   - C8: `-o:"$mode"` back to `-o:speed` in `run.sh` (R7); a second reader of the variable (R8); a benchmark that loses its mode (R2); a task with only an `extra` loop (R5); an empty tree (R10)

@@ -230,6 +230,21 @@ test "$(cat _apalache-out/generated)" = apalache
                     self.run_check(repo, "prepare", "--force")
                 self.assertEqual((repo / ".raven").resolve(), output / f"{repo.name}-{digest}")
 
+    def test_direct_raven_output_can_be_created_inside_ignored_directory(self):
+        digest = hashlib.sha256(os.fsencode(self.base / "repo")).hexdigest()[:16]
+        command = (
+            f'target="$RAVEN_BUILD_ROOT/repo-{digest}" && '
+            'mkdir -p "$target" && echo raven > "$target/generated" && '
+            'test "$(cat "$target/generated")" = raven'
+        )
+        repo = self.repo({"prepare": ([command], [])}, files={".gitignore": "/output/\n"})
+        output = repo / "output" / "raven-builds"
+        with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(output)}):
+            self.run_check(repo, "prepare", "--force")
+        self.assertEqual((output / f"repo-{digest}" / "generated").read_text(), "raven\n")
+        for link in (".raven", "_apalache-out"):
+            self.assertFalse(os.path.lexists(repo / link))
+
     def test_raven_output_grant_excludes_an_ignored_file_at_the_destination(self):
         digest = hashlib.sha256(os.fsencode(self.base / "repo")).hexdigest()[:16]
         name = f"repo-{digest}"

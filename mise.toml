@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -32,7 +31,7 @@ _.path = ["./bin"]
 
 [tasks."build:raven"]
 # The image and its alias links are published under one lock and only when an input changed: overwriting a running image in place gets it killed on macOS.
-run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input vendor/raven/cli/raven-builds.md --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/support/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input vendor/raven/lean-odin/Audit.lean --input vendor/raven/lean-odin/runtime.c --input 'vendor/raven/tests/parity_native/spec/*.odin' -- odin build vendor/raven/cli -o:none -out:{out}"
+run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input vendor/raven/cli/raven-builds.md --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/support/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/reuse/*.odin' --input 'vendor/raven/reuse/rule/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input vendor/raven/lean-odin/Audit.lean --input vendor/raven/lean-odin/runtime.c --input 'vendor/raven/tests/parity_native/spec/*.odin' -- odin build vendor/raven/cli -o:none -out:{out}"
 
 [tasks."test:metal"]
 depends = ["build:raven"]
@@ -195,13 +194,13 @@ run = "python -B tests/svg_image/check.py"
 
 [tasks.test]
 # verify:formal is the longest task; first in the list, it runs beside the native checks.
-depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output", "verify:quint-models"]
+depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:formal", "verify:raven-output", "verify:quint-models"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:formal", "verify:raven-output"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -217,7 +216,7 @@ run = [
 ]
 
 [tasks."verify:scene"]
-description = "Explore the finite focus, capture and hit testing model with TLC"
+description = "Explore the finite focus, capture and hit testing model with Veil"
 depends = ["build:raven"]
 run = "bin/raven verify ui/scene.qnt"
 
@@ -541,22 +540,25 @@ run = "python -B scripts/check_runner.py run"
 [tasks."verify:check-runner"]
 description = "Verify the check runner: scheduling, machine-wide slots, reuse, compile store, test selection, lock model and mutation controls"
 depends = ["build:raven"]
-run = "python -B tests/check_runner/check.py"
+run = [
+  "python -B tests/check_runner/test_check_tools.py",
+  "python -B tests/check_runner/check.py",
+]
 
 [tasks."verify:check-modes"]
 description = "Check that only the release setting compiles optimized checks, with rejected controls"
 run = [
-  "python3 -B tests/check_modes/test_check.py",
-  "python3 -B tests/check_modes/check.py",
-  "python3 -B scripts/test_gate_verdicts.py",
-  "python3 -B scripts/test_owned_group.py",
-  "python3 -B tests/driver_controls/test_drivers.py",
-  "python3 -B tests/build_once/test_build_once.py",
+  "python -B tests/check_modes/test_check.py",
+  "python -B tests/check_modes/check.py",
+  "python -B scripts/test_gate_verdicts.py",
+  "python -B scripts/test_owned_group.py",
+  "python -B tests/driver_controls/test_drivers.py",
+  "python -B tests/build_once/test_build_once.py",
 ]
 
 [tasks."test:release"]
 description = "Run the whole suite as the release check: unoptimized and -o:speed builds"
-env = { ODIN_CHECK_RELEASE = "1" }
+env = { ODIN_CHECK_RELEASE = "1", RAVEN_VERIFY_FRESH = "1" }
 run = "mise run test"
 
 [tasks."verify:formal"]
@@ -568,4 +570,4 @@ run = "bin/raven verify --jobs 2"
 [tasks."verify:raven-output"]
 description = "Check direct Raven output, discovery, and replay entry points"
 depends = ["build:raven"]
-run = "python3 -B tests/raven_output/check.py"
+run = "python -B tests/raven_output/check.py"

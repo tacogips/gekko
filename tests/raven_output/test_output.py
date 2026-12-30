@@ -24,6 +24,8 @@ LEGACY_DIRECTORY = ".raven"
 LEGACY_REFERENCE = re.compile(re.escape(LEGACY_DIRECTORY) + r"(?!\w)")
 RETIRED_HELPER = re.compile(r"\b(?:build_paths\.py|run_dir\.py|audit_axioms\.py)\b")
 ALLOWED_LEGACY_LINES = {
+    "tests/check_runner/test_inputs.py": 10,  # Exercise legacy link compatibility and direct output.
+    "scripts/check_runner.py": 1,  # Admit existing legacy links to the sandbox.
     ".agents/odin-safety/check.py": 1,  # Directory exclusion.
     ".agents/skills/odin-package-design/scripts/deps.py": 1,  # Submodule section name.
     "atlas/check.py": 1,  # Closure exclusion.
@@ -173,20 +175,6 @@ class Output(unittest.TestCase):
             self.assertEqual(mutant["home"](), foreign)
         self.assertEqual(list(foreign.iterdir()), [marker])
         self.assertEqual(marker.read_text(), "consumer")
-
-    def test_lean_path_exposes_only_lean_and_lake(self):
-        added = Path(output.lean_path()["PATH"].split(os.pathsep)[0])
-        self.assertEqual({p.name for p in added.iterdir()}, {"lean", "lake"})
-        for name in ("lean", "lake"):
-            self.assertEqual(shutil.which(name, path=str(added)), str(added / name))
-        for name in ("clang", "ld64.lld", "llvm-ar"):
-            self.assertIsNone(shutil.which(name, path=str(added)))
-
-        mutant = output_mutant("str(_lean_bin())", 'str(Path(shutil.which("lean")).resolve().parent)')
-        mutant["lean_path"].__globals__["shutil"] = shutil
-        with patch("shutil.which", side_effect=lambda name: str(added / name)):
-            exposed = Path(mutant["lean_path"]()["PATH"].split(os.pathsep)[0])
-        self.assertTrue((exposed / "clang").is_file())
 
     def test_itf_directory_parsers_keep_spaces(self):
         for name in PARSERS:

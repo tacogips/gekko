@@ -103,7 +103,8 @@ class BuildOnce(unittest.TestCase):
         inputs = (
             "cli/main.odin", "cli/raven-builds.md", "ir/types.odin", "ir/args/args.odin",
             "ir/cmd/command.odin", "ir/kernel/kernel.odin", "support/support.odin",
-            "formal/formal.odin", "quint-odin/quint.odin", "lean-odin/Audit.lean",
+            "formal/formal.odin", "reuse/reuse.odin", "reuse/rule/rule.odin",
+            "quint-odin/quint.odin", "lean-odin/Audit.lean",
             "lean-odin/runtime.c", "tests/parity_native/spec/spec.odin",
         )
         for name in inputs:
@@ -243,6 +244,16 @@ class BuildOnce(unittest.TestCase):
         self.assertEqual((self.calls(), self.launch()), (2, "late-v2"))
         self.build()
         self.assertEqual(self.calls(), 2)
+
+    def test_reuse_package_changes_invalidate_the_build(self):
+        self.build()
+        for name in ("reuse/reuse.odin", "reuse/rule/rule.odin"):
+            with self.subTest(source=name):
+                before = self.calls()
+                (self.project / "vendor/raven" / name).write_text("vendor-v2\n")
+                self.build()
+                self.build()
+                self.assertEqual(self.calls(), before + 1)
 
     def test_clean_bootstrap_links_aliases_and_restores_a_missing_one(self):
         self.assertFalse((self.project / ".raven").exists())

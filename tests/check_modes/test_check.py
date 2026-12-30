@@ -136,7 +136,8 @@ class Controls(unittest.TestCase):
                      '[tasks."verify:popup"]')
 
     def test_c5_release_task_without_variable(self):
-        self.rejects("R9", "mise.toml", 'env = { ODIN_CHECK_RELEASE = "1" }\n', "", '[tasks."test:release"]')
+        self.rejects("R9", "mise.toml", 'env = { ODIN_CHECK_RELEASE = "1", RAVEN_VERIFY_FRESH = "1" }\n',
+                     'env = { RAVEN_VERIFY_FRESH = "1" }\n', '[tasks."test:release"]')
 
     def test_c6_one_more_literal_in_a_listed_file(self):
         self.rejects("R6", "layout/check.py", "def gate_bench(h):\n", 'def gate_bench(h):\n    extra = "-o:speed"\n')

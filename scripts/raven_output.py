@@ -54,29 +54,6 @@ def within(path) -> Path:
     raise ValueError(f"path is outside the checkout and Raven home: {path}")
 
 
-@cache
-def _lean_bin() -> Path:
-    tools = {}
-    for name in ("lean", "lake"):
-        selected = subprocess.check_output(
-            ["mise", "which", name], cwd=ROOT, text=True, timeout=30,
-        )
-        tool = Path(selected.rstrip("\r\n"))
-        if not tool.is_absolute() or not tool.is_file() or not os.access(tool, os.X_OK):
-            raise RuntimeError(f"invalid mise executable for {name}: {tool}")
-        tools[name] = tool
-    directory = fresh("lean-bin.")
-    for name, tool in tools.items():
-        (directory / name).symlink_to(tool)
-    return directory
-
-
-def lean_path(env=None) -> dict:
-    env = dict(os.environ if env is None else env)
-    env["PATH"] = os.pathsep.join((str(_lean_bin()), env.get("PATH", os.defpath)))
-    return env
-
-
 if __name__ == "__main__":
     if len(sys.argv) != 1:
         print("usage: python3 -B scripts/raven_output.py", file=sys.stderr)

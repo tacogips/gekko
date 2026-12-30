@@ -5,6 +5,9 @@ Base commit `1e56839`, pinned Raven `d097364`. Binding practice: `vendor/raven/R
 "Update a project with a coding agent"; `vendor/raven/docs/migration/raven-native.md` section 10 (patterns
 P1 to P12) and `raven-direct-output.md` section 11.
 
+The branch was later merged with the main line (`6cf98e7`, its own Veil update) and pins Raven `5421cda`. Section 16
+says which side holds where both had changed the same thing.
+
 "Output directory" below means what `raven home` prints. `$out` is that path in shell text.
 
 ## 1. Verified current gap
@@ -79,16 +82,16 @@ def fresh(prefix: str) -> Path: ...
 def within(path) -> Path: ...
     # Checkout-relative when below ROOT, absolute when below home(), else ValueError
 
-def lean_path(env=None) -> dict: ...
-    # Copy of env (default os.environ) whose PATH starts with a private directory below home() that
-    # holds only symlinks `lean` and `lake` to the pinned toolchain. Never Lean's own bin directory.
-
 if __name__ == "__main__":      # no arguments: print home(); anything else: usage, exit 2
 ```
 
 `scripts/raven_workflow.active_home()` and `pixel_buffer/raven_paths.active_home(project)` stay as names, because
 their tests patch them. The first returns `raven_output.home()`. The second keeps its parameter: it runs the same
 command with `--project project`, through a helper `_home(project)` in `raven_output` that `home()` also uses.
+
+Lean is selected in one place too: `scripts/check_tools.py`, `use_pinned_lean(repo, env)`, from the main line. It puts
+only `lean` and `lake` of the pinned version on PATH, takes Lean's own `bin` out of an inherited PATH, sets
+`RAVEN_TOOL_LEAN`, and raises when the version or the links are wrong.
 
 `check-runner.toml` gets one new top-level key, `tools = ["bin"]`: directories, relative to the checkout, that a
 task may read when one of its producers runs before it. `tools` defaults to `[]`.
@@ -133,8 +136,8 @@ The painter keeps its prior budget of 100 samples at 60 steps. The default budge
     "tests/accessibility/Press.qnt": {"verify": ["safe"]},
     "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
     "text/sweep/sweep.qnt": {"verify": ["safe"]},
-    "ui/scene.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 1945 states."}},
-    "window/capture/lifecycle.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 3832 states."}},
+    "ui/scene.qnt": {"verify": ["safe"]},
+    "window/capture/lifecycle.qnt": {"verify": ["safe"]},
     "window/fixture/scale.qnt": {"verify": ["safe"]}
   },
   "replays": {
@@ -200,15 +203,16 @@ keep their verdicts:
 | `locks.qnt safe`, `progress` | 6 simulations, 2000 samples each | Veil | holds, 157 states each |
 | `locks.qnt progressControl` | simulation must violate | `raven quint refute ... --step stepBuilderWaitsForSlot` | violated, 7 states |
 | `popup/owner.qnt` 4 witnesses | driver simulations | `raven quint refute` | all violated (21, 32, 26, 28 states) |
-| `ui/scene.qnt safe` | TLC, `--max-steps 4` | TLC in `raven verify` | 1945 states, 0 left; Veil: time limit |
-| `window/capture/lifecycle.qnt safe` | TLC, `--max-steps 10` | TLC in `raven verify` | 3832 states, 0 left; Veil: time limit |
+| `ui/scene.qnt safe` | TLC, `--max-steps 4` | Veil | TLC 1945 states, 0 left; Veil holds, 1945 states |
+| `window/capture/lifecycle.qnt safe` | TLC, `--max-steps 10` | Veil | TLC 3832 states, 0 left; Veil holds, 3832 states |
 | `window/backdrop/appearance.qnt safe` | TLC on an adapted copy in `tests/backdrop_model.py` | unchanged | 1339 states, 0 left; Veil: exit 3, translation refused |
 
-The Veil limits were reached at a load of about 38 on ten cores. That is no verdict, not a failure.
-They are not repeated, as step 5 of Raven's instruction says. Any `violated` is a finding for the notes; the model is
+The scene and capture searches first reached the Veil limit at a load of about 38 on ten cores. With Raven `5421cda` and a
+load of about 16 both hold: 134 s and 86 s with the build of the checker, 9 s and 5 s once it exists. The state counts equal
+TLC's, so TLC goes for both. Any `violated` is a finding for the notes; the model is
 not adjusted.
 
-`projected/lifetime.qnt` reached the Veil limit at the same load. `window/retirement/lifetime.qnt` is refused by the
+`projected/lifetime.qnt` reached the Veil limit at the load of 38. `window/retirement/lifetime.qnt` is refused by the
 translation (exit 3, "bind the old values with val before the all block"). Both were only simulated before and
 stay so.
 
@@ -256,14 +260,14 @@ depends = ["build:raven"]
 run = "bin/raven verify ui/TriangleSchedule.lean"
 
 [tasks."verify:scene"]
-description = "Explore the finite focus, capture and hit testing model"
+description = "Explore the finite focus, capture and hit testing model with Veil"
 depends = ["build:raven"]
 run = "bin/raven verify ui/scene.qnt"
 ```
 
 The inputs are those of `build:raven` in `vendor/raven/mise.toml:148`. The list P9 in `raven-native.md:639-641` is older and
 lacks `formal/*.odin`, which `cli` imports. `build_once.py` hashes only declared inputs, so without that pattern a changed
-`formal` would keep a stale binary.
+`formal` would keep a stale binary. The current pin also imports `reuse` and `reuse/rule`; both enter the build fingerprint.
 
 and in `[env]`: `_.path = ["./bin"]`. If `mise.toml` has no `[env]` table, add it.
 
@@ -310,7 +314,7 @@ By rule, found by search. Do not work from a list of files:
 | R2 | `git grep -nE "dir=.*\.raven|Path\(.\.raven.\)|/ .\.raven"` in `*.py` | `raven_output.fresh(prefix)` with the same prefix, or `raven_output.home() / NAME`. The `mkdir` of `.raven` goes |
 | R3 | `-out:.raven/NAME` in `*.py *.toml *.sh` | the same `NAME` below the output directory, quoted in shell |
 | R4 | `git grep -nF 'ITF directory (\S+)'` | `ITF directory (.+) \(seed` with the seed that the old expression had, or `\d+` |
-| R5 | `git grep -nF '/bin{os.pathsep}'` | `raven_output.lean_path()`. A use of `.../bin/lean` as `RAVEN_TOOL_LEAN` stays |
+| R5 | `git grep -nE '/bin\{os.pathsep\}|lean_path\('` | `check_tools.use_pinned_lean(REPO, env)`. A use of `.../bin/lean` as `RAVEN_TOOL_LEAN` stays |
 | R6 | `git grep -nF "samefile('.raven')"` | delete the comparison; keep the checks that the path is absolute and a directory |
 | R7 | `rel_to_repo` helpers | `raven_output.within` |
 | R8 | `git grep -nF .raven` in `*.odin *.lean *.qnt` comments | `bin/raven` for the command; "the directory of `raven home`" or `"$(bin/raven home)/NAME"` for output |
@@ -332,7 +336,7 @@ Docstrings, comments and messages of `*.py`, `*.sh` and `*.toml` follow R8 as we
 When a constant or function goes, search the whole repository for `module.NAME` in the same step: tests load the drivers
 as modules, and neither `py_compile` nor the type check sees a missing attribute.
 
-`lean_path()` no longer hides the system's `clang` behind Lean's. A build whose working directory is a staged copy with its
+`use_pinned_lean()` does not hide the system's `clang` behind Lean's. A build whose working directory is a staged copy with its
 own `mise.toml` may therefore reach `clang` through a mise shim, which refuses an untrusted file. Such a build gets the
 stage in `MISE_TRUSTED_CONFIG_PATHS`, as `control_lean` in `tests/resident_window/check.py` does.
 
@@ -381,7 +385,7 @@ demo or setup script; confirm with `git ls-files | grep -iE 'raven|setup'` and r
 | T3 search of executable files for `.raven` | Every matching line in tracked and new Python, shell and TOML files outside vendor counts toward the documented per-file allowances |
 | T4 search for `build_paths.py`, `run_dir.py`, `audit_axioms` outside `vendor` and history | none |
 | T5 `home()` called with the working directory in a consumer that has its own `.raven`, and with `RAVEN_OUTPUT_DIR` set to that directory | Gekko's directory, equal to `bin/raven home` run in the checkout; the consumer's directory is unchanged |
-| T6 `lean_path()` | `lean` and `lake` resolve; `clang`, `ld64.lld` and `llvm-ar` are not in the added directory |
+| T6 `tests/check_runner/test_check_tools.py` | `lean` and `lake` resolve to the pinned version; native tools never resolve into Lean's `bin`, also when the caller's PATH has it; a wrong version, a missing tool, unfiltered paths and a foreign link are refused |
 | T7 `ITF directory /a b/random (seed 42)` through each parser changed by R4 | `/a b/random` |
 | T8 the three replay programs with 100 random traces, with and without `itf` | `REPLAY traces=100` both times, because the simulation is asked for 100 |
 | T9 `Press.qnt` in Veil | 33780 states, the number TLC counted |
@@ -394,7 +398,7 @@ Mutation controls, each on a private copy and each failing for the named reason:
 - M2 `home()` returns `RAVEN_OUTPUT_DIR` when set: T5 fails.
 - M3 remove `ime/multiline_replay` from a copied `raven.json`: `raven verify --list` reports it unresolved, T2 fails.
 - M4 in a copied dialogs replay use `os.args[2:]` always: the call without `itf` reports 99 traces, T8 fails.
-- M5 `lean_path()` returns Lean's own `bin`: T6 finds `clang`.
+- M5 `mise bin-paths` answers with Lean's own `bin`: `use_pinned_lean()` refuses it (T6, `test_rejects_unfiltered_bin_paths`).
 - M6 `sandbox_profile` ignores `tools`: T11 fails.
 - M7 `locks.qnt` with `--step stepBuilderWaitsForSlot`, property `progressControl`: `refute` exits 0. This stays in
   `tests/check_runner/check.py`.
@@ -429,7 +433,8 @@ retargeted alias still expects refusal.
 10. `tests/accessibility/verify_press.sh`: delete the TLC line and its directory; `mise.toml` runs
     `bin/raven verify tests/accessibility/Press.qnt` before it. Keep the 256 random traces, the directed traces and the replay. In
     `tests/window_capture/check.py` delete the `quint-verify` call and the socket that chose its port. Leave
-    `tests/backdrop_model.py` on TLC and write the reason beside the call.
+    `tests/backdrop_model.py` on TLC, start Java for that one command (`mise exec java@VERSION --`), and write the reason
+    beside the call. `[tools]` in `mise.toml` names no Java.
 11. Copy `deps.py` from `vendor/raven/.agents/skills/odin-package-design/scripts/`. In `SKILL.md` keep the section
     "Select a platform implementation" and change only the lines about output. Update caret-boundaries: `TOOLS` is
     `('mise.toml', 'bin/raven', 'vendor/raven/lean-odin/Audit.lean')`. Remove the active uses of `lean-odin`
@@ -457,7 +462,7 @@ retargeted alias still expects refusal.
 17. Run the type check of the slice, `verify:safety`, `verify:check-modes`, `verify:check-runner`,
     `verify:raven-output`, `verify:formal`, then `mise run --jobs 2 test` once. Run commands in the foreground and keep each
     log and exit status.
-18. Write the notes: verdict table (section 7 plus step 12), remaining Java (three models), checks without a verdict,
+18. Write the notes: verdict table (section 7 plus step 12), remaining Java (the backdrop model), checks without a verdict,
     runs saved, removed lines with the covering `--list` line, the search output that shows `lean-odin` has no active use, consumer changes
     (section 13) and Raven defects. Rerun the searches of section 9 last.
 
@@ -488,7 +493,37 @@ check drivers, and `check_runner.py` in Gekko, Emaki and Bukko.
 - The number of layout reference copies the runner can see (section 10).
 - Veil search limits and translation diagnostics are recorded per model in the slice notes. Checks with no verdict retain their existing coverage.
 
+## 16. Joining the main line
+
+The main line kept the `.raven` link and brought its own Veil update. The merge kept one side per conflict and thereby lost
+parts of both. For each difference this holds:
+
+| Subject | Main line | This branch | Holds |
+| --- | --- | --- | --- |
+| `scripts/build_once.py` | prepares or migrates the link (`--placement`) | installs into `bin/`, no link | this branch (I2) |
+| `verify:quint-models` | a list of `verify` and `refute` calls | parts of `verify:formal` and the lock control in `verify:check-runner` | this branch; the task and every reference to it go |
+| choice of Lean | `check_tools.use_pinned_lean` | `raven_output.lean_path`, silent when mise fails | main line, because it refuses instead of falling back |
+| sandbox of the check runner | admits an output directory inside an ignored directory of the checkout, forwards `RAVEN_BUILD_ROOT` | admits `tools` | both |
+| task without commands in the check runner | completes | raised `UnboundLocalError` | main line |
+| engine of the scene and capture models | Veil | TLC | main line |
+| Java | started for the backdrop command only | in `[tools]` | main line |
+| `verify:check-runner` | also runs `test_check_tools.py` | does not | main line |
+
+Where the two `verify` lists differ, coverage is compared by model, invariant and step action, not by task name:
+
+| `verify:quint-models` | Covered by |
+| --- | --- |
+| `popup/owner.qnt` `noChoice`, `noKeep`, `noNested`, `noPassive` | `refute popup/owner.qnt` parts |
+| `locks.qnt progressControl --step stepBuilderWaitsForSlot` | `model()` in `tests/check_runner/check.py` |
+| `locks.qnt` `safe`, `progress`; `safe` of `ime/multiline`, `layout/directed`, `pasteboard/pasteboard`, `text/sweep/sweep`, `window/fixture/scale` | the `check` part of each model |
+
+The names `.raven` and `_apalache-out` in `check_runner.py` only admit an old link to the sandbox. The runner creates neither.
+A release check proves everything again: `test:release` sets `RAVEN_VERIFY_FRESH=1` beside `ODIN_CHECK_RELEASE=1`.
+
 ## Implementation verification
+
+The figures below are from before the merge.
+
 
 `mise run --jobs 2 verify:formal` exited 0 in 2,254 seconds. Raven reported 198 passed, five documented skips
 and zero failed, blocked or unresolved parts. The clean-clone inventory, headless scene-paint check and

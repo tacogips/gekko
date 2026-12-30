@@ -49,6 +49,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 import raven_output  # noqa: E402
 import check_runner  # noqa: E402
 import owned_group  # noqa: E402
@@ -186,11 +187,7 @@ class Harness:
             print("".join(self.prior_media.splitlines(True)[-12:]), flush=True)
         # The unique run directory exists before any probe: every artifact below is run-local.
         self.run_dir = raven_output.fresh("status-item.")
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
