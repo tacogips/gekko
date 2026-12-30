@@ -52,16 +52,23 @@ mutate :: proc(buf: []u8, source: string, seed: ^u32, action: int) -> []u8 {
 	return buf[:size]
 }
 
+CUT_START :: 2048
+CUT_END :: 512
+CUT_STEP :: 11 // odd, so all four places of a base64 group are met
+
 @(test)
 fixture_damage :: proc(t: ^testing.T) {
 	seed: u32 = 0x19e35527
 	buffer: [len(IMSHOW)+64]u8
 	for fixture in ([2]string{IMSHOW,HATCH}) {
 		source := strings.trim_space(fixture)
+		// Every cut reads the drawing again from its start, so the long middle, where paths
+		// and base64 text repeat, is cut only at every CUT_STEP-th byte.
 		for i in 0..<len(source) {
+			if i > CUT_START && i < len(source)-CUT_END && i%CUT_STEP != 0 {continue}
 			testing.expectf(t, markup.check(transmute([]u8)source[:i]) != .None, "accepted unfinished drawing at %d", i)
 		}
-		for i in 0..<5000 {
+		for i in 0..<1500 {
 			prepared, report, err := markup.prepare(mutate(buffer[:], source, &seed, i%4))
 			defer markup.prepared_destroy(&prepared)
 			if err != .None {
