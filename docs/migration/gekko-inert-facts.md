@@ -188,3 +188,10 @@ process not inert at after load return: exists=true policy=2 active=false runnin
 ```
 
 `unattended_facts_inert` now accepts policy 1 or 2 (`UNATTENDED_POLICY_PROHIBITED`); 0, -1 and every other value stay refused, as do the other facts. The table accepts 2 of 240 rows. The `prohibited` mutation control is replaced by `regular` (also accepts 0) and `unknown` (also accepts -1). `unattended_singleton_probe` is unchanged: choosing and reusing the singleton stays Accessory only. There is still one reading per decision, with no retry. The `refusal` scenario reads the forced policy 2 as accepted and shows a refusal with a hand-made value of policy 0. Invariant I2 above now reads "policy 1 or 2".
+
+## Fresh start (batch 8)
+
+The earlier `clean-close` refusals had `exists=true policy=2 active=false running=false key=false windows=0 visible=0`.
+A base build instrumented at the Create refusal and the final implementation both completed 600 of 600 fresh starts when interleaved at one-minute load averages 10.07–16.76. No base refusal was captured in that comparison.
+
+A trial using one policy write returned Bad_Config in 2 of 600 starts. Both results had `exists=true policy=2 active=false running=false key=false windows=0 visible=0 classes=[]`, so the inert observation had passed and the policy write had returned false. A fresh start now attempts the write at most three times and reads the post-write facts once. A successful write plus an inert observation admits the newly created application. Existing applications still require Accessory for reuse. Resident entry shares this start procedure and its diagnostic.

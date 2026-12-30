@@ -392,6 +392,8 @@ def strip_lean_comments(text):
 
 
 def check_hygiene(h):
+    h.run("prepare-reference", [sys.executable, "-B", REPO / "bench/atlas/prepare.py",
+                                h.evidence / "reference-atlas"])
     for rel, allowed in IMPORTS.items():
         got = imports_of((REPO / rel).read_text())
         if got != allowed:

@@ -9,6 +9,9 @@ See [design](design.md) for ownership and [tests](tests.md) for the accepted ver
 | `surface.odin` | Public API: `init destroy ensure size_of_target release begin end_attach discard commit composite probe` and the `Error`, `Compositor`, `Target`, `Producer`, `Completion`, `Clear`, `Pixel` types. |
 | `geometry.odin` | The five pure `@(private)` decisions the proofs cover: `extent_valid`, `resize_decision`, `composition_valid`, `probe_valid`, `raw_extent_ok`. Production calls them directly. |
 | `hooks.odin` | `SURFACE_TEST_HOOKS` (default false). Counters and one-shot failure injection exist only under `when`; production sees `#force_inline` no-ops. |
+| `region.odin`, `region.metal` | `composite_region`, `Open_Frame`, `Region` and the shader for clipped copies or bilinear scaling in a borrowed encoder. |
+| `placement/placement.odin`, `placement/Placement.lean`, `placement/PlacementDriver.lean` | Portable snapping, clip intersection and the one-pixel rule, with a rational placement contract and row driver. |
+| `../tests/surface_region/` | Placement rows, offscreen readback, completion and refusal tests, and the `verify:surface-region` driver with mutation controls. |
 | `composite.metal` | The frozen fullscreen-triangle shader, unchanged in behaviour (`tex.read(min(xy, hi))`, no sampler, no blend). |
 | `Geometry.lean`, `GeometryDriver.lean` | Pure proofs (`omega`/`split` only) and the row emitter. |
 | `geometry_test.odin`, `surface_test.odin` | `#+test` oracle comparison and real-Metal tests. |
@@ -19,8 +22,8 @@ See [design](design.md) for ownership and [tests](tests.md) for the accepted ver
 ## Decisions
 
 * Package directory `surface`, Odin package name `gekko_surface` (matches `gekko_gpu`, `gekko_metal`). Imports only
-  `../gpu`, `../metal` and toolchain packages. No window, AppKit, images, scene or application import.
-* One `Producer` of two handles. Empty is `(nil, nil)`, painting is both, prepared is a command only. No ledger,
+  `../gpu`, `../metal`, `placement` and toolchain packages. No window, AppKit, images, scene or application import.
+* A `Producer` has a command, encoder and the source target allocation identity. Empty is `(nil, nil)`, painting is both, prepared is a command only. No ledger,
   so there is no second state machine. `commit` is infallible: it only tests that the producer is prepared, clears it,
   commits once and counts. A producer that is not prepared is left untouched rather than committed.
 * `Compositor` retains device and queue once each, takes an id from a process-wide atomic high-water mark that is
@@ -42,6 +45,10 @@ See [design](design.md) for ownership and [tests](tests.md) for the accepted ver
 * `Error` has no strings: `Invalid_Argument`, `Invalid_Use`, `Unavailable`, `Incompatible`, `Allocation`, `Compilation`,
   `Encoding`. Hook counters distinguish producer effects (`Begin`, `End`, `Attach`, `Commit`, `Drop`) from composition
   effects (`Composite_End`, `Composite_Attach`) so the producer model stays free of window state.
+* `composite_region` requires a retained-reference frame command and a caller-owned open encoder. It checks all
+  arguments before attaching a completion and changing encoder state. Its pipeline is built on first use and
+  released with the compositor. A target counts active producers for the current texture allocation.
+  Commit, discard and failed attachment clear the producer and subtract from that count for the matching allocation.
 * `Drop` counts only a *prepared* command that is discarded. A post-end attachment failure is one end, no attach, no drop.
 
 ## Proof and oracle

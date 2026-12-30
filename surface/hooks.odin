@@ -37,6 +37,8 @@ Event :: enum {
 	Drop, // a prepared (attached, unsubmitted) producer command discarded
 	Composite_End,
 	Composite_Attach,
+	Region_Attach,
+	Region_Draw, // one per clip that covers a pixel
 }
 
 when SURFACE_TEST_HOOKS {

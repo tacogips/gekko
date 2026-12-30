@@ -66,6 +66,11 @@ plan_rows :: proc(t: ^testing.T) {
 			check(t, &rows, fmt.aprintf("edge d=%d e=%d w=%d h=%d", s.x, s.y, g.x, g.y), fmt.aprintf("edge=%d", thumbnail_edge(s.x, s.y, g.x, g.y)))
 		}
 	}
+	for w in ([?]u32{1, 2, 3, 31, 32, 33, 32768}) {
+		for bpp in ([?]u32{1, 4, 8, 16, 24, 32}) {
+			check(t, &rows, fmt.aprintf("stride w=%d bpp=%d", w, bpp), fmt.aprintf("stride=%d", bmp_stride(w, bpp)))
+		}
+	}
 	testing.expectf(t, len(rows) == 0, "%d extra plan keys of %d", len(rows), total)
 }
 

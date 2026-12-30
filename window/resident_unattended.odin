@@ -359,17 +359,9 @@ run_resident_unattended :: proc(
 		run_release()
 		return Result{failure = .Bad_Config}
 	}
-	if f := ak_unattended_preflight(&unattended_backend); f != .None {
+	if result := ak_unattended_start(); result.failure != .None {
 		run_release()
-		return Result{failure = f}
-	}
-	// Entering a scope stays as strict as choosing the singleton, whatever an observation accepts.
-	facts := unattended_process_facts()
-	if unattended_singleton_decide(unattended_singleton_probe(facts)) != .Reuse {
-		run_release()
-		refused := Result{failure = .Bad_Config}
-		refused.diag_len = len(unattended_facts_text(refused.diag[:], facts))
-		return refused
+		return result
 	}
 	d := new(Driver, runtime.heap_allocator())
 	if d == nil {

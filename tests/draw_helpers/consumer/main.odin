@@ -6,7 +6,7 @@ package main
 // dismisses it and the visibility hook closes it when the window goes away.
 //
 //   consumer                    opens a window. Escape closes the menu, M opens it again.
-//   consumer --scenario NAME    visibility or rows, scripted by driver.odin
+//   consumer --scenario NAME    visibility, cover or rows, scripted by driver.odin
 
 import "core:fmt"
 import "core:os"
@@ -159,13 +159,15 @@ on_visibility :: proc(w: ^window.Window, user: rawptr, visibility: window.Visibi
 
 on_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	a := (^App)(user)
+	script_cleanup(a)
 	ax.detach(&a.bridge)
 }
 
 main :: proc() {
+	if len(os.args) > 1 && os.args[1] == "--cover-window" {os.exit(cover_window(os.args[2:]))}
 	scenario := ""
 	if len(os.args) == 3 && os.args[1] == "--scenario" {scenario = os.args[2]}
-	if scenario != "" && scenario != "visibility" && scenario != "rows" {
+	if scenario != "" && scenario != "visibility" && scenario != "cover" && scenario != "rows" {
 		fmt.eprintln("unknown scenario", scenario)
 		os.exit(2)
 	}

@@ -3,7 +3,7 @@ package gekko_surface
 
 // Reusable offscreen production and 1:1 composition for macOS Metal.
 //
-// A Compositor owns one fullscreen-triangle pipeline compiled from composite.metal. A Target is
+// A Compositor owns the fullscreen-triangle pipelines. A Target is
 // caller-owned storage for one shared BGRA8 texture. A Producer carries the open encoder and the
 // unsubmitted command of one producer frame. The owner of a borrowed window pass uses composite
 // to draw a target 1:1 into it. Nothing here retains application, page, ticket, revision, slot
@@ -13,12 +13,14 @@ package gekko_surface
 //   * Caller storage is stable, zeroed before first use, single-owner and never copied while
 //     live. Fields of Compositor, Target and Producer are internal by convention.
 //   * Every entry point runs serialized on the renderer owner's thread. begin .. commit/discard
-//     must stay inside one caller autorelease pool. init, ensure and composite scope their own.
+//     must stay inside one caller autorelease pool. init, ensure and both composition calls scope their own.
 //   * The caller establishes terminal completion of every submitted reader and writer, and
 //     excludes all live borrows, before overwrite, resize, release or destroy. Queue order and
 //     aggregate counts are never used to infer reuse safety.
 //   * The Producer has no lifecycle ledger of its own: empty is (cmd, enc) == (nil, nil),
 //     painting is both, prepared is a command with its completion handler attached.
+//   * composite_region draws into an encoder the caller opened. A source's producers must
+//     all be committed or discarded before it can be drawn.
 
 import "base:intrinsics"
 import gpu "../gpu"
@@ -54,6 +56,7 @@ Compositor :: struct {
 	device:   ^MTL.Device, // retained +1 snapshot
 	queue:    ^MTL.CommandQueue, // retained +1 snapshot
 	pipeline: ^MTL.RenderPipelineState, // owned +1
+	region:   ^MTL.RenderPipelineState, // owned +1; nil until the first composite_region
 }
 
 Target :: struct {
@@ -62,11 +65,24 @@ Target :: struct {
 	owner:    ^Compositor,
 	owner_id: u64,
 	serial:   u64, // identifies the texture allocation; see source.odin
+	writers:  int, // producers begun on this texture and neither committed nor discarded
 }
 
 Producer :: struct {
 	cmd: ^gpu.Command, // borrowed (autoreleased); unsubmitted until commit
 	enc: ^gpu.Encoder, // borrowed (autoreleased); open only while painting
+	// lifetime: caller-owned storage, stable until commit or discard (see the contract above).
+	target: ^Target,
+	serial: u64, // the texture begun on; a target that got another one is left alone
+}
+
+// Forgets the producer and frees its target for composite_region.
+@(private)
+producer_clear :: proc(p: ^Producer) {
+	if p.target != nil && p.target.serial == p.serial {
+		p.target.writers -= 1
+	}
+	p^ = {}
 }
 
 // Process-wide high-water mark of reserved compositor ids. Never reset, never wrapped.
@@ -127,7 +143,7 @@ init :: proc(c: ^Compositor, r: ^gpu.Renderer) -> Error {
 	queue->retain()
 	hook_count(.Retain)
 
-	pipeline, err := build_pipeline(device)
+	pipeline, err := build_pipeline(device, COMPOSITE_SOURCE, NS.AT("composite_vertex"), NS.AT("composite_fragment"))
 	if err == .None {
 		id, reserved := reserve_id()
 		if reserved {
@@ -152,8 +168,15 @@ init :: proc(c: ^Compositor, r: ^gpu.Renderer) -> Error {
 }
 
 @(private)
-build_pipeline :: proc(device: ^MTL.Device) -> (pipeline: ^MTL.RenderPipelineState, err: Error) {
-	src := NS.String.alloc()->initWithOdinString(COMPOSITE_SOURCE)
+build_pipeline :: proc(
+	device: ^MTL.Device,
+	source: string,
+	vertex, fragment: ^NS.String,
+) -> (
+	pipeline: ^MTL.RenderPipelineState,
+	err: Error,
+) {
+	src := NS.String.alloc()->initWithOdinString(source)
 	if src == nil {
 		return nil, .Allocation
 	}
@@ -163,8 +186,8 @@ build_pipeline :: proc(device: ^MTL.Device) -> (pipeline: ^MTL.RenderPipelineSta
 	if library == nil {
 		return nil, .Compilation
 	}
-	vfn := library->newFunctionWithName(NS.AT("composite_vertex"))
-	ffn := library->newFunctionWithName(NS.AT("composite_fragment"))
+	vfn := library->newFunctionWithName(vertex)
+	ffn := library->newFunctionWithName(fragment)
 	library->release()
 	vfn = hooked(.Function, vfn)
 	if vfn == nil || ffn == nil {
@@ -210,6 +233,10 @@ destroy :: proc(c: ^Compositor) {
 	}
 	if c.pipeline != nil {
 		c.pipeline->release()
+		hook_count(.Pipeline_Free)
+	}
+	if c.region != nil {
+		c.region->release()
 		hook_count(.Pipeline_Free)
 	}
 	if c.queue != nil {
@@ -280,6 +307,7 @@ ensure :: proc(c: ^Compositor, t: ^Target, size: Size) -> Error {
 	old := t.tex
 	t.tex, t.size, t.owner, t.owner_id = tex, size, c, c.id
 	t.serial = reserve_serial()
+	t.writers = 0
 	if old != nil {
 		old->release()
 		hook_count(.Texture_Free)
@@ -465,7 +493,8 @@ begin :: proc(
 		return nil, nil, .Encoding
 	}
 	hook_count(.Begin)
-	p.cmd, p.enc = cmd, enc
+	p^ = {cmd = cmd, enc = enc, target = t, serial = t.serial}
+	t.writers += 1
 	return enc, t.tex, .None
 }
 
@@ -487,7 +516,7 @@ end_attach :: proc(p: ^Producer, done: ^Completion) -> (cmd: ^gpu.Command, err: 
 	hook_count(.End)
 	p.enc = nil
 	if hook_fire(.Attach) || !attach_guarded(p.cmd, done) {
-		p.cmd = nil
+		producer_clear(p)
 		return nil, .Encoding
 	}
 	hook_count(.Attach)
@@ -507,7 +536,7 @@ discard :: proc(p: ^Producer) {
 	if p.cmd != nil && p.enc == nil {
 		hook_count(.Drop) // a prepared command forgotten before submission
 	}
-	p^ = {}
+	producer_clear(p)
 }
 
 // commit issues the one native commit of a prepared producer and clears it. Call it immediately
@@ -518,7 +547,7 @@ commit :: proc(p: ^Producer) {
 		return
 	}
 	cmd := p.cmd
-	p^ = {}
+	producer_clear(p)
 	cmd->commit()
 	hook_count(.Commit)
 }
@@ -606,22 +635,30 @@ check_pass :: proc(c: ^Compositor, t: ^Target, cmd: ^gpu.Command, pass: ^gpu.Pas
 	if gpu.check_overlay(c.renderer, cmd, dest, actual) != .None {
 		return .Incompatible
 	}
-	// The destination must not alias the source: not the same texture, not a view of it and not
-	// sharing its root. Framebuffer-only and IOSurface-backed drawables pass.
-	if dest == t.tex || dest->rootResource() == (^MTL.Resource)(t.tex) {
+	if aliases(dest, t.tex) {
 		return .Incompatible
+	}
+	return .None
+}
+
+// aliases: dest is the texture, a view of it or shares its root. Framebuffer-only and
+// IOSurface-backed drawables pass.
+@(private)
+aliases :: proc(dest, tex: ^MTL.Texture) -> bool {
+	if dest == tex || dest->rootResource() == (^MTL.Resource)(tex) {
+		return true
 	}
 	ancestor := dest->parentTexture()
 	for _ in 0 ..< 64 {
 		if ancestor == nil {
 			break
 		}
-		if ancestor == t.tex {
-			return .Incompatible
+		if ancestor == tex {
+			return true
 		}
 		ancestor = ancestor->parentTexture()
 	}
-	return .None
+	return false
 }
 
 // ---- diagnostic readback ------------------------------------------------------------------------

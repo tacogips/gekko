@@ -230,6 +230,7 @@ def check_imports():
     allowed_local = {
         "gputest": {"../gpu", "../metal", "lifecycle"},
         "gputest/lifecycle": set(),
+        "gputest/frame": {"..", "../../gpu"},
         "gputest/consumer": {"..", "../../gpu", "../../paths", "../../text"},
         "gputest/vectors": {".."},
         "gputest/replay": {"../lifecycle", "../../vendor/raven/quint-odin"},
@@ -946,6 +947,7 @@ def check_build_and_run(run, vectors, traces):
     for opt in OPTS:
         odin_test(run, "gputest/lifecycle", opt)
         odin_test(run, "gputest", opt)
+        odin_test(run, "gputest/frame", opt)
         vb, cb, rb = (run.art / f"{n}-{opt}" for n in ("vectors", "consumer", "replay"))
         ok_v = build(run, "gputest/vectors", opt, vb)
         ok_c = build(run, "gputest/consumer", opt, cb)
@@ -1304,6 +1306,26 @@ def consumer_input_controls(run, opt, bins):
     expect_exit(run, f"ctl-consumer-{opt}-clean-2", [b, "--expect", clean], 0, r"^MATCH$", env)
 
 
+def frame_channel_control(run, opt):
+    root = run.art / f"frame-no-swap-{opt}"
+    root.mkdir()
+    link_tree(root)
+    pkg = root / "gputest/frame"
+    src = pkg / "frame.odin"
+    swap = "for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}"
+    text = src.read_text()
+    if text.count(swap) != 1:
+        fail(f"{src}: expected one RGBA swap for the control")
+        return
+    src.write_text(text.replace(swap, ""))
+    code, output, log = run_cmd(run, f"control-frame-no-swap-{opt}", ODIN + [
+        "test", pkg, "-vet", f"-o:{opt}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+        "-define:ODIN_TEST_THREADS=1", f"-out:{root}/frame-test"],
+        env={"MTL_DEBUG_LAYER": "1"}, timeout=1800, expect_nonzero=True)
+    if code != 1 or "RGBA channel order" not in output or "Finished 3 tests" not in output:
+        fail(f"frame {opt}: swap control did not fail at the channel assertion ({log})")
+
+
 def run_controls(run, vectors, traces, bins):
     for opt in OPTS:
         if opt not in bins:
@@ -1312,6 +1334,7 @@ def run_controls(run, vectors, traces, bins):
         before = {n: sha256(p) for n, p in bins[opt].items()}
         for ctrl in CONTROLS:
             source_control(run, opt, ctrl, vectors, traces, bins)
+        frame_channel_control(run, opt)
         observer_control(run, opt, bins)
         replay_input_controls(run, opt, bins, traces)
         vectors_input_controls(run, opt, bins, vectors)

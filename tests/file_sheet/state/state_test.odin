@@ -36,11 +36,12 @@ text_and_extension_validation :: proc(t: ^testing.T) {
 		mixed := [2]string{"pdf", bad}
 		testing.expect(t, !state.valid_extensions(mixed[:]))
 	}
-	many: [state.MAX_EXTENSIONS + 1]string
+	many: [65]string
 	for i in 0 ..< len(many) {
 		many[i] = "a"
 	}
-	testing.expect(t, state.valid_extensions(many[:state.MAX_EXTENSIONS]))
+	testing.expect(t, state.valid_extensions(many[:48]), "48 extensions must be accepted")
+	testing.expect(t, state.valid_extensions(many[:64]), "64 extensions must be accepted")
 	testing.expect(t, !state.valid_extensions(many[:]))
 	testing.expect(t, !state.valid_options("a\x00", "", "", nil))
 	testing.expect(t, !state.valid_options("", "", "", []string{"bad."}))

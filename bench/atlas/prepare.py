@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 DEST = Path(sys.argv[1])
-EXPECTED = {'atlas.metal': 'd7bae31f7004e0f1614015b0fa60f1be343a81b115c5b483fefd3e7ab9456fbc', 'atlas.odin': '95507a95fc6ff3182fbc17e1f656985c01302aead46c1680740538dbfaa7d6b3'}
+EXPECTED = {'atlas.metal': 'd7bae31f7004e0f1614015b0fa60f1be343a81b115c5b483fefd3e7ab9456fbc', 'atlas.odin': 'e85c8b19e8bc2e12dedbd1626e1805d36412cd3e8db2e2758601ceddadd86b0c'}
 
 
 def verify(root):

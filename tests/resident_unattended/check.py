@@ -251,8 +251,8 @@ def gate_hygiene(h):
         if re.search(r'import\s+\w*\s*"(?:\.\./)?(?:metal|gpu|status_item|scene_paint)', text):
             raise Gate(f"window/{name}: imports a renderer or toolkit package")
     entry = (REPO / "window" / "resident_unattended.odin").read_text()
-    for needle in ("run_resident_unattended ::", "run_claim()", "ak_unattended_preflight(&unattended_backend)",
-                   "unattended_process_facts()", "unattended_singleton_decide(",
+    for needle in ("run_resident_unattended ::", "run_claim()", "ak_unattended_start()",
+                   "unattended_process_facts()",
                    "ak_unattended_turn(w,", "rdu_decide ::", "rdu_scope_expired ::"):
         if needle not in entry:
             raise Gate(f"window/resident_unattended.odin: missing {needle!r}")

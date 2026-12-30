@@ -147,6 +147,12 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B region_blur/check.py"
 
+[tasks."verify:surface-region"]
+description = "Verify clipped composition of a target into an open pass with Lean rows, offscreen pixels, completion, refusals and mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/surface_region/check.py"
+
 [tasks."verify:popup"]
 description = "Verify anchored popup placement, event ownership and row selection: Lean rows, Quint replay, tests, consumer and mutation controls"
 depends = ["build:raven"]
@@ -176,14 +182,35 @@ description = "Verify that a consumer with its own Raven can import every public
 depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
+[tasks."verify:rest-gekko"]
+description = "Verify file dialog prewarm, BMP, AVIF, SVG, font weights and offscreen rounded composition with mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/rest_gekko/check.py"
+
+[tasks."verify:text-panes"]
+description = "Verify native text panes, focus, close, clipping, Quint replay and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/text_panes/check.py"
+
+[tasks."verify:nested-svg"]
+description = "Verify nested SVG references, expansion budgets, pixels and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/nested_svg/check.py"
+
+[tasks."verify:svg-image"]
+description = "Verify SVG with embedded pictures and patterns: strict base64, raster limits, pattern cycles and work, real Matplotlib files, pixels and mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/svg_image/check.py"
+
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -338,6 +365,23 @@ run = [
   "env MTL_DEBUG_LAYER=0 .raven/interleave-coordinator",
 ]
 
+[tasks."verify:gekko-input"]
+description = "Verify pinch, secondary and middle buttons and cursor shapes with mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/gekko_input/check.py"
+
+[tasks."verify:gekko-ax"]
+description = "Verify text-input coexistence, accessibility wake, the canvas tree and the file sheet limit with mutation controls"
+depends = ["build:raven"]
+run = "python -B tests/gekko_ax/check.py"
+
+[tasks."verify:gekko-side"]
+description = "Verify docked side views and content replacement with tests, unattended readback and mutation controls"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/gekko_side/check.py"
+
 [tasks."verify:safety"]
 description = "Find unsafe thread, defer and memory patterns in changed lines and test the safe examples"
 depends = ["builds:prepare"]
@@ -359,12 +403,13 @@ shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable popup --portable accessibility/press
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
-production_deps accessibility --require accessibility/press --require window --forbid bridge --forbid ui --forbid text
+production_deps accessibility --require accessibility/press --require accessibility/nodes --require window --forbid bridge --forbid ui --forbid text
 production_deps accessibility/press --forbid window --forbid gpu --forbid metal --forbid ui
+production_deps accessibility/nodes --forbid window --forbid gpu --forbid metal --forbid ui
 production_deps accessibility/replay --require accessibility/press --forbid window --forbid gpu --forbid metal
 production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal
@@ -381,10 +426,12 @@ production_deps tests/resident_unattended/consumer --require window --require me
 production_deps tests/close_request/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui
 production_deps quad_store --require gpu --forbid window --forbid ui
 production_deps gputest --require gpu --forbid window --forbid ui
+production_deps gputest/frame --require gputest --require gpu --forbid window --forbid ui
 production_deps atlas --require gpu --forbid window --forbid ui
 production_deps paths --require metal --forbid window
 production_deps text --require metal --forbid window --forbid paths
 production_deps ime --require text --forbid window
+production_deps text_panes --require ime --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid text_field --forbid pasteboard --forbid accessibility
 production_deps text_field --require ime --require text --require pasteboard --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid surface
 production_deps text_field/consumer --require text_field --require window --forbid ui --forbid bridge --forbid scene_paint
 production_deps scene_paint --require bridge --require text --require window --forbid gputest --forbid gpu
@@ -392,10 +439,14 @@ production_deps scene_paint/consumer --require scene_paint --forbid gputest
 production_deps pasteboard --require text --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window
+production_deps surface --require gpu --require metal --require surface/placement --forbid window --forbid images --forbid ui --forbid bridge --forbid text
+production_deps surface/placement --forbid gpu --forbid metal --forbid window --forbid ui
 production_deps region_blur --require gpu --require surface --require region_blur/lifetime --forbid window --forbid ui --forbid bridge --forbid text --forbid scene_paint --forbid gputest
 production_deps region_blur/lifetime --forbid gpu --forbid metal --forbid surface
 production_deps region_blur/consumer --require region_blur --require surface --forbid window --forbid ui --forbid bridge --forbid scene_paint
-production_deps image_codec --require image_codec/container --forbid gpu --forbid metal --forbid window --forbid images --forbid ui --forbid text
+production_deps image_codec --require image_codec/container --forbid gpu --forbid metal --forbid window --forbid images --forbid ui --forbid text --forbid image_codec/svg
+production_deps image_codec/svg --require image_codec --require image_codec/svg/markup --forbid gpu --forbid metal --forbid window --forbid images --forbid ui --forbid text
+production_deps image_codec/svg/markup --require image_codec/container --forbid gpu --forbid metal --forbid window --forbid images --forbid ui --forbid text
 production_deps image_codec/container --forbid gpu --forbid metal --forbid window --forbid images
 production_deps image_codec/consumer --require image_codec --forbid gpu --forbid metal --forbid window --forbid images
 production_deps image_codec/texture --require image_codec --require images --require gpu --forbid window --forbid ui --forbid text
@@ -544,6 +595,7 @@ run = [
   "python3 -B tests/check_modes/test_check.py",
   "python3 -B tests/check_modes/check.py",
   "python3 -B scripts/test_gate_verdicts.py",
+  "python3 -B scripts/test_owned_group.py",
   "python3 -B tests/driver_controls/test_drivers.py",
   "python3 -B tests/build_once/test_build_once.py",
 ]

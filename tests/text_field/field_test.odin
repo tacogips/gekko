@@ -2015,3 +2015,27 @@ undo_spans_match_the_model :: proc(t: ^testing.T) {
 		testing.expectf(t, r.refused == 0, "%s: %d refusals", c.name, r.refused)
 	}
 }
+
+@(test)
+weight_respecifies_layout :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	open(t, &r, &f, config(&r), "MMMMM Gekko")
+	defer close_field(t,&r,&f)
+	s := tf.Layout_Spec{box = {0,0,300,80}, size = 32, line_height = 40}
+	if !testing.expect_value(t, tf.layout(&f,s), tf.Error.None) {return}
+	if !testing.expect(t,len(tf.rows(&f)) == 1) {return}
+	regular := tf.rows(&f)[0].width
+	before := r.invalidations
+	s.weight = .Bold
+	if !testing.expect_value(t, tf.layout(&f,s), tf.Error.None) {return}
+	if !testing.expect(t,len(tf.rows(&f)) == 1) {return}
+	testing.expect(t, tf.rows(&f)[0].width > regular && r.invalidations > before, "weight alone must reshape the layout")
+	before = r.invalidations
+	testing.expect_value(t, tf.layout(&f,s), tf.Error.None)
+	testing.expect_value(t, r.invalidations, before)
+	s.weight = text.Weight(255)
+	testing.expect_value(t, tf.layout(&f,s), tf.Error.Layout)
+}

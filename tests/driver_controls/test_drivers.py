@@ -151,6 +151,8 @@ class Stub:
                 name = argv[argv.index("--scenario") + 1]
                 if pristine:
                     return 0, f"PASS {name}\n"
+                if "cover helper above target" in self.source and name == "cover":
+                    return 1, "cover helper above target\nCHECK FAILED Covered was heard\n"
                 return 1, "CHECK FAILED " + self.source
             fault = (env or {}).get("GEKKO_DRAIN_FAULT")
             if fault:
@@ -296,6 +298,8 @@ class Drivers(Case):
             h = self.harness(draw)
             draw.gate_tests(h)
             draw.gate_native(h)
+            covers = [argv for argv in stub.runs if argv[-2:] == ["--scenario", "cover"]]
+            self.assertEqual(len(covers), 10 + len(draw.MODES) - 1)
             draw.gate_controls(h)
             self.judge("draw_helpers", stub, deadlines=(draw.SCENARIO_TIMEOUT,))
 
@@ -309,7 +313,7 @@ class Drivers(Case):
                 root = h.evidence / "mut" / case
                 folders = [d.name for d in DRIVERS.iterdir()
                            if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor")]
-                for rel in (*folders, "tests/image_codec", "tests/consumer_gaps/consumer"):
+                for rel in (*folders, "tests/image_codec", "tests/consumer_gaps/consumer", "tests/nested_svg/files"):
                     shutil.copytree(DRIVERS / rel, root / rel, dirs_exist_ok=True,
                                     ignore=shutil.ignore_patterns("__pycache__", "lean-odin", "*.olean"))
                 shutil.copytree(DRIVERS / gaps.RUNNER, root / gaps.RUNNER)
@@ -544,14 +548,16 @@ class Drivers(Case):
                     return original(argv, built, names, env)
                 folder = Path(built[3]).parent.name
                 failing = next(m[4] for m in window.MUTATIONS if f"facts-{m[0]}" == folder)
-                out = "Finished 3 tests in 1ms.\n" + "".join(f" - window.{n}\n" for n in failing)
+                out = f"Finished {len(window.FACT_TESTS)} tests in 1ms.\n"
+                out += "".join(f" - window.{n}\n" for n in failing)
                 return (1 if failing else 0), out
 
             stub.tests = tests
             window.gate_unit(h)
             window.gate_fact_controls(h)
             self.judge("unattended_window", stub, deadlines=(window.NATIVE_TIMEOUT,))
-            self.assertEqual(window.UNIT_TESTS[-3:], [window.TABLE, window.STRICT, window.ONCE])
+            self.assertEqual(window.UNIT_TESTS[-4:], [window.CREATED, window.TABLE, window.STRICT, window.ONCE])
+            self.assertEqual(len(window.FACT_TESTS), 4)
 
         self.both_modes(check)
 

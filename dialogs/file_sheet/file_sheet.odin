@@ -46,6 +46,9 @@ Options :: struct {
 // The longest path poll can deliver (a 4096 byte representation includes its NUL).
 MAX_PATH :: st.MAX_PATH - 1
 
+// Maximum number of bare suffixes accepted by begin.
+MAX_EXTENSIONS :: st.MAX_EXTENSIONS
+
 // The package state; touched only on the main thread.
 @(private)
 g_table := st.Table {
@@ -61,6 +64,50 @@ Native_Slot :: struct {
 
 @(private)
 g_native: [st.CAPACITY]Native_Slot
+
+// The package owns the retained panel. Only the main thread touches this slot.
+@(private)
+g_prewarm: struct {
+	panel: rawptr,
+	building: bool,
+}
+
+// Builds the next file dialog without showing it or taking focus. Call on the
+// main thread while the application rests, after the shared application exists.
+// The first construction may block for over a second. A waiting panel is success.
+prewarm :: proc() -> (reason: Reason, ok: bool) {
+	if !on_main() || !g_presenter.app_ready() {
+		return .Unavailable, false
+	}
+	if g_prewarm.building {
+		return .Busy, false
+	}
+	if g_prewarm.panel != nil {
+		return .Invalid, true
+	}
+	pool := NS.AutoreleasePool.alloc()->init()
+	if pool == nil {
+		return .Allocation, false
+	}
+	defer pool->drain()
+	g_prewarm.building = true
+	defer g_prewarm.building = false
+	g_prewarm.panel = g_presenter.panel_new()
+	if g_prewarm.panel == nil {
+		return .Allocation, false
+	}
+	return .Invalid, true
+}
+
+// Releases an unused prewarmed dialog. Harmless on a worker or with no waiting dialog.
+discard_prewarmed :: proc() {
+	if !on_main() || g_prewarm.panel == nil {
+		return
+	}
+	panel := g_prewarm.panel // lifetime: ownership moves from the slot through release_panel.
+	g_prewarm.panel = nil
+	g_presenter.release_panel(panel)
+}
 
 // Starts the sheet on the window `owner` (its window number, sampled immediately before this
 // call on the main thread; for a Gekko window see window.native_window_number). On success
@@ -144,6 +191,16 @@ cancel :: proc(request: Request) {
 // ---- internals --------------------------------------------------------------------------
 
 @(private)
+take_panel :: proc() -> rawptr {
+	panel := g_prewarm.panel // lifetime: the returned panel belongs to the setup slot.
+	if panel != nil {
+		g_prewarm.panel = nil
+		return panel
+	}
+	return g_presenter.panel_new()
+}
+
+@(private)
 MODAL_OK :: 1 // NSModalResponseOK
 @(private)
 MODAL_CANCEL :: 0 // NSModalResponseCancel
@@ -178,7 +235,7 @@ setup :: proc(slot: int, id: u64, owner: int, o: Options) -> (reason: Reason, ok
 		return .Unavailable, false
 	}
 
-	n.panel = p.panel_new()
+	n.panel = take_panel()
 	if n.panel == nil {
 		return .Allocation, false
 	}

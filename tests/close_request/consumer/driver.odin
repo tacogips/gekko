@@ -214,9 +214,9 @@ drive :: proc(e: ^Editor, step: proc(e: ^Editor, turn: int) -> bool, with_hook :
 	res := window.run({title = "close request", width = 200, height = 100, unattended = true}, h, e)
 	expect(res.failure == .None || res.failure == .Delegate, "failure %v %s", res.failure, window.result_diag(&res))
 	expect(window.unattended_forbidden_count() == 0, "forbidden calls %d", window.unattended_forbidden_count())
-	expect(window.unattended_process_inert(), "not inert: policy %d active %v running %v key %v",
-		intrinsics.objc_send(NS.Integer, app(), "activationPolicy"), intrinsics.objc_send(bool, app(), "isActive"),
-		intrinsics.objc_send(bool, app(), "isRunning"), intrinsics.objc_send(Id, app(), "keyWindow") != nil)
+	facts := window.unattended_process_facts()
+	buf: [512]u8
+	expect(window.unattended_facts_inert(facts), "not inert: %s", window.unattended_facts_text(buf[:], facts))
 	return res
 }
 

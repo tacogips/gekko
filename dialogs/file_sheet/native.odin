@@ -32,6 +32,7 @@ UTF8_ENCODING :: 4
 // The seam between the host's decisions and AppKit. Every field has a production
 // implementation below; every handle is an opaque native reference owned as documented.
 Presenter_Impl :: struct {
+	app_ready:     proc() -> bool,
 	window:        proc(number: int) -> rawptr, // the live parent for a window number (borrowed), or nil
 	has_sheet:     proc(window: rawptr) -> bool, // the parent already shows a sheet
 	observe:       proc(window: rawptr, id: u64) -> rawptr, // +1 close observer token, or nil
@@ -55,6 +56,7 @@ g_presenter := production_presenter()
 
 production_presenter :: proc "contextless" () -> Presenter_Impl {
 	return Presenter_Impl {
+		app_ready = n_app_ready,
 		window = n_window,
 		has_sheet = n_has_sheet,
 		observe = n_observe,
@@ -110,6 +112,10 @@ ns_string :: proc(s: string) -> Id {
 		return intrinsics.objc_send(Id, raw, "init")
 	}
 	return intrinsics.objc_send(Id, raw, "initWithBytes:length:encoding:", rawptr(raw_data(s)), NS.UInteger(len(s)), NS.UInteger(UTF8_ENCODING))
+}
+
+n_app_ready :: proc() -> bool {
+	return existing_app() != nil
 }
 
 n_window :: proc(number: int) -> rawptr {

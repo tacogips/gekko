@@ -15,6 +15,7 @@ Layout_Spec :: struct {
 	box:               ime.Rect, // top-left view points
 	family:            string,
 	size, line_height: f64,
+	weight:            tx.Weight,
 }
 
 // Bytes without the break; view points after scrolling.
@@ -87,7 +88,7 @@ shape_line :: proc(f: ^Field, line: ^tx.Line, value: string, spec: Layout_Spec) 
 	when TEXT_FIELD_COUNT_WORK {
 		work.row_shapes += 1
 	}
-	return tx.line_init(line, value, spec.family, spec.size, f.allocator)
+	return tx.line_init(line, value, spec.family, spec.size, f.allocator, spec.weight)
 }
 
 // Records the shaped line of text[lo:hi] as one row.
@@ -334,6 +335,7 @@ place_rows :: proc(f: ^Field) {
 
 @(private)
 spec_valid :: proc(s: Layout_Spec) -> bool {
+	if s.weight > .Bold {return false}
 	return ime.rect_valid(s.box) && s.box.w > 0 && s.box.h > 0 && tx.finite(s.size) && s.size > 0 && tx.finite(s.line_height) && s.line_height > 0
 }
 
@@ -347,7 +349,7 @@ layout :: proc(f: ^Field, spec: Layout_Spec) -> Error {
 	// Painting calls this every frame: unchanged rows are not shaped again.
 	old := f.view.spec
 	if f.view.has_spec && f.view.built && f.view.built_rev == f.text_rev && old.box == spec.box &&
-	   old.family == spec.family && old.size == spec.size && old.line_height == spec.line_height {
+	   old.family == spec.family && old.size == spec.size && old.line_height == spec.line_height && old.weight == spec.weight {
 		layout_follow(f)
 		return .None
 	}
@@ -364,7 +366,7 @@ layout :: proc(f: ^Field, spec: Layout_Spec) -> Error {
 	before_x, before_y, had := f.view.scroll_x, f.view.scroll_y, f.view.has_spec
 	// Compared before the old family is freed.
 	respecified := !had || old.box != spec.box || old.family != spec.family || old.size != spec.size ||
-		old.line_height != spec.line_height
+		old.line_height != spec.line_height || old.weight != spec.weight
 	delete(f.view.spec.family, f.allocator)
 	f.view.spec = stored
 	f.view.has_spec = true

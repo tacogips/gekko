@@ -150,6 +150,7 @@ Reason :: enum u8 {
 	Requested, // request_close
 	Native_Closed, // the user or code closed the window
 	Failure,
+	Replaced,
 }
 
 Hooks :: struct {
@@ -189,6 +190,8 @@ Hooks :: struct {
 	frame_tick: proc(w: ^Window, user: rawptr, tick: Frame_Tick) -> bool,
 	// Optional. The system's reduce-motion setting changed. Read it with reduced_motion.
 	reduce_motion: proc(w: ^Window, user: rawptr, reduced: bool),
+	pinch:  proc(w: ^Window, user: rawptr, event: Pinch),
+	button: proc(w: ^Window, user: rawptr, event: Button_Event),
 }
 
 // ---- failure and result ----------------------------------------------------
@@ -321,6 +324,7 @@ Backend :: struct {
 	// Hooks.frame_tick is set. False: no source could be made.
 	frame_clock:  proc(b: ^Backend, w: ^Window, on: bool) -> bool,
 	reduce_motion: proc(b: ^Backend, w: ^Window) -> bool, // required when Hooks.reduce_motion is set
+	cursor: proc(b: ^Backend, w: ^Window, shape: Cursor) -> bool, // optional; true if applied
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -359,6 +363,7 @@ Window :: struct {
 	depth:            int,
 	draw_depth:       int, // nonzero only while call_draw is on the stack
 	in_draw:          bool,
+	in_resize:        bool,
 	startup_frame_guard: bool, // true while a startup callout (front, sample, initial resize) is on the stack
 	startup_invalidations: u32, // wrapping count of recorded geometry invalidations; read only by window_go_live
 	dirty:            bool,
@@ -382,6 +387,10 @@ Window :: struct {
 	appearance:      Appearance,
 	last_appearance: Appearance,
 	native_state:  Native_State,
+	side:          Side_State,
+	text_subviews: bool,
+	replace:       Replace_State,
+	resident:      bool,
 	is_retained:      bool, // legacy `window_cleanup` refuses retained sessions
 	stop_tick:        time.Tick, // monotonic origin captured at the first stop
 	stop_tick_set:    bool,
@@ -389,4 +398,5 @@ Window :: struct {
 	vis:           Visibility_State,
 	clock:         Clock_State,
 	motion:        Motion_State,
+	cursor:        Cursor_State,
 }

@@ -10,6 +10,7 @@ import NS "core:sys/darwin/Foundation"
 import win "../window"
 
 MAX_ELEMENTS :: 64
+Press_Wake :: #type proc(user: rawptr)
 
 Role :: enum u8 {
  Checkbox, // AXCheckBox; the value is checked
@@ -48,6 +49,11 @@ Bridge_State :: struct {
  count: int,
  boxes: [MAX_ELEMENTS]Element,
  queue: Press_Queue,
+ wake: Press_Wake,
+ // lifetime: the host owns wake_user until replacement or detach.
+ wake_user: rawptr,
+ // lifetime: canvas hosts keep stable storage until either side detaches.
+ canvases: [MAX_CANVASES]rawptr,
  allocator: runtime.Allocator,
 }
 
@@ -66,9 +72,18 @@ bridge_state :: proc(b: ^Bridge) -> ^Bridge_State {
 // generation and enabled state with press_allowed before enqueue_press.
 
 attach :: proc(b: ^Bridge, w: ^win.Window) -> bool {
- if b == nil || w == nil || !NS.Thread.isMainThreadStatic() || bridge_state(b).owner != nil || bridge_state(b).busy {return false}
- view := rawptr(win.native_view(w))
- if view == nil {return false}
+ if w == nil || !NS.Thread.isMainThreadStatic() {return false}
+ return attach_view(b, rawptr(win.native_view(w)))
+}
+
+when ODIN_TEST {
+ // Allows external native tests to use an offscreen NSView without a renderer.
+ test_attach_view :: proc(b: ^Bridge, view: rawptr) -> bool {return attach_view(b, view)}
+}
+
+@(private)
+attach_view :: proc(b: ^Bridge, view: rawptr) -> bool {
+ if b == nil || view == nil || !NS.Thread.isMainThreadStatic() || bridge_state(b).owner != nil || bridge_state(b).busy {return false}
  bridge_state(b).busy = true
  if !native_attach(b, view) {bridge_state(b).busy = false; return false}
  bridge_state(b).view = view
@@ -95,6 +110,7 @@ clear_boxes :: proc(b: ^Bridge) {
 detach :: proc(b: ^Bridge) -> bool {
  if !bridge_ready(b) {return false}
  bridge_state(b).busy = true
+ for c in bridge_state(b).canvases {if c != nil {canvas_detach_ready(canvas_state(cast(^Canvas)c))}}
  native_detach(b)
  clear_boxes(b)
  b^ = {}
@@ -193,3 +209,22 @@ next_press :: proc(b: ^Bridge) -> (Press, bool) {
 // submission publish a fresh generation, invalidating on failure. Drain
 // next_press and apply only events for the last successfully published frame.
 // Call detach from the close hook before the window tears down its view.
+
+// Installs a synchronous wake invoked after an accessibility action is queued.
+// The host owns user until replacement or detach. The callback must not close
+// the window; bridge and canvas API calls are refused while it runs.
+wake_on_press :: proc(b: ^Bridge, call: Press_Wake, user: rawptr) -> bool {
+ if !bridge_ready(b) {return false}
+ bridge_state(b).wake = call
+ bridge_state(b).wake_user = user if call != nil else nil
+ return true
+}
+
+@(private)
+wake_host :: proc(b: ^Bridge) {
+ s := bridge_state(b)
+ if s.wake == nil {return}
+ s.busy = true
+ defer s.busy = false
+ s.wake(s.wake_user)
+}

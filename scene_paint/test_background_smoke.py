@@ -1,4 +1,5 @@
 """Noninteractive checks for the smoke IPC decoder."""
+import contextlib
 import json
 import errno
 import struct
@@ -103,37 +104,24 @@ os._exit(9)
             pass
 
     def test_darwin_eperm_only_accepts_sole_terminal_zombie(self):
-        from types import SimpleNamespace
         denial = PermissionError(errno.EPERM, 'denied')
         cases = (
-            ('sole zombie', True, '42 42 Z\n', None, True),
-            ('group absent', True, '1 1 S\n', None, True),
-            ('group absent with unrelated unknown', True, '96732 11935 ?\n', None, True),
-            ('unrelated exiting unknown', True, '64890 64893 ?E\n42 42 Z\n', None, True),
-            ('owned exiting unknown', True, '42 42 Z\n42 14813 ?E\n', None, False),
-            ('unrelated unknown', True, '96732 11935 ?\n42 42 Z\n', None, True),
-            ('unrelated arbitrary state', True, '64890 64893 ?X\n42 42 Z\n', None, True),
-            ('owned unknown', True, '42 42 ?\n', None, False),
-            ('owned unknown child', True, '42 42 Z\n42 14813 ?\n', None, False),
-            ('nonnumeric group', True, '42 42 Z\nxxx 14813 ?\n', None, False),
-            ('nonnumeric pid', True, '42 42 Z\n64890 xxx ?\n', None, False),
-            ('duplicate leader', True, '42 42 Z\n42 42 Z\n', None, False),
-            ('exit unconfirmed with unrelated unknown', False, '64890 64893 ?E\n42 42 Z\n', None, False),
-            ('live child', True, '42 42 Z\n42 43 S\n', None, False),
-            ('malformed inspection', True, '42 42 Z\nnot a process record\n', None, False),
-            ('extra column', True, '42 42 Z extra\n', None, False),
-            ('missing column', True, '42 42\n', None, False),
-            ('empty inspection', True, '', None, False),
-            ('stopped leader', False, '42 42 Z\n', None, False),
-            ('inspection unavailable', True, '', subprocess.TimeoutExpired('ps', 2), False),
+            ('sole zombie', True, [(42, 5)], None, True),
+            ('group absent', True, [], None, True),
+            ('foreign zombie in group', True, [(43, 5)], None, False),
+            ('duplicate leader', True, [(42, 5), (42, 5)], None, False),
+            ('unknown leader state', True, [(42, 0)], None, False),
+            ('live child', True, [(42, 5), (43, 2)], None, False),
+            ('stopped leader', False, [(42, 5)], None, False),
+            ('inspection unavailable', True, [], OSError('read failed'), False),
         )
-        for name, status, output, failure, accepted in cases:
-            with self.subTest(name=name), \
-                 mock.patch.object(check.sys, 'platform', 'darwin'), \
-                 mock.patch.object(check.os, 'killpg', side_effect=denial), \
-                 mock.patch.object(check, 'child_exited', return_value=status), \
-                 mock.patch.object(check.subprocess, 'run', return_value=SimpleNamespace(stdout=output),
-                                   side_effect=failure) as inspect:
+        for name, status, members, failure, accepted in cases:
+            with (self.subTest(name=name),
+                  mock.patch.object(check.sys, 'platform', 'darwin'),
+                  mock.patch.object(check.os, 'killpg', side_effect=denial),
+                  mock.patch.object(check, 'child_exited', return_value=status),
+                  mock.patch('owned_group.read_members', return_value=members,
+                             side_effect=failure) as inspect):
                 if accepted:
                     check.kill_owned_group(42)
                 else:
@@ -153,7 +141,7 @@ os._exit(9)
         with mock.patch.object(check.sys, 'platform', 'darwin'), \
              mock.patch.object(check.os, 'killpg', side_effect=denial) as kill, \
              mock.patch.object(check, 'child_exited', side_effect=inspection), \
-             mock.patch.object(check.subprocess, 'run') as inspect:
+             mock.patch('owned_group.read_members') as inspect:
             with self.assertRaises(PermissionError) as raised:
                 check.kill_owned_group(42)
             self.assertIs(raised.exception, denial)
@@ -166,7 +154,7 @@ os._exit(9)
         with mock.patch.object(check.sys, 'platform', 'darwin'), \
              mock.patch.object(check.os, 'killpg', side_effect=failure), \
              mock.patch.object(check, 'child_exited') as exited, \
-             mock.patch.object(check.subprocess, 'run') as inspect:
+             mock.patch('owned_group.read_members') as inspect:
             with self.assertRaises(OSError) as raised:
                 check.kill_owned_group(42)
             self.assertIs(raised.exception, failure)
@@ -250,6 +238,27 @@ os._exit(9)
             with self.subTest(code=code), mock.patch.object(
                     check.os, "waitid", return_value=SimpleNamespace(si_pid=42, si_code=code)):
                 self.assertEqual(check.child_exited(42), expected)
+
+    @mock.patch.object(check, 'cleanup_owned_session')
+    @mock.patch.object(check, 'kill_owned_group')
+    @mock.patch.object(check, 'child_exited', return_value=True)
+    def test_contract_records_signal_during_launch(self, _exited, _kill, _cleanup):
+        proc = mock.Mock(pid=42, returncode=0)
+
+        def launch(*args, **kwargs):
+            kwargs['stdout'].write(b'ready\n')
+            signal.raise_signal(signal.SIGINT)
+            return proc
+
+        previous = signal.getsignal(signal.SIGINT)
+        with mock.patch.object(check.subprocess, 'Popen', side_effect=launch), \
+             mock.patch.object(check.os, 'kill'):
+            with self.assertRaises(check.ContractInterrupted) as failure:
+                check.run_contract_suite(['fixture'], check.REPO, {}, 5)
+        self.assertEqual(failure.exception.signum, signal.SIGINT)
+        self.assertEqual(failure.exception.stdout, b'ready\n')
+        proc.wait.assert_called_once_with()
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
     @mock.patch.object(check, 'kill_owned_group', side_effect=signal_fixture_leader.__func__)
     def test_contract_suite_stopped_leader_times_out(self, _cleanup):
@@ -444,20 +453,37 @@ while True: time.sleep(.05)
                     evidence = base / mode
                     evidence.mkdir()
                     (evidence / 'logs').mkdir()
+                    root = evidence / ('smoke-run-' + mode)
+                    ready = root / 'ready'
                     h = SimpleNamespace(evidence=evidence, counter=0, env=dict(os.environ),
                                         commands=[], note_index=lambda _: None)
+                    monotonic = time.monotonic
+                    gate_start = None
+
+                    def gate_clock():
+                        nonlocal gate_start
+                        now = monotonic()
+                        if gate_start is None:
+                            if not ready.exists() and now < startup_deadline:
+                                return 0.0
+                            gate_start = now
+                        return now - gate_start
+
                     def watchdog(*_):
                         raise TimeoutError('smoke watchdog expired')
                     previous = signal.signal(signal.SIGALRM, watchdog)
+                    # Reserve the remaining watchdog time for the gate's 1 + 10 + 5 seconds.
+                    startup_deadline = monotonic() + 8
                     signal.alarm(25)
                     try:
-                        with mock.patch.object(check, 'PKG', base):
+                        with mock.patch.object(check, 'PKG', base), mock.patch.object(
+                            check.time, 'monotonic', gate_clock
+                        ):
                             with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                                 check.run_smoke(h, mode, mode, timeout=1)
                     finally:
                         signal.alarm(0)
                         signal.signal(signal.SIGALRM, previous)
-                    root = evidence / ('smoke-run-' + mode)
                     self.assertTrue((root / 'ready').exists())
                     self.assertFalse((root / 'late').exists())
                     with self.assertRaises(ProcessLookupError):
@@ -1004,7 +1030,17 @@ int main(int argc, char **argv) {
 
 @mock.patch('check.os.waitid', return_value=mock.Mock(si_pid=123, si_code=os.CLD_EXITED))
 class GateEvidenceTests(unittest.TestCase):
-    import contextlib
+    @contextlib.contextmanager
+    def recorded_screen_lock(self):
+        entered = []
+
+        @contextlib.contextmanager
+        def exclusive(name):
+            entered.append(name)
+            yield
+
+        with mock.patch.object(check.check_runner, 'exclusive', exclusive):
+            yield entered
 
     @contextlib.contextmanager
     def recorded_cleanup(self, h, process):
@@ -1247,13 +1283,15 @@ class GateEvidenceTests(unittest.TestCase):
             with self.subTest(out=out, err=err):
                 h = SimpleNamespace(coverage={})
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
-                     mock.patch('check.run_smoke', return_value=(out, err)):
+                     mock.patch('check.run_smoke', return_value=(out, err)), \
+                     self.recorded_screen_lock() as entered:
                     if accepted:
                         check.gate_smoke(h)
                         self.assertEqual(h.coverage['smoke_submitted_debug'], 3)
                     else:
                         with self.assertRaisesRegex(check.Gate, 'missing foreground PID or Metal validation'):
                             check.gate_smoke(h)
+                self.assertEqual(entered, ['screen'])
 
     def test_metal_diagnostics_in_either_child_stream_fail(self, _waitid):
         from types import SimpleNamespace
@@ -1266,9 +1304,11 @@ class GateEvidenceTests(unittest.TestCase):
             with self.subTest(out=out, err=err):
                 h = SimpleNamespace(coverage={})
                 with mock.patch('check.build_exe'), mock.patch('check.check_otool'), \
-                     mock.patch('check.run_smoke', return_value=(out, err)):
+                     mock.patch('check.run_smoke', return_value=(out, err)), \
+                     self.recorded_screen_lock() as entered:
                     with self.assertRaisesRegex(check.Gate, 'Metal validation diagnostics'):
                         check.gate_smoke(h)
+                self.assertEqual(entered, ['screen'])
 
     def test_gate_rejects_incomplete_or_inconsistent_child_evidence(self, _waitid):
         from types import SimpleNamespace

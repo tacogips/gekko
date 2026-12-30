@@ -127,6 +127,22 @@ frame scheduling and decides when a target is safe to reuse. Gekko owns
 allocation, encoding, submission of the producer and pixel probes.
 Run `mise run test:surface` to verify geometry, lifetime and GPU readback.
 
+To draw a target into an encoder the caller already opened, pass the
+destination bounds and one to 32 clips in logical points.
+
+```odin
+open_frame := surface.Open_Frame{cmd, encoder, color_target, logical_size}
+region := surface.Region{bounds = {12, 8, 40, 24}, clips = {{12, 8, 28, 24}}}
+err := surface.composite_region(&compositor, &target, open_frame, region, done)
+```
+
+Pixels outside the clips keep their values. With a difference of at most one
+pixel on each axis, the draw copies texels directly and repeats or omits the
+last texel when needed. Other sizes use bilinear filtering with clamped edges.
+Commit all source producers before drawing, and keep the source and the
+completion's captured storage live until completion or confirmed abandonment.
+Run `mise run verify:surface-region` for the placement proof and offscreen checks.
+
 ## Region blur
 
 Use `region_blur` to frost a rounded region of content already rendered into
@@ -184,11 +200,37 @@ accessibility.publish(&bridge, generation, []accessibility.Element{
 })
 ```
 
+### Canvas accessibility
+
+Attach an `accessibility.Canvas` to the view's bridge, put named nodes under
+stable IDs, and set the viewport and camera as the canvas scrolls or zooms.
+Call `canvas_commit` with `settled = false` during a gesture and once with
+`true` when it settles. Use a begin/end pass when the model changes to remove
+nodes you no longer put. Keep the canvas at a stable address until detachment.
+
+A bridge can share a view with an installed text input client. Register
+`wake_on_press` to request a display or signal the host's waker, then drain
+`next_press` and `canvas_next_action` when the host resumes. The wake callback
+must return before the host calls the bridge or canvas API or closes the window.
+
 ## AppKit text input
 
 The [IME adapter](ime/design.md) installs NSTextInputClient on a native
 view subclass. Run `mise run test:ime` to exercise composition, native
 selectors, UTF-16 conversion and model replay.
+
+### Several text panes in one window
+
+For multiple editing areas, create a `text_panes.Group` on a normal window
+view and enable `window.allow_text_subviews`. Each pane has its own native
+view and input context. Attach an IME session or text-field slot to that
+view, pass visible rectangles to `place`, and use `focus` to move the
+keyboard. Select commit or cancel when opening each pane. A wake callback
+schedules `service` after the current callback, and the pane's `closed`
+callback is the point to detach and release its editor.
+
+The [text-pane design](docs/migration/gekko-text-panes.md) describes the host
+wiring and the offscreen checks in `mise run verify:text-panes`.
 
 ## Native window
 
@@ -244,14 +286,31 @@ Set `Hooks.visibility` to hear when a window stops being seen. It reports
 (ordered out, minimised, or the application is hidden), only on change, only
 while Live, never after stop and never inside another hook. A window is
 assumed Visible until a sample says otherwise. Covered is told after two health
-ticks in a row. Without the hook nothing is sampled; unattended windows ignore
-it. With a popup, call `popup.interrupt(&owner, .Hide)` on `.Hidden` and do
-nothing on `.Covered`. `window/keys.odin` names the macOS virtual key codes
+ticks in a row. Samples for visibility notifications are only taken when the
+hook is set. Unattended windows ignore this hook. With a popup, call
+`popup.interrupt(&owner, .Hide)` on `.Hidden` and do nothing on `.Covered`.
+`window/keys.odin` names the macOS virtual key codes
 (`window.KEY_ESCAPE`); a code is a key position, not the letter typed.
 
 See the [menu example](tests/draw_helpers/consumer/main.odin) and run
 `mise run verify:draw-helpers`. It shows a window without activating the
 application.
+
+### Pinch, additional mouse buttons and cursor shapes
+
+Set `Hooks.pinch` for the phase, incremental magnification, modifiers and
+position of a pinch. Multiply zoom by `1 + change` after clamping or rejecting
+changes at or below `-1`. Set `Hooks.button` for secondary and middle press,
+drag and release. `Hooks.pointer` continues to receive primary button events
+and pointer movement. An installer that supplies its own responder method
+retains that method.
+
+Use `set_cursor_regions` after layout or scrolling to copy up to 64 regions in
+top-left logical points. The last matching region wins. Use `set_cursor` for
+an override and clear it with `nil` when the interaction ends. Set shapes
+from the resize hook or later. `current_cursor` reports the window's
+decision, including in unattended runs. For unattended input, use
+`send_synthetic_pinch` and `send_synthetic_button` to target one window.
 
 ### Current visibility, reduce motion and the frame clock
 
@@ -277,6 +336,8 @@ See the [glide example](tests/motion/consumer/main.odin) and run
 [docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
 
 ## Native file sheet
+
+The sheet accepts up to `file_sheet.MAX_EXTENSIONS` (64) bare file extensions.
 
 `dialogs/file_sheet` attaches one nonblocking single-file chooser to a
 window as a sheet. It is main-thread only, never runs a nested loop,
@@ -376,3 +437,55 @@ Check the returned frame errors in production. Fills paint in submission order;
 labels paint afterward. Degenerate triangles produce no paint. A triangle can be
 accepted into a scene but rejected at capture or draw if its coordinates cannot be
 represented safely for that target extent.
+
+### Prewarming the Import dialog
+
+After creating the shared AppKit application, call `file_sheet.prewarm()` on
+the main thread while the app is idle. It synchronously builds one panel without
+showing it or changing focus. A second call reuses the waiting panel. The next
+request that reaches panel setup takes ownership of it.
+`file_sheet.discard_prewarmed()` releases a panel the host no longer needs.
+
+### BMP, AVIF and SVG
+
+Empty `image_codec.Options.formats` still selects PNG, JPEG, WebP, GIF and TIFF.
+Opt in to BMP or single-image AVIF explicitly, or use
+`image_codec.KNOWN_FORMATS` for all supported raster formats. The decoder checks
+the container and dimensions before ImageIO and refuses raster output whose
+pixels exceed the configured limits.
+
+Use `image_codec/svg.decode` with a required output box for self-contained SVG.
+It fits the drawing proportionally inside the box and returns a codec image
+released with `image_codec.destroy`. The SVG reader accepts a strict subset of
+XML and SVG, including common shapes, text, gradients, clips and document-local
+references, including nested `use`, inline base64 PNG and JPEG pictures, and
+pattern paints such as Matplotlib hatches. It refuses external references,
+scripts and filters. The encoded input is limited to 4 MiB, 20,000 elements,
+64 levels and 256 attributes per element. Expansion is capped at 100,000
+references, 100,000 elements, 16 MiB of markup and 160 levels. The drawing
+can contain at most 256 pictures and 8,388,608 picture pixels, including
+copies, and 100,000 units of pattern work. `image_codec/svg.inspect` returns
+the counts or the reason and location of a refusal, including reference
+cycles. Call `decode` on a worker for interactive use.
+
+### Font weights
+
+Pass `weight = .Regular`, `.Medium`, `.Semibold` or `.Bold` to `text.font_init`
+or `text.line_init`. An empty family uses the interface font. A named family
+uses the nearest upright weight Core Text resolves within that family.
+`Font.weight` and `Line.weight` expose the resolved weight. A
+`scene_paint.Label` or `text_field.Layout_Spec` accepts the same requests.
+Synthetic bold from `text.Emphasis` changes only the ink and can be combined
+with a font weight.
+
+### Rounded quads between fills and text
+
+Use the renderer, command buffer and pass borrowed from the window frame.
+Before opening the pass, produce records with `shapes.panel_records`, upload
+them with `shapes.upload` and validate text with `text.validate_draws`.
+Open one encoder with `gpu.begin_clear`. In paint order, emit square fills
+with `gpu.emit_quads`, restore the full viewport and clip with
+`gpu.restore_full` before each rounded span, emit the span with
+`shapes.emit`, and draw text with `text.emit_draws`. End the pass with
+`gpu.end_overlay`. Keep one shapes painter per frame in flight, since an
+upload replaces the records that earlier GPU work may still be reading.

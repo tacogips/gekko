@@ -1,9 +1,8 @@
 package gekko_image_container
 
 // Require exactly one complete zlib stream with the expected scanline byte count and a
-// valid Adler-32. ImageIO tolerates incomplete streams. Ported from Bukko
-// image_book/container.odin. The stream is consumed through a counting writer, so the
-// memory used is the inflate window plus the joined IDAT data.
+// valid Adler-32. ImageIO tolerates incomplete streams. The counting writer uses
+// only the inflate window and the joined IDAT data.
 
 import "base:runtime"
 import "core:compress"

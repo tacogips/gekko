@@ -78,14 +78,16 @@ res_reason_code :: proc(r: Reason) -> int {
 		return 2
 	case .Failure:
 		return 3
+	case .Replaced:
+		return 4
 	}
 	return 0
 }
 
-// False for a code that names no stop reason.
+// Replacement ends a content hook lifecycle. It cannot stop a resident session.
 res_reason_of_code :: proc(code: int) -> (Reason, bool) {
 	for r in Reason {
-		if r != .None && res_reason_code(r) == code {
+		if r != .None && r != .Replaced && res_reason_code(r) == code {
 			return r, true
 		}
 	}
@@ -448,6 +450,7 @@ rd_begin :: proc(d: ^Driver) -> bool {
 	d.seen_sub, d.seen_fin = 0, 0
 	ok := window_begin(&d.w, d.req.config, d.req.hooks, d.req.user, &d.be)
 	if ok {
+		d.w.resident = true
 		rd_step(d, .Begin, 0)
 	} else {
 		// The window is already Closed: no detach and no cleanup, only the Ended.

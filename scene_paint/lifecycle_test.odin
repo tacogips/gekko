@@ -926,3 +926,31 @@ when SCENE_PAINT_TEST_HOOKS {
 		testing.expect_value(t, e, Error.Not_Ready)
 	}
 }
+
+when SCENE_PAINT_TEST_HOOKS {
+	@(test)
+	weight_in_cache_key :: proc(t: ^testing.T) {
+		pool := pool_begin()
+		defer pool->drain()
+		for collide in ([?]bool{false,true}) {
+			reset_hooks()
+			hooks_collide(collide)
+			p: Painter
+			if !init_ok(t, &p) {return}
+			defer destroy(&p)
+			w: ui.Window
+			if !commit_std(&w) {return}
+			defer scene_destroy(&w)
+			labels := [2]Label{lbl("G"),lbl("G")}
+			labels[1].weight = .Bold
+			px,e := capture(&p,mk_scene(&w,1,labels[:]))
+			release(&px)
+			testing.expect_value(t,e,Error.None)
+			testing.expect(t, hm() == [2]int{0,2} && cnt(.Sprite_New) == 2, "distinct weights must allocate two sprites")
+			px,e = capture(&p,mk_scene(&w,2,labels[:]))
+			release(&px)
+			testing.expect_value(t,e,Error.None)
+			testing.expect_value(t,hm(),[2]int{2,2})
+		}
+	}
+}

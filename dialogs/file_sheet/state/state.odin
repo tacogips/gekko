@@ -18,7 +18,7 @@ import "core:unicode/utf8"
 
 MAX_TEXT :: 256 // title and prompt, bytes
 MAX_MESSAGE :: 4096
-MAX_EXTENSIONS :: 32
+MAX_EXTENSIONS :: 64
 MAX_EXTENSION :: 16
 MAX_PATH :: 4096 // filesystem representation bytes INCLUDING the terminating NUL
 CAPACITY :: 8 // simultaneous records

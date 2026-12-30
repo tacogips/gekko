@@ -11,6 +11,7 @@ Scan :: struct {
 	width:  u32, // stored
 	height: u32,
 	end:    int, // first byte after the container; end < len(b) means trailing bytes
+	coded:  u64, // aggregate AV1 coded pixels
 }
 
 @(private)
@@ -101,6 +102,21 @@ scan :: proc "contextless" (b: []u8) -> (Scan, Error) {
 	case .Partial:
 		partial = true
 	case .No:
+	}
+	switch match_at(b, 0, "BM") {
+	case .Full: return scan_bmp(b)
+	case .Partial: partial = true
+	case .No:
+	}
+	// The size precedes the ftyp signature. Preserve the other signatures' priority.
+	if len(b) < 4 {
+		partial = partial || (len(b) > 0 && b[0] == 0)
+	} else {
+		switch match_at(b, 4, "ftyp") {
+		case .Full: return scan_avif(b)
+		case .Partial: partial = partial || b[0] == 0 || len(b) > 4
+		case .No:
+		}
 	}
 	return {}, .Truncated if partial else .Unsupported
 }

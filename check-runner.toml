@@ -66,6 +66,9 @@ reads = [".raven/layout-reference"]
 # darwin_imports.py scans the whole tree.
 [tasks."verify:file-sheet"]
 reads = ["."]
+# Copies the tree for its mutants.
+[tasks."verify:rest-gekko"]
+reads = ["."]
 [tasks."verify:dialogs"]
 exclusive = ["screen"]
 reads = ["."]
@@ -77,3 +80,16 @@ reads = ["."]
 # The Lean model lives one directory above its verifiers.
 [tasks."verify:pass-lifetime"]
 reads = ["pixel_buffer"]
+
+[tasks."verify:gekko-input"]
+reads = ["."]
+
+[tasks."verify:gekko-ax"]
+reads = ["."]
+
+[tasks."verify:gekko-side"]
+reads = ["."]
+
+# Mutation copies link the other top-level packages.
+[tasks."verify:text-panes"]
+reads = ["."]

@@ -59,6 +59,7 @@ Line :: struct {
 	ct_line:   CT.LineRef, // nil for empty text
 	cf_string: CF.StringRef,
 	ready:     bool,
+	weight:    Weight,
 }
 
 @(private)
@@ -106,7 +107,7 @@ cf_string_from_utf8 :: proc(s: string) -> CF.StringRef {
 }
 
 @(private)
-create_font :: proc(family: string, size: f64) -> CT.FontRef {
+create_regular_font :: proc(family: string, size: f64) -> CT.FontRef {
 	when TEXT_COUNT_WORK {
 		work_fonts += 1
 	}
@@ -150,6 +151,7 @@ line_init :: proc(
 	family: string,
 	size_pt: f64,
 	allocator := context.allocator,
+	weight := Weight.Regular,
 ) -> (
 	err: Error,
 ) {
@@ -157,6 +159,7 @@ line_init :: proc(
 		return .Bad_Input
 	}
 	line^ = {}
+	if weight > .Bold {return .Bad_Input}
 	if !finite(size_pt) || !(size_pt > 0) || size_pt > MAX_FONT_SIZE {
 		return .Bad_Size
 	}
@@ -195,10 +198,11 @@ line_init :: proc(
 		return .Inconsistent_Ranges
 	}
 
-	line.font = create_font(family, size_pt)
+	line.font = create_font(family, size_pt, weight)
 	if line.font == nil {
 		return .Native
 	}
+	if weight != .Regular {line.weight = resolved_weight(line.font)}
 	fam_ref := CT.FontCopyFamilyName(line.font)
 	if fam_ref == nil {
 		return .Native
@@ -815,7 +819,7 @@ centered_pen_x :: proc(m: Metrics, center_x: f64) -> f64 {
 	return center_x - m.advance / 2
 }
 
-// Bukko's label box height for a font size.
+// Label box height is 1.25 times the font size.
 label_height :: proc(size_pt: f64) -> f64 {
 	return 1.25 * size_pt
 }

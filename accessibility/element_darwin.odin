@@ -36,8 +36,10 @@ pressable :: proc(role: Role) -> bool {
 element_press :: proc(s: ^Element_State, receiver: rawptr, current: bool) -> bool {
  if s == nil || s.bridge == nil || !NS.Thread.isMainThreadStatic() {return false}
  b := s.bridge
- return submit_press(&bridge_state(b).queue, bridge_state(b).owner == rawptr(b) && !bridge_state(b).busy,
+ accepted := submit_press(&bridge_state(b).queue, bridge_state(b).owner == rawptr(b) && !bridge_state(b).busy,
                      current && receiver == s.identity, s.box.enabled && pressable(s.box.role), s.box.id, s.generation, bridge_state(b).generation)
+ if accepted {wake_host(b)}
+ return accepted
 }
 
 // Convert the top-left-origin model rectangle using the current bounds on every
@@ -45,14 +47,18 @@ element_press :: proc(s: ^Element_State, receiver: rawptr, current: bool) -> boo
 @(private)
 element_frame :: proc(s: ^Element_State) -> NS.Rect {
  if s == nil || s.bridge == nil || s.view == nil {return {}}
- view := s.view
+ return view_rect_to_screen(s.view, s.box.x, s.box.y, s.box.width, s.box.height)
+}
+
+@(private)
+view_rect_to_screen :: proc(view: rawptr, x, top, width, height: f64) -> NS.Rect {
  window := intrinsics.objc_send(rawptr, cast(^NS.Object)(view), "window")
  if window == nil {return {}}
  bounds := intrinsics.objc_send(NS.Rect, cast(^NS.Object)(view), "bounds")
- y := NS.Float(s.box.y)
- h := NS.Float(s.box.height)
+ y := NS.Float(top)
+ h := NS.Float(height)
  if !intrinsics.objc_send(bool, cast(^NS.Object)(view), "isFlipped") {y = bounds.size.height - y - h}
- rect := NS.Rect{{bounds.origin.x + NS.Float(s.box.x), bounds.origin.y + y}, {NS.Float(s.box.width), h}}
+ rect := NS.Rect{{bounds.origin.x + NS.Float(x), bounds.origin.y + y}, {NS.Float(width), h}}
  rect = intrinsics.objc_send(NS.Rect, cast(^NS.Object)(view), "convertRect:toView:", rect, rawptr(nil))
  return intrinsics.objc_send(NS.Rect, cast(^NS.Object)(window), "convertRectToScreen:", rect)
 }

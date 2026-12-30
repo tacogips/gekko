@@ -6,7 +6,7 @@ package gekko_atlas
 // The package owns one compiled sprite pipeline (Pipeline), caller-stored texture owners
 // (Texture), checked subregion uploads and prepared sprite emission on a borrowed encoder. It
 // owns no allocation policy: placement, regions, LRU, budgets, generations, layout, frame
-// order and tickets stay with the host (Emaki). Nothing here clears, opens, ends, commits,
+// order and tickets stay with the host. Nothing here clears, opens, ends, commits,
 // presents, waits, reads back or submits, and nothing allocates on the heap per frame.
 //
 // Contract (see atlas/design.md and atlas/implementation.md):

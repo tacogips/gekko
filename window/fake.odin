@@ -85,6 +85,8 @@ Fake :: struct {
 	exits:           int, // terminate requests that were allowed to end the process
 	visibility:      Visibility, // sampled for Hooks.visibility
 	visibility_samples: int,
+	cursor_shapes: [64]Cursor,
+	cursor_count: int,
 	reduced_motion:  bool, // scripted system setting
 	fail_clock:      bool,
 	clock_id:        int, // the live frame source, zero for none
@@ -271,6 +273,13 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 			f := fake_of(b)
 			f.visibility_samples += 1
 			return f.visibility
+		},
+		cursor = proc(b: ^Backend, w: ^Window, shape: Cursor) -> bool {
+			f := fake_of(b)
+			if f.cursor_count == len(f.cursor_shapes) {return false}
+			f.cursor_shapes[f.cursor_count] = shape
+			f.cursor_count += 1
+			return true
 		},
 		frame_clock = proc(b: ^Backend, w: ^Window, on: bool) -> bool {
 			f := fake_of(b)

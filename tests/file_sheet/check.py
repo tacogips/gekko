@@ -66,7 +66,7 @@ HOOKS = "-define:FILE_SHEET_TEST_HOOKS=true"
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 SCENARIOS = ["validation", "worker", "lifecycle", "responses", "owners", "setup_failures", "inline",
              "duplicates", "cancel_reentry", "parent_close", "urls", "exhaustion", "real_urls",
-             "real_observer"]
+             "real_observer", "prewarm"]
 # Process limits for child commands; behaviour deadlines live inside the fixtures.
 FIXTURE_TIMEOUT = 1800
 CONSUMER_TIMEOUT = 1800
@@ -122,7 +122,7 @@ FORBIDDEN_PACKAGES = ["window", "gpu", "metal", "ui", "bridge", "text", "ime", "
                       "scene_paint", "pasteboard", "surface", "atlas", "quad_store", "gputest", "layout"]
 HOOK_SYMBOLS = [b"test_install", b"test_close_block", b"Test_Counts", b"test_set_last_id", b"test_native_clear",
                 b"test_production", b"test_restore", b"FILE_SHEET_TEST_HOOKS"]
-PUBLIC_DECLS = ["MAX_PATH", "Options", "Reason", "Request", "Status", "begin", "cancel", "poll"]
+PUBLIC_DECLS = ["MAX_EXTENSIONS", "MAX_PATH", "Options", "Reason", "Request", "Status", "begin", "cancel", "discard_prewarmed", "poll", "prewarm"]
 # Binary names every public type or signature must avoid.
 LEAKS = ["rawptr", "^NS.", "NS.", "AK.", "MTL.", "cstring", "objc", "Id", "^", "context"]
 

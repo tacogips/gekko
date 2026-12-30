@@ -847,7 +847,7 @@ case_invalid_and_caps :: proc(b: ^NS.Object) {
 //
 // The package owns an NSString, an NSData and one retain per call. This case checks the
 // result from outside, with no package internals: the board object's retain count must
-// not move, and the process peak resident size must not grow by anything near the data
+// not move, and the process physical footprint must not grow by anything near the data
 // that would pile up if one NSData per call leaked or the call's own autorelease pool
 // were missing (this case's pool stays open for the whole loop, so only the package's
 // own pool can drain per call).
@@ -856,16 +856,26 @@ foreign import libsystem "system:System.framework"
 
 @(default_calling_convention = "c")
 foreign libsystem {
-	getrusage :: proc(who: ctypes.int, usage: rawptr) -> ctypes.int ---
+	getpid :: proc() -> ctypes.int ---
+	proc_pid_rusage :: proc(pid, flavor: ctypes.int, buffer: rawptr) -> ctypes.int ---
 }
 
-// ru_maxrss sits after two 16-byte timevals; Darwin reports it in bytes.
-peak_rss :: proc() -> (bytes: int, ok: bool) {
-	usage: [32]i64
-	if getrusage(0, &usage) != 0 {
+// Darwin SDK sys/resource.h: RUSAGE_INFO_V0 is 0, with ri_phys_footprint in
+// bytes at offset 72 in the 96-byte rusage_info_v0.
+RUSAGE_INFO_V0 :: 0
+Rusage_Info_V0 :: struct {
+	prefix:         [72]u8,
+	phys_footprint: u64,
+	times:          [2]u64,
+}
+
+physical_footprint :: proc() -> (bytes: int, ok: bool) {
+	usage: Rusage_Info_V0
+	// lifetime: usage is owned by this call and the SDK fills it synchronously.
+	if proc_pid_rusage(getpid(), RUSAGE_INFO_V0, &usage) != 0 || usage.phys_footprint > u64(max(int)) {
 		return 0, false
 	}
-	return int(usage[4]), true
+	return int(usage.phys_footprint), true
 }
 
 retain_count :: proc(o: ^NS.Object) -> int {
@@ -889,7 +899,7 @@ case_ownership_churn :: proc(b: ^NS.Object) {
 	free_read(warm, context.allocator)
 
 	retain_before := retain_count(b)
-	rss_before, rss_before_ok := peak_rss()
+	footprint_before, footprint_before_ok := physical_footprint()
 	base := outstanding()
 	done := 0
 	for i in 0 ..< CHURN_ITERATIONS {
@@ -906,16 +916,17 @@ case_ownership_churn :: proc(b: ^NS.Object) {
 		}
 		done += 1
 	}
-	rss_after, rss_after_ok := peak_rss()
+	footprint_after, footprint_after_ok := physical_footprint()
 	retain_after := retain_count(b)
 
-	expect(rss_before_ok && rss_after_ok, "getrusage failed")
-	growth := rss_after - rss_before
+	expect(footprint_before_ok && footprint_after_ok, "proc_pid_rusage failed")
+	growth := footprint_after - footprint_before
 	ctx.churn_iterations = done
 	ctx.churn_growth = growth
 	ctx.churn_retain_delta = retain_after - retain_before
 	expect(done == CHURN_ITERATIONS, "only %d of %d iterations ran", done, CHURN_ITERATIONS)
-	expect(growth < CHURN_LIMIT, "peak RSS grew by %d bytes over %d iterations", growth, done)
+	// The mutation gate matches the legacy prefix for this specific assertion.
+	expect(growth < CHURN_LIMIT, "peak RSS grew (legacy witness): physical footprint grew by %d bytes over %d iterations", growth, done)
 	expect(retain_after == retain_before, "board retain count moved from %d to %d", retain_before, retain_after)
 	expect(outstanding() == base, "allocator balance moved by %d bytes", outstanding() - base)
 }

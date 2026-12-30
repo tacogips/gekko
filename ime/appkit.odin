@@ -159,6 +159,7 @@ attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
 	if slot^ != nil {
 		return .View_Bound
 	}
+	if gate := gate_slot(view); gate != nil && gate^ != nil do s.gate = gate^^
 	slot^ = s
 	s.bound = true
 	s.view = view
@@ -183,6 +184,7 @@ detach :: proc(view: rawptr) -> Error {
 	slot^ = nil
 	s.bound = false
 	s.view = nil
+	s.gate = {}
 	return .None
 }
 
@@ -318,8 +320,9 @@ imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
 		interpret(self, event)
 		return
 	}
+	if !gate_permitted(s, .Command) do return
 	s.in_key_down = true
-	s.pins += 1
+	pin(s)
 	defer message_end(s)
 	saved := s.key
 	s.key = key_state_of(s, event)
@@ -457,7 +460,7 @@ query_session :: proc(view: rawptr) -> ^Session {
 	if s == nil || !s.inited {
 		return nil
 	}
-	s.pins += 1
+	pin(s)
 	if !query_permitted(s) {
 		query_end(s)
 		return nil
@@ -591,6 +594,7 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 	} else {
 		rc, act, ok = first_rect(s, to_range(r))
 	}
+	if ok && s.gate.clip != nil do rc, ok = s.gate.clip(s.gate.user, rc)
 	if !ok {
 		return {}
 	}
@@ -660,14 +664,14 @@ super_equivalent :: proc(self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 imp_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 	context = runtime.default_context()
 	s := bound_session(self)
-	if s != nil && s.inited && event != nil && s.route.equivalent != nil {
+	if s != nil && s.inited && event != nil && s.route.equivalent != nil && gate_permitted(s, .Command) {
 		window := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "window")
 		if window != nil && rawptr(intrinsics.objc_send(^NS.Object, window, "firstResponder")) == self {
 			if s.busy > 0 || s.delivering {
 				s.last = .Busy
 				return true
 			}
-			s.pins += 1
+			pin(s)
 			saved := s.key
 			s.key = key_state_of(s, event)
 			handled := s.route.equivalent(s.user, event, s.key)
@@ -693,6 +697,8 @@ native_action :: proc(self: rawptr, sel: NS.SEL, sender: rawptr, op: Edit_Op) {
 		if handled {
 			return
 		}
+	} else if gate_slot(self) != nil && (s == nil || !s.inited || !gate_permitted(s, .Command)) {
+		return
 	}
 	next := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "nextResponder")
 	if next != nil {

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40" viewBox="0 0 64 40">
+ <rect width="64" height="40" fill="white"/>
+ <path d="M 7 20 L 16 8 L 24 20" fill="none" stroke="#126093" stroke-width="5" stroke-linejoin="round" stroke-linecap="butt"/>
+ <path d="M 10 26 V 30 M 26 26 V 30" stroke="black" stroke-width="2" stroke-linecap="butt"/>
+ <path d="M 9 32 H 13 V 37 H 9 Z M 15 32 H 19 V 37 H 15 Z M 21 32 H 25 V 37 H 21 Z"/>
+ <g clip-path="url(#plot_clip)"><circle cx="48" cy="15" r="4" fill="#126093"/><circle cx="56" cy="22" r="4" fill="#126093"/></g>
+ <defs><clipPath id="plot_clip"><rect x="40" y="5" width="16" height="25"/></clipPath></defs>
+</svg>

@@ -40,7 +40,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -51,6 +50,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import owned_group  # noqa: E402
 TESTDIR = REPO / "tests" / "resident_window"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -188,15 +188,9 @@ class Harness:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            owned_group.sweep_group(proc.pid)
             out, err = proc.communicate()
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        owned_group.sweep_group(proc.pid)
         rc = proc.returncode
         out_s, err_s = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         with open(log, "w") as f:

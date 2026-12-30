@@ -77,6 +77,7 @@ UNIT_TESTS = [
     "geometry_startup_replay",
     "retained_independent_concurrent_worker_last_access",
     "retained_independent_concurrent_worker_gpu_error_discharge",
+    "unattended_facts_created_truth_table",
     "unattended_facts_truth_table", "unattended_facts_singleton_stays_strict",
     "unattended_facts_come_from_one_reading",
 ]
@@ -475,21 +476,25 @@ def gate_controls(h, files, binaries):
 
 
 # Mutation controls of the process facts: (name, file, anchor, replacement, tests that must fail).
-TABLE, STRICT, ONCE = UNIT_TESTS[-3:]
+CREATED, TABLE, STRICT, ONCE = FACT_TESTS = UNIT_TESTS[-4:]
 FACTS, OBSERVE = "unattended_facts.odin", "unattended_observe.odin"
 READ_ACTIVE = "\tf.active = intrinsics.objc_send"
 MUTATIONS = [
     ("pristine", FACTS, None, None, []),
-    ("exists", FACTS, "return f.exists && policy", "return policy", [TABLE]),
-    ("policy", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||", "policy := true ||", [TABLE]),
-    ("regular", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||",
-     "policy := f.policy == 0 || f.policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE]),
-    ("unknown", FACTS, "policy := f.policy == UNATTENDED_POLICY_ACCESSORY ||",
-     "policy := f.policy == -1 || f.policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE]),
-    ("active", FACTS, " && !f.active", "", [TABLE]),
-    ("running", FACTS, " && !f.running", "", [TABLE]),
-    ("key", FACTS, " && !f.key_window", "", [TABLE]),
-    ("visible", FACTS, " && f.visible_windows == 0", "", [TABLE, ONCE]),
+    ("exists", FACTS, "return f.exists && unattended_policy_inert(f.policy)", "return unattended_policy_inert(f.policy)", [TABLE]),
+    ("policy", FACTS, "return policy == UNATTENDED_POLICY_ACCESSORY ||", "return true ||", [TABLE, CREATED]),
+    ("regular", FACTS, "return policy == UNATTENDED_POLICY_ACCESSORY ||",
+     "return policy == 0 || policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE, CREATED]),
+    ("unknown", FACTS, "return policy == UNATTENDED_POLICY_ACCESSORY ||",
+     "return policy == -1 || policy == UNATTENDED_POLICY_ACCESSORY ||", [TABLE, CREATED]),
+    ("active", FACTS, " && !f.active", "", [TABLE, CREATED]),
+    ("running", FACTS, " && !f.running", "", [TABLE, CREATED]),
+    ("key", FACTS, " && !f.key_window", "", [TABLE, CREATED]),
+    ("visible", FACTS, " && f.visible_windows == 0", "", [TABLE, ONCE, CREATED]),
+    ("created-regular", FACTS, "return set_ok && unattended_facts_inert(f)",
+     "return set_ok && (unattended_facts_inert(f) || f.policy == 0)", [CREATED]),
+    ("created-set-failed", FACTS, "return set_ok && unattended_facts_inert(f)",
+     "return unattended_facts_inert(f)", [CREATED]),
     ("singleton", FACTS, "accessory      = f.policy == UNATTENDED_POLICY_ACCESSORY",
      "accessory      = f.policy >= UNATTENDED_POLICY_ACCESSORY", [STRICT]),
     ("reread", OBSERVE, READ_ACTIVE,
@@ -512,12 +517,12 @@ def mutation_control(h, mutation):
             raise Gate(f"control {name}: expected exactly one anchor in {rel}: {old!r}")
         target.write_text(source.replace(old, new))
     binary = window_test_binary(h, root, "checked", f"facts-{name}")
-    o, e = h.run(f"control-facts-{name}", gate_verdicts.selection_argv(binary, "window", [TABLE, STRICT, ONCE]),
+    o, e = h.run(f"control-facts-{name}", gate_verdicts.selection_argv(binary, "window", FACT_TESTS),
                  cwd=root, expect_fail=bool(failing))
     text = re.sub(r"\x1b\[[0-9;]*m", "", o + e)
     m = re.search(r"Finished (\d+) tests?", text)
-    if not m or int(m.group(1)) != 3:  # a compile error is a failed control
-        raise Gate(f"control {name}: the three tests did not run: {text[-300:]!r}")
+    if not m or int(m.group(1)) != len(FACT_TESTS):  # a compile error is a failed control
+        raise Gate(f"control {name}: the facts tests did not run: {text[-300:]!r}")
     seen = sorted(set(re.findall(r"window\.(unattended_facts_\w+)", text[m.end():])))
     if seen != sorted(failing):
         raise Gate(f"control {name}: failing tests {seen}, expected {sorted(failing)}")

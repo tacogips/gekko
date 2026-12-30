@@ -42,6 +42,7 @@ appkit_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	cursor       = ak_cursor,
 }
 
 // ---- resident variant ------------------------------------------------------------------
@@ -77,6 +78,7 @@ resident_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	cursor       = ak_cursor,
 	update       = ak_update,
 }
 
@@ -159,6 +161,7 @@ retained_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	cursor       = ak_cursor,
 }
 
 // Ordinary detach first (delegates off, tracking removed, delegate ivar nil),
@@ -334,20 +337,7 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		}
 		ns.view = view
 		bd_token_push(w, .Metal)
-		if w.config.capture_drawable {
-			intrinsics.objc_send(nil, view, "setFramebufferOnly:", bool(false))
-		}
-		when CAPTURE_NATIVE_TEST_HOOKS {
-			// Verify the native default on the actual view used by the probe.
-			if !w.config.capture_drawable && !bool(intrinsics.objc_send(bool, view, "framebufferOnly")) {
-				return false
-			}
-		}
-		view->setColorPixelFormat(gm.PIXEL_FORMAT)
-		view->setSampleCount(1)
-		view->setAutoResizeDrawable(true)
-		view->setPaused(true)
-		view->setEnableSetNeedsDisplay(true)
+		if !ak_view_setup(w, view) do return false
 		if candidate.surface == .Opaque && req.surface == .Opaque {
 			// Default opaque path: original class, direct content.
 			intrinsics.objc_send(nil, win, "setTitlebarAppearsTransparent:", candidate.transparent_titlebar)
@@ -500,6 +490,24 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 	return false
 }
 
+ak_view_setup :: proc(w: ^Window, view: ^MTK.View) -> bool {
+	if w.config.capture_drawable {
+		intrinsics.objc_send(nil, view, "setFramebufferOnly:", bool(false))
+	}
+	when CAPTURE_NATIVE_TEST_HOOKS {
+		// Verify the native default on the actual view used by the probe.
+		if !w.config.capture_drawable && !bool(intrinsics.objc_send(bool, view, "framebufferOnly")) {
+			return false
+		}
+	}
+	view->setColorPixelFormat(gm.PIXEL_FORMAT)
+	view->setSampleCount(1)
+	view->setAutoResizeDrawable(true)
+	view->setPaused(true)
+	view->setEnableSetNeedsDisplay(true)
+	return true
+}
+
 // Idempotent per slot; the core calls it at most once per acquired slot.
 ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 	ns := &w.native_state
@@ -540,6 +548,10 @@ ak_release :: proc(b: ^Backend, w: ^Window, slot: Slot) {
 				ns.window = nil
 			}
 		}
+		if root := w.side.native.container; root != nil {
+			root->release()
+			w.side.native.container = nil
+		}
 	case .Block:
 		if ns.gpu_block != nil {
 			ns.gpu_block->release()
@@ -571,6 +583,7 @@ ak_quiesce :: proc(b: ^Backend, w: ^Window) {
 
 // Delegates off, tracking removed, backlinks cleared; the view is unbound at release.
 ak_detach :: proc(b: ^Backend, w: ^Window) {
+	ak_cursor_unwatch(w)
 	ak_quit_detach(w)
 	if !w.config.unattended {
 		ak_motion_observe(w, false)
@@ -771,6 +784,7 @@ ak_health_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	window_health_tick(w)
 	bd_health_recheck(w)
 	window_visibility_poll(w, true)
+	window_cursor_poll(w)
 	window_motion_poll(w)
 	window_frame_clock_sync(w)
 }

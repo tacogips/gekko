@@ -39,6 +39,13 @@ metal. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only
 import alone does not justify moving the rendering code.
 
+The `text_panes` package owns native view identity, focus, composition
+handover and visible geometry for several editing areas. It uses the gate
+in `ime` and has no dependency on the window, UI, bridge, accessibility,
+pasteboard or text-field packages. The host keeps the group at a stable
+address, arranges service after callbacks and destroys the group before
+releasing the root view.
+
 Run `mise run verify:packages` to check package boundaries. For individual checks use the following commands.
 
 ```sh
@@ -95,12 +102,18 @@ fixture, submission lifecycle, timestamps and completed pixel readback.
 Keep each fixture and resource at a stable address until release. Run
 `mise run test:gputest` for the lifecycle model, proofs and native checks.
 Its image helpers (render, read back, compare, describe) return RGBA bytes and
-text, so consumers need no readback code of their own.
+text, so consumers need no readback code of their own. Use `gputest/frame` for
+a windowless Clear frame with a private color target and optional RGBA capture.
 
 Rectangle and segment arithmetic lives in ui/areas.odin, which imports only
 base:intrinsics and accepts the consumer's own float rectangle types. Panel
 records live in shapes, which never imports ui. Run
 `mise run verify:draw-helpers`.
+
+The `surface` package uses `gpu` and `metal` to composite a borrowed target into
+an open frame. Its portable `surface/placement` package imports only `core:math`
+and decides edge snapping, clip intersection and whether to scale the source.
+The Lean row driver and offscreen tests exercise the same placement procedures.
 
 The region_blur package depends only on gpu, metal and surface. Putting it
 in scene_paint would force text, bridge and window on every consumer. The
@@ -117,6 +130,15 @@ size plan, PNG stream check) lives in image_codec/container, which imports no
 Apple framework. image_codec/texture is the only bridge to a Metal texture. It
 looks framework keys up with dlsym, so it can be linked beside packages that
 still declare them. Run `mise run verify:image-codec`.
+
+`image_codec/svg` adds AppKit vector rasterization and returns the same owned
+codec image. The portable `image_codec/svg/markup` package validates the input,
+bounds and expands document-local references, checks inline PNG and JPEG
+containers, and bounds pattern work. Its `inspect` report is also available
+through `image_codec/svg`. The native decoder checks the embedded rasters
+before passing the rewritten drawing to AppKit. Neither package imports GPU,
+window, UI or text code. The raster codec has no dependency on SVG or AppKit.
+Run `mise run verify:svg-image` and `mise run verify:nested-svg`.
 
 The popup package imports only core:math and depends on no other Gekko package.
 It does not use ui or window: hosts without a ui.Window also need it, and its
@@ -137,6 +159,16 @@ a public package, tests included, may import the Raven runner: Odin compiles the
 test files of imported packages in a consumer's `odin test`, and a consumer with
 its own copy would get a duplicate package. Keep model replays in `main`
 packages. Run `mise run verify:consumer-gaps`.
+
+The portable accessibility/nodes package owns canvas slots, coordinate
+transforms, visible sibling order and the action queue. The AppKit accessibility
+package owns native identities and notifications and preserves NSTextInputClient
+conformance without importing ime.
+
+The window package owns AppKit pinch and secondary and middle mouse dispatch,
+cursor decisions, and application and restoration of native cursor shapes. It
+copies cursor regions in top-left logical points into the window. Docked side
+views and replacement sessions share the window package and its renderer API.
 
 text.Font resolves one Core Text font for many lines, and text.fit breaks plain
 text with it. image_codec takes a caller-given orientation through

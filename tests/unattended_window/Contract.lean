@@ -86,6 +86,18 @@ theorem single_running_is_nested (accessory active key visible : Bool) :
     single true accessory active true key visible = 3 := by
   simp [single]
 
+def inertPolicy (policy : Int) : Bool := decide (policy = 1 ∨ policy = 2)
+
+def created (setOk exists_ : Bool) (policy : Int) (active running key visible : Bool) : Bool :=
+  setOk && exists_ && inertPolicy policy && !active && !running && !key && !visible
+
+theorem created_requires_success_and_inertia (setOk exists_ : Bool) (policy : Int)
+    (active running key visible : Bool) :
+    created setOk exists_ policy active running key visible = true ↔
+      setOk = true ∧ exists_ = true ∧ (policy = 1 ∨ policy = 2) ∧
+      active = false ∧ running = false ∧ key = false ∧ visible = false := by
+  simp [created, inertPolicy, Bool.and_eq_true, and_assoc]
+
 /-! ## Release barrier -/
 
 def allowed (draining active outstanding : Bool) : Bool :=

@@ -121,3 +121,24 @@ unattended_facts_come_from_one_reading :: proc(t: ^testing.T) {
 	testing.expect(t, len(unattended_facts_text(small[:], f)) <= len(small))
 	testing.expect_value(t, unattended_facts_of(nil), Unattended_Process_Facts{})
 }
+
+@(test)
+unattended_facts_created_truth_table :: proc(t: ^testing.T) {
+	rows, accepted := 0, 0
+	for set_ok in ([]bool{false, true}) {
+		for policy in ([]int{-1, 0, 1, 2, 3}) {
+			for bits in 0 ..< 16 {
+				f := Unattended_Process_Facts{exists = true, policy = policy, active = bits & 1 != 0,
+					running = bits & 2 != 0, key_window = bits & 4 != 0, visible_windows = int(bits >> 3)}
+				rows += 1
+				got := unattended_created_ok(set_ok, f)
+				if got {accepted += 1}
+				want := set_ok && (policy == 1 || policy == 2) && bits == 0
+				testing.expectf(t, got == want, "set_ok=%v row %v: %v", set_ok, f, got)
+			}
+		}
+	}
+	testing.expect_value(t, rows, 160)
+	testing.expect_value(t, accepted, 2)
+	testing.expect(t, !unattended_created_ok(true, {}))
+}

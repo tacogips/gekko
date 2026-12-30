@@ -106,6 +106,9 @@ check_bytes :: proc(encoded: []u8, options: Options, limits: Limits) -> (scan: c
 	if !container.pixels_ok(scan.width, scan.height, limits.axis, limits.pixels) {
 		return {}, .Too_Large
 	}
+	if scan.coded > 4 * limits.pixels {
+		return {}, .Too_Large
+	}
 	return scan, .None
 }
 
@@ -262,6 +265,10 @@ type_name :: proc(format: container.Format) -> string {
 		return "com.compuserve.gif"
 	case .TIFF:
 		return "public.tiff"
+	case .BMP:
+		return "com.microsoft.bmp"
+	case .AVIF:
+		return "public.avif"
 	case .Unknown:
 	}
 	return ""
@@ -372,8 +379,23 @@ decode_frame :: proc(s: ^Session, options: Options, limits: Limits, allocator: r
 		allocator = allocator,
 	}
 	hook_prefill(data)
+	avif := s.info.format == .AVIF
+	unwritten := [4]u8{255, 255, 255, 0}
+	if avif {
+		for at := 0; at < len(data); at += 4 {
+			copy(data[at:at+4], unwritten[:])
+		}
+	}
 	// From here the caller releases `image` on error.
 	draw_frame(&image, frame, orientation, tw, th, fw == u64(tw) && fh == u64(th)) or_return
+
+	if avif {
+		for at := 0; at < len(data); at += 4 {
+			if string(data[at:at+4]) == string(unwritten[:]) {
+				return image, .Malformed
+			}
+		}
+	}
 
 	if cancelled(options.cancel, .After_Draw) {
 		return image, .Cancelled

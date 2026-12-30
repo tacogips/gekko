@@ -181,18 +181,25 @@ bd_subviews :: proc(v: Id) -> (first, second: Id, n: int) {
 bd_hit_reaches_view :: proc(w: ^Window) -> bool {
 	ns := &w.native_state
 	root: Id = Id(ns.view)
-	if ns.plan_surface != .Opaque {
-		root = ns.root
-	}
+	if container := side_native_root(w); container != nil do root = container
 	if root == nil || ns.view == nil {return false}
 	bounds := intrinsics.objc_send(NS.Rect, root, "bounds")
 	if bounds.size.width <= 0 || bounds.size.height <= 0 {return false}
 	pt := NS.Point{NS.Float(f64(bounds.size.width) / 2), NS.Float(f64(bounds.size.height) / 2)}
+	if w.side.layout.fits {
+		l := w.side.layout
+		lef, wid := l.content.x, l.content.w
+		if w.side.config.overlay {
+			if w.side.config.edge == .Right {wid = l.divider.x} else {lef = l.divider.x + l.divider.w; wid -= lef}
+		}
+		if wid <= 0 do return true // overlay can leave no uncovered content point
+		pt.x = NS.Float(lef + wid / 2)
+	}
 	sup := intrinsics.objc_send(Id, root, "superview")
 	if sup == nil {return false}
 	in_super := intrinsics.objc_send(NS.Point, root, "convertPoint:toView:", pt, sup)
 	hit := intrinsics.objc_send(Id, root, "hitTest:", in_super)
-	return hit == Id(ns.view)
+	return hit == Id(ns.view) || hit != nil && (w.side.opened || w.side.pane != nil || w.text_subviews) && intrinsics.objc_send(bool, hit, "isDescendantOf:", ns.view)
 }
 
 // Verifies the live hierarchy and properties for an effective appearance.
@@ -221,14 +228,24 @@ bd_verify :: proc(w: ^Window, eff: Appearance) -> bool {
 	}
 	if !bd_hit_reaches_view(w) {return false}
 	content := intrinsics.objc_send(Id, win, "contentView")
+	extra := 0
+	if p := w.side.pane; p != nil && p.side.native.divider != nil {
+		root := side_native_root(w)
+		if intrinsics.objc_send(Id, p.side.native.divider, "superview") != root ||
+		   intrinsics.objc_send(Id, p.native_state.view, "superview") != root {return false}
+		extra = 2
+	}
 	if ns.plan_surface == .Opaque {
-		if content != Id(ns.view) {return false}
+		if root := w.side.native.container; root != nil {
+			first, _, n := bd_subviews(root)
+			if content != root || first != Id(ns.view) || n != 1 + extra do return false
+		} else if content != Id(ns.view) {return false}
 	} else {
 		if content != ns.root {return false}
 		if intrinsics.objc_send(Id, ns.view, "superview") != ns.root {return false}
 		first, second, n := bd_subviews(ns.root)
 		if ns.plan_surface == .Blurred {
-			if n != 2 || first != ns.effect || second != Id(ns.view) {return false}
+			if n != 2 + extra || first != ns.effect || second != Id(ns.view) {return false}
 			if ns.effect == nil {return false}
 			if eff.surface == .Blurred {
 				if bool(intrinsics.objc_send(bool, ns.effect, "isHidden")) {return false}
@@ -239,7 +256,7 @@ bd_verify :: proc(w: ^Window, eff: Appearance) -> bool {
 				if !bool(intrinsics.objc_send(bool, ns.effect, "isHidden")) {return false}
 			}
 		} else {
-			if n != 1 || first != Id(ns.view) {return false}
+			if n != 1 + extra || first != Id(ns.view) {return false}
 		}
 	}
 	return true
@@ -267,7 +284,7 @@ bd_live_fail :: proc(w: ^Window) {
 // and layer replacement coalesce into one Waiting-aware invalidation.
 bd_recheck_ex :: proc(w: ^Window, changed: ^bool) -> bool {
 	if changed != nil {changed^ = false}
-	if w == nil || !w.appearance.valid {return true}
+	if w == nil || !w.appearance.valid || w.side.host != nil {return true}
 	ns := &w.native_state
 	if ns.in_appearance {return true}
 	ns.in_appearance = true

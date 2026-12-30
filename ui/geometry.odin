@@ -21,7 +21,7 @@ Rect :: struct {
 // How a command tests containment, for BOTH its own rect and every clip
 // boundary (including the viewport).
 //   Ordinary  [min, max) on each axis (GPUI Bounds::contains)
-//   Overlay   [min, max] on each axis (Bukko OverlayRect::contains_point)
+//   Overlay   [min, max] on each axis
 Hit_Mode :: enum u8 {
 	Ordinary,
 	Overlay,
@@ -61,8 +61,8 @@ rect_valid :: proc "contextless" (r: Rect) -> bool {
 	return r.width >= 0 && r.height >= 0
 }
 
-// Endpoint pair of a valid rect (f32 sums, Bukko rounding). ok is false for an
-// invalid rect.
+// Endpoint pair of a valid rect. Each maximum is rounded by the f32 sum.
+// ok is false for an invalid rect.
 rect_bounds :: proc "contextless" (r: Rect) -> (b: Bounds, ok: bool) {
 	if !rect_valid(r) {
 		return {}, false
@@ -100,7 +100,7 @@ rect_contains :: proc "contextless" (r: Rect, p: Point) -> bool {
 	return ok && bounds_contains(b, p, .Ordinary)
 }
 
-// Bukko overlay containment: all four edges inclusive.
+// Overlay containment includes all four edges.
 overlay_contains :: proc "contextless" (r: Rect, p: Point) -> bool {
 	b, ok := rect_bounds(r)
 	return ok && bounds_contains(b, p, .Overlay)
