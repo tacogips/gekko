@@ -14,7 +14,7 @@ native objects. Gates, in order (missing evidence is a failure, never a skip):
   hygiene   every status selector site is reachable only from registered-only procedures; the
             detached procedures, the facade entry and the non-test consumer contain no desktop,
             process, environment or private-API call; required Lean theorems; no absolute paths
-  lean      `bin/raven lean prove` with its axiom audit
+  lean      source theorem inventory and handoff to verify:formal
   quint     typecheck, directed traces with independent final-state expectations, seeded random
             traces with the `safe` invariant
   builds    the package tests, the replay and the non-test consumer in each selected mode (debug; speed only in the release check),
@@ -57,6 +57,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 TESTS = REPO / "tests" / "unattended_status_item"
 PKG = REPO / "status_item"
@@ -286,15 +287,8 @@ def gate_hygiene(h):
 
 def gate_lean(h):
     source = TESTS / "Contract.lean"
-    before = source.read_bytes()
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/unattended_status_item/Contract.lean"])
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
-    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
-    if not m or int(m.group(2)) < n_thm:
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    if source.read_bytes() != before:
-        raise Gate("Contract.lean changed during proof")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(source)
+    print("proofs of tests/unattended_status_item/Contract.lean: verify:formal", flush=True)
 
 
 def load_trace(path):
@@ -516,6 +510,9 @@ def gate_consumer(h):
         h.coverage[f"consumer_{mode}"] = int(m.group(1))
 
 
+REP_ANCHOR = "img := make_pair_image(f.images, g.space)"
+
+
 def gate_compile_only(h):
     """Compile, never run: the whole package test binary (ordinary live status-item controls included),
     the example, and the staged-source compatibility of status_item/check.py."""
@@ -531,11 +528,9 @@ def gate_compile_only(h):
     # The staged native sources of status_item/check.py (state, native, native_test, facade) must
     # still compile with the host change, pristine and with its unique second-representation anchor
     # mutated. Compile only: the live controls are never run by this gate.
-    anchor = "img := make_pair_image(f.images, g.space)"
     native = (PKG / "native.odin").read_text()
-    if native.count(anchor) != 1:
-        raise Gate(f"the staged mutation anchor occurs {native.count(anchor)} times, required exactly once")
-    for case, text in (("pristine", native), ("mutant", native.replace(anchor, "img := make_image(f.images.one, g.space)"))):
+
+    def compile_staged(case, text):
         root = h.evidence / "staged" / case
         shutil.copytree(PKG / "state", root / "status_item" / "state", ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("native_test.odin", "status_item.odin"):
@@ -543,6 +538,11 @@ def gate_compile_only(h):
         (root / "status_item" / "native.odin").write_text(text)
         h.run(f"compile-staged-{case}", ["odin", "build", root / "status_item", "-build-mode:test", "-vet",
                                          *MODES["debug"], *MEM, f"-out:{h.bin}/staged-{case}"])
+
+    compile_staged("pristine", native)
+    fault_controls.gate("verify:unattended-status-item", h.coverage["consumer_debug"], [
+        fault_controls.Anchor("second representation", "status_item/native.odin", REP_ANCHOR),
+    ], lambda: compile_staged("mutant", native.replace(REP_ANCHOR, "img := make_image(f.images.one, g.space)")), root=REPO)
 
 
 def main():

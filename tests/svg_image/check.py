@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check SVG pictures and patterns against Lean, flat drawings, and targeted mutations."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,8 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes
 import raven_output
 import gate_verdicts
@@ -82,7 +83,7 @@ class Check:
     def run(self, label, args, expected=0, env=None):
         args = list(map(str, args))
         log = self.evidence / f"{label}.log"
-        with shared_build.SLOTS, log.open("w") as stream:
+        with log.open("w") as stream:
             stream.write(f"$ {shlex.join(args)}\n")
             stream.flush()
             try:
@@ -114,9 +115,7 @@ class Check:
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
         proof = f"{MARKUP}/Picture.lean"
         raven = raven_output.RAVEN
-        result = self.run("lean-prove", [raven, "lean", "prove", proof], env=env)
-        if not re.search(r"axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", result):
-            raise gate_verdicts.Reject("missing Lean axiom audit")
+        print(f"proofs of {proof}: verify:formal", flush=True)
         self.run("lean-olean", [raven, "lean", "olean", proof], env=env)
         # Resolve the pinned compiler explicitly. An Elan binary can precede mise on PATH.
         result = self.run("lean-rows", ["sh", "-eu", "-c", 'lean=$(mise which lean); exec "$lean" "$@"',
@@ -180,16 +179,17 @@ class Check:
 
 
 def batch(jobs):
-    errors = []
-    with ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
-        futures = [pool.submit(func, *args) for func, args in jobs]
-        for future in futures:
-            try:
-                future.result()
-            except Exception as error:
-                errors.append(str(error))
-    if errors:
-        raise gate_verdicts.Reject("\n".join(errors))
+    def run(function, args):
+        try:
+            function(*args)
+        except Exception as error:
+            return str(error)
+        return None
+
+    errors = check_runner.parallel([(function.__name__, lambda function=function, args=args: run(function, args))
+                                    for function, args in jobs])
+    if any(error is not None for error in errors):
+        raise gate_verdicts.Reject("\n".join(error for error in errors if error is not None))
 
 
 def main():
@@ -208,7 +208,13 @@ def main():
             check.prove()
             batch([(check.tests, (f"{package.replace('/', '-')}-{mode}", REPO, package, mode, names))
                    for mode in modes for package, (_, names) in TESTS.items()])
-            batch([(check.mutation, (spec, mode)) for mode in modes for spec in MUTANTS])
+            batch([(check.mutation, (spec, mode)) for mode in modes for spec in MUTANTS if spec[2] is None])
+            anchors = [fault_controls.Anchor(label, path, old)
+                       for label, _, path, edits, *_ in MUTANTS for old, _ in edits]
+            fault_controls.gate("verify:svg-image", sum(len(names) for _, names in TESTS.values()), anchors,
+                                lambda: batch([(check.mutation, (spec, mode))
+                                               for mode in modes for spec in MUTANTS if spec[2] is not None]),
+                                root=REPO)
         status = 0
     except KeyboardInterrupt:
         failure = "interrupted"

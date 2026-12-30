@@ -31,6 +31,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -90,6 +91,12 @@ def prod_test(label):
                 f'-out:{out_bin}'])
 
 
+LEAN_VECTOR_ANCHOR = 'bytes 1 2 3'
+
+ODIN_VECTOR_ANCHOR = 'checked_bytes(1, 2, 3), i64(384)'
+
+DIRECTED_ANCHOR = 'slots.nth(0).ph == 2'
+
 def control_lean():
     work = SCRATCH / 'lean'
     work.mkdir(parents=True, exist_ok=True)
@@ -125,11 +132,15 @@ def control_lean():
     code, out = prod_test('original')
     require(code == 0, 'production vector test failed', out)
 
+    return source, original, prod
+
+
+def vector_mutations(source, original, prod):
     # On-disk Lean mutation: one vector input changes (bytes 1 2 3 ->
     # bytes 1 1 3, i.e. 384 -> 256), #eval is re-run, and the exact named
     # index discrepancy is required.
-    require('bytes 1 2 3' in original, 'lean mutation anchor missing')
-    source.write_text(original.replace('bytes 1 2 3', 'bytes 1 1 3', 1))
+    require(LEAN_VECTOR_ANCHOR in original, 'lean mutation anchor missing')
+    source.write_text(original.replace(LEAN_VECTOR_ANCHOR, 'bytes 1 1 3', 1))
     mutated = lean_vectors(source, 'lean-mutant')
     found = vector_mismatch(EXPECTED_VECTORS, mutated)
     require(found == 'LEAN_VECTOR_MISMATCH index=1 expected=384 actual=256',
@@ -144,7 +155,7 @@ def control_lean():
     # test, then pass again after the scratch copy is restored.
     test_file = prod / 'projected' / 'projected_test.odin'
     test_text = test_file.read_text()
-    anchor = 'checked_bytes(1, 2, 3), i64(384)'
+    anchor = ODIN_VECTOR_ANCHOR
     require(anchor in test_text, 'production mutation anchor missing')
     test_file.write_text(test_text.replace(anchor, 'checked_bytes(1, 2, 3), i64(385)', 1))
     code, out = prod_test('mutant')
@@ -179,9 +190,13 @@ def control_directed():
     require(code == 0, 'directed quint test failed', out)
     require_witnesses(out, 'original')
 
+    return source, original, run_directed, require_witnesses
+
+
+def directed_mutation(source, original, run_directed, require_witnesses):
     # Mutate one directed expectation (cancelPendingTest's phase check):
     # quint test must fail naming that exact witness.
-    anchor = 'slots.nth(0).ph == 2'
+    anchor = DIRECTED_ANCHOR
     require(anchor in original, 'directed mutation anchor missing')
     source.write_text(original.replace(anchor, 'slots.nth(0).ph == 3', 1))
     code, out = run_directed('quint-directed-mutant')
@@ -266,10 +281,19 @@ def main():
     SCRATCH = Path(sys.argv[1]).resolve()
     SCRATCH.mkdir(parents=True, exist_ok=True)
     LOGS = SCRATCH / 'logs'
-    control_lean()
-    control_directed()
+    vectors = control_lean()
+    directed = control_directed()
     control_replay()
     control_pixels()
+    def mutations():
+        vector_mutations(*vectors)
+        directed_mutation(*directed)
+
+    fault_controls.gate("verify:projected-pass", len(EXPECTED_VECTORS), [
+        fault_controls.Anchor("lean vector anchor", 'projected/proofs/Projected.lean', LEAN_VECTOR_ANCHOR, 1),
+        fault_controls.Anchor("odin vector anchor", 'projected/projected_test.odin', ODIN_VECTOR_ANCHOR, 1),
+        fault_controls.Anchor("directed anchor", 'projected/lifetime.qnt', DIRECTED_ANCHOR, 1),
+    ], mutations, root=ROOT)
     print('PROJECTED_CONTROLS_OK')
     return 0
 

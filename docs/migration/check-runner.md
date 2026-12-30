@@ -12,13 +12,18 @@ mise run check -- verify:popup     # selected tasks and what they need
 mise run check -- --affected       # what would run and which input changed; runs nothing
 mise run check -- --force          # ignore recorded passes
 ODIN_CHECK_RELEASE=1 mise run check -- --all --force    # release check: suite plus `extra`, nothing reused
+ODIN_CHECK_CONTROLS=1 mise run check -- verify:popup
+mise run test:controls             # full suite with deliberate faults
 mise run check -- --jobs 3
 python3 -B scripts/check_runner.py inputs verify:popup    # the derived inputs of one task
+python3 -B scripts/check_runner.py times LOG              # task budget for a mise test log
 ```
 
-`mise run test` is unchanged and is the plain path without reuse. Exit status: 0 all passed or
-reused; 1 a task failed, timed out, was blocked or stopped; 2 bad arguments, config or task
-definition; 128+n stopped by signal n. Logs and `summary.json` are in `check-runner/<run>/` below the Odin build directory.
+`mise run test` runs the suite without the runner's pass store. The runner exits 0 when the
+tasks and time budget pass. It exits 1 on a failed, timed-out, blocked or stopped task, or on an
+unexplained over-budget ordinary task. Invalid arguments, configuration or task definitions
+give exit 2. Signal n gives exit 128+n. Logs and `summary.json` are in `check-runner/<run>/` below
+the Odin build directory.
 
 ## Behaviour
 
@@ -37,13 +42,20 @@ definition; 128+n stopped by signal n. Logs and `summary.json` are in `check-run
 * `ODIN_CHECK_RELEASE=1` also compiles optimized builds. The runner passes it to every task, so it
   is part of each key and a default pass is never a release pass. Unset and empty are the same; any
   other value exits 2 before a task starts.
+* `ODIN_CHECK_CONTROLS=1` requests deliberate faults. It also enters each key. Release includes
+  controls automatically and uses the same release key when both flags are set.
+* `task_limit_seconds` checks each task actually run. A task at the limit passes. The runner records
+  elapsed time, the before and after load averages, swap and any written reason in `summary.json`.
+  An over-budget pass remains available for reuse. Controls and release runs report overruns
+  without failing on time. For a plain mise run, `times LOG` prints overruns and recorded lock waits.
+  It exits 2 if the log contains no task timings.
 
 ## Config
 
 Top level: `project` (name in the shared store), `suite` (task whose `depends` are the suite),
 `extra` (added by `--all`), `producers` (tasks that leave files every dependant uses; never reused),
 `containers` (directory names that, written in a script, do not mean their whole tree),
-`timeout_minutes`, `store_gib`.
+`timeout_minutes`, `store_gib`, and optional positive integer `task_limit_seconds`.
 
 Per task, `[tasks."name"]`:
 
@@ -53,7 +65,8 @@ Per task, `[tasks."name"]`:
 | `reads` | more inputs; `["."]` is the whole tree and runs without the sandbox |
 | `ignore` | words in scripts that are not paths. It cannot cause a false reuse: reading an ignored file kills the task |
 | `after` | order only |
-| `timeout_minutes`, `pass_env` | limit; caller variables passed through |
+| `timeout_minutes`, `pass_env` | process timeout and caller variables passed through |
+| `slow_reason` | Non-empty explanation for a task exceeding the elapsed-time budget |
 
 ## Helper for check scripts
 
@@ -65,6 +78,14 @@ check_runner.parallel([(label, callable), ...])         # results in job order
 with check_runner.exclusive("screen"): ...
 ```
 
+* `parallel` uses the shared machine slots for every extra child. Its default width is the slot
+  count. The first job stays on the calling thread so it can own signals. Resource waits of at
+  least one second are printed by `exclusive`. A worker that needs a
+  named resource must acquire it itself when its caller runs workers in parallel.
+* `fault_controls.gate(task, real, anchors, body)` requires a completed real test count and checks
+  exact source anchors before it decides whether to run the fault body. Bad-input rejections are
+  ordinary tests. Changing a mutation site or the check that detects it calls for a run with
+  `ODIN_CHECK_CONTROLS=1`.
 * A copied (mutated) source passes `scratch=DIR`; without it the helper raises. It never reads or
   writes the store. So does a build whose own flags are under test.
 * `run_tests` requires exactly the named tests to have run; a wrong or repeated name fails.
@@ -84,7 +105,7 @@ with check_runner.exclusive("screen"): ...
    comment saying who reads it. In Gekko this was needed for tree scans
    (`darwin_imports.py .`), control copies that link every top directory, and one Lean model above
    its verifier.
-4. `ODIN_CHECK_RELEASE` needs no setting; do not list it in `pass_env`.
+4. The runner handles `ODIN_CHECK_RELEASE` and `ODIN_CHECK_CONTROLS` directly. Leave both out of `pass_env`.
 5. Move slow scripts to the helper: thread-safe command log, one unmodified copy and binary per
    gate for all controls, `-tests:` instead of `ODIN_TEST_NAMES`, `parallel` for independent parts.
 
@@ -120,11 +141,11 @@ is not scanned.
 
 ## Gekko adoption
 
-Gates using the helper: popup, layout, scene_paint, status_item, atlas, quad_store. Each builds one
-unmodified copy for all its controls and runs independent parts concurrently. Control counts are
-still asserted (12 popup, 11 scene_paint, 9 status_item, and the `MUTANTS` lists). Popup's coverage
-manifest is equal to one from before the change; the other five were not compared with a base
-manifest. `gputest` now takes the trace directory that `quint simulate` reports.
+Popup, layout, scene paint, status item, atlas and quad store use the shared compile or
+parallel helpers. When controls are enabled, popup runs 10 source controls and 2 input
+tests, scene paint runs 9 source controls and 2 input tests, and status item runs 8 source
+controls and one input test. The input tests also run with controls disabled. `gputest` reads
+the trace directory that `quint simulate` reports.
 
 Tasks on the whole tree rerun after any change, including to `check-runner.toml`:
 `test:scene-paint` (an unknown Odin collection in `bench/quads`), `verify:consumer-gaps`,
@@ -159,21 +180,21 @@ tasks, plus the whole-tree tasks.
 window was not key and the application not active. It was not run outside the runner, because that
 check needs focus. The other `extra` tasks were not run.
 
-## True repeats (proposals only; nothing removed)
+## Repeated work
 
-| Repeat | Evidence | Proposal |
+| Repeat | Evidence | Status |
 |---|---|---|
-| `verify:window-text` ran all of `test:text` again | `.riela/workflows/caret-boundaries/verify.py` | done: it depends on `test:text`; `test` lists both directly in one dependency graph, so it runs once, and `verify:window-text` waits for the other checks |
-| `check_media.py` runs the `prove` and `verify` stages, which repeat the Lean and Quint checks, for six workflows | `scripts/check_media.py` | second stage checks the contract stamp only (done for `caret-boundaries`: the stamp names the design files and tools) |
+| `verify:window-text` ran all of `test:text` again | `.riela/workflows/caret-boundaries/verify.py` | `test:text` is a dependency and runs once. Window fixture native checks take the screen lock. |
+| `check_media.py` runs the `prove` and `verify` stages, which repeat the Lean and Quint checks, for six workflows | `scripts/check_media.py` | The suite passes `formal=False` for both stages. They preserve the contract stamp and native checks. Riela runs the proofs through the default entry point. |
 | `test_media_gate.py` runs in two suite tasks | `mise.toml`, `verify:projected-pass` and `verify:window-text` | keep one |
-| Gates run `lean prove` then `lean olean` on the same file | `popup/check.py`, `layout/check.py` | first confirm that `olean` does the same audit |
+| Gates run `lean prove` then `lean olean` on the same file | `popup/check.py`, `layout/check.py` | The drivers compile oleans and compare results. `verify:formal` supplies the axiom audit. |
 
 ## Verification
 
 Raven exhaustively checks `safe` and `progress` in `tests/check_runner/locks.qnt`
 through `mise run verify:formal`. Run `mise run verify:check-runner` for the
-lock model's refutation control, 45 tests on small repositories and with the
-real compiler, and 15 mutation controls.
+53 tests on small repositories and with the real compiler. Set `ODIN_CHECK_CONTROLS=1`
+to include 18 runner mutants and the progress refutation.
 
 The runner allows reads from configured tool directories such as `bin` when a
 task produces those tools or depends on a producer. Layout reference archives in Raven's output directory

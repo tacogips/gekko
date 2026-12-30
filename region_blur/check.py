@@ -27,6 +27,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import check_runner
+import fault_controls
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -104,8 +106,7 @@ class Harness:
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            with shared_build.SLOTS:
-                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
@@ -170,11 +171,8 @@ def gate_proof(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "region_blur/Plan.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print(f"proofs of region_blur/Plan.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "region_blur/Plan.lean")
     h.run("lean-olean", ["bin/raven", "lean", "olean", "region_blur/Plan.lean"], env=env)
     rows = lean_dir / "rows.txt"
     h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "region_blur/PlanDriver.lean"],
@@ -194,7 +192,7 @@ def replay_count(out, expected, label):
 
 def gate_quint(h):
     spec = "region_blur/lifetime.qnt"
-    h.run("quint-check", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", spec, "--backend", "rust", "--out-itf",
@@ -321,53 +319,63 @@ def device(name):
     return ("tests/region_blur", name)
 
 
-def gate_controls(h, rows, replay, directed):
-    shader = "region_blur/region_blur.metal"
-    main = "region_blur/region_blur.odin"
-    control(h, rows, "wrapped-reads", device("edge_clamp"), [(
-        shader,
+BLUR_SHADER = "region_blur/region_blur.metal"
+BLUR_SOURCE = "region_blur/region_blur.odin"
+MUTANTS = (
+    ("wrapped-reads", device("edge_clamp"), [(
+        BLUR_SHADER,
         "    return tex.read(uint2(clamp(p, int2(0), c.source.xy - 1)));",
         "    return tex.read(uint2(((p % c.source.xy) + c.source.xy) % c.source.xy));",
-    )], "oracle mismatch edge clamp")
-    control(h, rows, "source-over-blend", device("radius_zero_exact"), [
-        (main, "att->setDestinationRGBBlendFactor(.OneMinusSource1Color)",
+    )], "oracle mismatch edge clamp"),
+    ("source-over-blend", device("radius_zero_exact"), [
+        (BLUR_SOURCE, "att->setDestinationRGBBlendFactor(.OneMinusSource1Color)",
          "att->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)"),
-        (main, "att->setDestinationAlphaBlendFactor(.OneMinusSource1Alpha)",
+        (BLUR_SOURCE, "att->setDestinationAlphaBlendFactor(.OneMinusSource1Alpha)",
          "att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)"),
-    ], "radius zero changed")
-    control(h, rows, "shifted-upsample", device("oracle_factor_edges"), [(
-        shader,
+    ], "radius zero changed"),
+    ("shifted-upsample", device("oracle_factor_edges"), [(
+        BLUR_SHADER,
         "    float2 u = in.position.xy / float(c.source.z) - 0.5;",
         "    float2 u = in.position.xy / float(c.source.z);",
-    )], "oracle mismatch factor edge")
-    control(h, rows, "straight-tint", device("tint_opacity"), [(
-        main,
+    )], "oracle mismatch factor edge"),
+    ("straight-tint", device("tint_opacity"), [(
+        BLUR_SOURCE,
         "c.tint = {r.tint.r * a, r.tint.g * a, r.tint.b * a, a}",
         "c.tint = {r.tint.r, r.tint.g, r.tint.b, a}",
-    )], "tint radius")
-    control(h, rows, "ignored-tickets", device("in_flight_growth"), [(
-        main,
+    )], "tint radius"),
+    ("ignored-tickets", device("in_flight_growth"), [(
+        BLUR_SOURCE,
         "\tif lifetime.close(&b.ledger) == .Busy {\n\t\treturn .Busy\n\t}\n",
         "",
-    )], "Busy")
-    control(h, rows, "ignored-serial", device("stale_and_foreign"), [(
+    )], "Busy"),
+    ("ignored-serial", device("stale_and_foreign"), [(
         "surface/source.odin", " || t.serial != s.serial", "",
-    )], "resized: got None")
+    )], "resized: got None"),
+)
 
+def gate_controls(h, rows):
+    for case in MUTANTS:
+        control(h, rows, *case)
+    if len(h.coverage["controls"]) != 6:
+        raise Gate(f"expected 6 source controls, ran {h.coverage['controls']}")
+
+
+def input_tests(h, rows, replay, directed):
     # Delete one Lean row from a copy: the same test fails naming the key.
     key = "axis e=64 f=4 h=13 x0=0 x1=1"
-    root = mutation_copy(h, "missing-lean-row")
+    root = h.evidence / "mut" / "missing-lean-row"
+    root.mkdir()
     plan = ("region_blur", "plan_rows")
-    check_test_log(named_test(h, root, "control-row-baseline", plan, rows, False), 1, "control-row-baseline")
+    check_test_log(named_test(h, REPO, "control-row-baseline", plan, rows, False), 1, "control-row-baseline")
     lines = Path(rows).read_text().splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith(f"ROW {key} |")]
     if len(kept) != len(lines) - 1:
         raise Gate("control missing-lean-row: the row was not found exactly once")
     cut = root / "rows.txt"
     cut.write_text("".join(kept))
-    log = named_test(h, root, "control-row-mutant", plan, cut, True)
+    log = named_test(h, REPO, "control-row-mutant", plan, cut, True)
     expect_mutant_failure("missing-lean-row", log, f'missing plan key "{key}"')
-    h.coverage["controls"].append("missing-lean-row")
+    h.coverage.setdefault("input_tests", []).append("missing-lean-row")
 
     # Change one outstanding set in a copied trace: replay names the step and field.
     cdir = h.evidence / "mut" / "corrupt-trace"
@@ -382,9 +390,9 @@ def gate_controls(h, rows, replay, directed):
     out = h.run("control-trace-mutant", [replay, cdir / "mutated.itf.json"], expect_fail=True)
     if f"step {step} " not in out or "field outstanding" not in out:
         raise Gate("control corrupt-trace: the replay did not name the step and field")
-    h.coverage["controls"].append("corrupt-trace")
-    if len(h.coverage["controls"]) != 8:
-        raise Gate(f"expected 8 controls, ran {h.coverage['controls']}")
+    h.coverage.setdefault("input_tests", []).append("corrupt-trace")
+    if len(h.coverage["input_tests"]) != 2:
+        raise Gate(f"expected 2 input tests, ran {h.coverage['input_tests']}")
 
 
 def pinned_sources():
@@ -405,7 +413,11 @@ def main():
         rows = gate_proof(h)
         replay, directed = gate_quint(h)
         gate_tests(h, rows)
-        gate_controls(h, rows, replay, directed)
+        input_tests(h, rows, replay, directed)
+        fault_controls.gate("verify:region-blur", h.coverage["test-region_blur-" + MODES[0]],
+                            [fault_controls.Anchor(name, rel, old) for name, _, edits, _ in MUTANTS
+                             for rel, old, _ in edits],
+                            lambda: gate_controls(h, rows), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

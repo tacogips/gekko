@@ -5,6 +5,9 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from contextlib import nullcontext
+
+from check_runner import exclusive
 from raven_workflow import active_home
 
 
@@ -33,7 +36,9 @@ def main():
         print(path, flush=True)
         with path.open("w") as log:
             try:
-                verify(base, log, stage == "prove", **extra)
+                lock = exclusive("screen") if name == "window-fixture" and stage == "verify" else nullcontext()
+                with lock:
+                    verify(base, log, stage == "prove", formal=False, **extra)
             except Exception as error:
                 print("FAIL", error, file=log)
                 raise

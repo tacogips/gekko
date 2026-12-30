@@ -12,8 +12,7 @@ nonzero if any check failed, was skipped or produced a missing or malformed trac
 
 Checks, in order:
   frozen-models        window/geometry/{Geometry.lean,geometry.qnt} are unmodified
-  lean-prove           bin/raven lean prove window/geometry/Geometry.lean
-  quint-check          bin/raven quint check window/geometry/geometry.qnt
+  formal               verify:formal owns the geometry proof and model check
   itf:<name>           quint test exports the four startup traces and the race and failure
                        scripts, each with its full exact ops
   window-tests         the focused geometry_startup_* window tests and the replay pass
@@ -35,6 +34,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import fault_controls
 import gate_verdicts  # noqa: E402
 import owned_group  # noqa: E402
 
@@ -489,21 +489,21 @@ def main():
     else:
         report("raven-cli", True)
     check_frozen()
-    if RAVEN.is_file():
-        rc, out, log = run("lean-prove", [RAVEN, "lean", "prove", LEAN_FILE])
-        report("lean-prove", rc == 0, f"exit {rc}, log {rel(log)}")
-        rc, out, log = run("quint-check", [RAVEN, "quint", "check", QNT_FILE])
-        report("quint-check", rc == 0, f"exit {rc}, log {rel(log)}")
-    else:
-        report("lean-prove", False, "no raven CLI")
-        report("quint-check", False, "no raven CLI")
+    print(f"proofs of {LEAN_FILE}: verify:formal", flush=True)
+    print(f"proofs of {QNT_FILE}: verify:formal", flush=True)
     rows_file = export_traces(state["run_dir"] / "traces")
     pristine = Pristine(state["run_dir"] / "bin")
     check_window_tests(rows_file, pristine)
-    for cid, relfile, old, new, test in CONTROLS:
-        run_control(cid, relfile, old, new, test, rows_file, state["run_dir"] / "controls", pristine)
+    def controls():
+        for cid, relfile, old, new, test in CONTROLS:
+            run_control(cid, relfile, old, new, test, rows_file, state["run_dir"] / "controls", pristine)
+        return 3 * len(CONTROLS)
+
+    detected = fault_controls.gate("verify:unattended-window", sum(ok for _, ok, _ in results),
+                                   [fault_controls.Anchor(name, rel, old) for name, rel, old, *_ in CONTROLS],
+                                   controls, root=REPO)
     failed = [n for n, ok, _ in results if not ok]
-    expected = 3 + 1 + len(TRACES) + 1 + len(TRACES) + 3 * len(CONTROLS)
+    expected = 1 + 1 + len(TRACES) + 1 + len(TRACES) + (detected or 0)
     if len(results) != expected:
         print(f"FAIL check-count: {len(results)} results, expected {expected}")
         failed.append("check-count")

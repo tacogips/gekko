@@ -124,7 +124,7 @@ def run(log, command, required=None, pinned=None, **extra):
     return result.stdout
 
 
-def verify(base, log, prove, text_tested=False):
+def verify(base, log, prove, text_tested=False, *, formal=True):
     """`prove` runs the proof and boundary check and records them. Otherwise that record is
     required and reused; `text_tested` says the caller's task already ran `test:text`."""
     stamp = base / 'caret-boundaries-contract.json'
@@ -149,9 +149,12 @@ def verify(base, log, prove, text_tested=False):
     raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
     if prove:
-        run(log, [raven, 'lean', 'prove', source],
-            r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b', pinned=env)
-        run(log, [raven, 'quint', 'check', PKG+'/boundary.qnt'], pinned=env)
+        if formal:
+            run(log, [raven, 'lean', 'prove', source],
+                r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b', pinned=env)
+            run(log, [raven, 'quint', 'check', PKG+'/boundary.qnt'], pinned=env)
+        else:
+            print('proofs left to verify:formal', file=log, flush=True)
         unchanged(before, snapshot(ROOT, INPUTS))
         same_evidence(inputs, env)
         tmp = out / 'contract.json'

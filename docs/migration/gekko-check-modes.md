@@ -317,3 +317,9 @@ None. This slice needs no primitive. `scripts/check_modes.py`, most of `tests/ch
   benchmark part was then run directly and passed; the mutation controls of that gate did not run.
 - Open, also at the base commit: two tests in `pixel_buffer/pass/test_stages.py` fail.
 - Not run: the release form of every changed script, except `test:shapes`.
+
+## Fault controls
+
+The controls slice extends the mode check with opt-in fault controls, source anchor
+validation, shared machine slots, and a task time budget. See the
+[controls design](controls-gekko.md) and [runner usage](check-runner.md).

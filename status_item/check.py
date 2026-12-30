@@ -10,8 +10,7 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
 
   tools and hygiene            versions, reviewed imports, forbidden dependencies, required
                                theorem and test names, package-private seams
-  Lean                         `bin/raven lean prove` (axiom audit, warnings fatal), the
-                               published olean, then the executable Lean oracle on a common corpus
+  Lean                         warnings-as-errors olean compilation and the executable Lean oracle on a common corpus
   oracle                       the Odin driver of the PRODUCTION state decisions, compared
                                exactly with Lean in each selected mode
   builds and closures          dependency closures with deps.py through a `-vet` forwarding
@@ -48,6 +47,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import fault_controls
+import gate_verdicts
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
@@ -895,17 +896,11 @@ def gate_lean(h, rows):
     corpus.write_text(corpus_text(rows))
     source, evalsrc = PKG / "Contract.lean", PKG / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    prove_olean = lean_dir / "prove-olean"
-    prove_olean.mkdir()
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "status_item/Contract.lean"],
-                     env=dict(h.env, RAVEN_LEAN_OLEAN=str(prove_olean)))
-    text = out + err
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
-    if not m or int(m.group(2)) < len(REQUIRED_THEOREMS):
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    if re.search(r"(?i)\bwarning\b", text):
-        raise Gate("Lean proof compiled with warnings")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print(f"proofs of status_item/Contract.lean: verify:formal", flush=True)
+    count = gate_verdicts.theorem_count(source)
+    if count < len(REQUIRED_THEOREMS):
+        raise Gate("too few theorem declarations")
+    h.coverage["lean_theorems"] = count
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
@@ -1314,12 +1309,20 @@ def replace_once(path, old, new):
     Path(path).write_text(text.replace(old, new))
 
 
+STALE_ANCHOR = "!s.live || s.lifetime != t.lifetime || s.revision != t.revision"
+LEAN_ANCHOR = "theorem publish_serial_gt (s : Slot) : s.serial < (publish s).serial := by\n  show s.serial < s.serial + 1"
+ORACLE_ANCHOR = "if route.kind != .Action || route.id == 0 {"
+TOOLTIP_ANCHOR = "MAX_TOOLTIP :: 16384 //"
+ABORT_QUEUE_ANCHOR = "\tc^ = Candidate{valid = true, update = true, slot = h.slot, lifetime = s.lifetime, revision = s.serial + 1, plan = c.plan}"
+SECOND_REP_ANCHOR = "img := make_pair_image(f.images, g.space)"
+
+
 def control_lean(h):
     root = h.run_dir / "controls" / "lean"
     (root / "status_item").mkdir(parents=True)
     target = root / "status_item" / "Contract.lean"
     shutil.copyfile(PKG / "Contract.lean", target)
-    replace_once(target, "theorem publish_serial_gt (s : Slot) : s.serial < (publish s).serial := by\n  show s.serial < s.serial + 1",
+    replace_once(target, LEAN_ANCHOR,
                  "theorem publish_serial_gt (s : Slot) : (publish s).serial < s.serial := by\n  show s.serial + 1 < s.serial")
     lines = target.read_text().splitlines()
     line_no = next(i for i, ln in enumerate(lines, 1) if ln.startswith("theorem publish_serial_gt"))
@@ -1352,7 +1355,7 @@ def control_oracle(h, corpus, lean_lines):
     if base_lines and base_lines[-1] == "":
         base_lines.pop()
     compare_lines("control-oracle-baseline", base_lines, lean_lines)
-    replace_once(state, "if route.kind != .Action || route.id == 0 {", "if route.kind != .Action {")
+    replace_once(state, ORACLE_ANCHOR, "if route.kind != .Action {")
     h.run("control-oracle-build-mutant", odin_build(root / "status_item" / "oracle", "debug", exe, dep))
     out, _ = h.run("control-oracle-run-mutant", [exe, corpus])
     got = out.split("\n")
@@ -1381,7 +1384,7 @@ def control_itf(h, traces):
     out, err = h.run("control-itf-post-state", [h.replay_exe, path], expect_fail=True)
     if h.last()["exit"] != 1 or f"field res: expected {wrong} actual 16" not in out + err or f"step {idx}" not in out + err:
         raise Gate(f"control itf: the replay did not name field res at step {idx}")
-    h.coverage["controls"].append("itf-post-state")
+    h.coverage.setdefault("input_tests", []).append("itf-post-state")
 
 
 def control_stale(h, traces):
@@ -1413,7 +1416,7 @@ def control_stale(h, traces):
     out, _ = h.run("control-stale-replay-baseline", [pristine, routes])
     if "REPLAY traces=1" not in out:
         raise Gate("control stale: the pristine staged replay did not pass the routes trace")
-    replace_once(guard, "!s.live || s.lifetime != t.lifetime || s.revision != t.revision",
+    replace_once(guard, STALE_ANCHOR,
                  "!s.live || s.lifetime != t.lifetime")
     if sha256(guard) == digest_before:
         raise Gate("control stale: the staged guard file did not change")
@@ -1510,7 +1513,7 @@ def control_tooltip(h):
                                ["-define:ODIN_TEST_INLINE=false"]))
     check_test_log(out + err, h.coverage["state_tests"], f"control-{case}-baseline")
     assert_staged(dep, root, case)
-    mutate_once(root, digests, "state/state.odin", "MAX_TOOLTIP :: 16384 //", "MAX_TOOLTIP :: 16385 //", case)
+    mutate_once(root, digests, "state/state.odin", TOOLTIP_ANCHOR, "MAX_TOOLTIP :: 16385 //", case)
     mutant = fresh(root / "mutant")
     dep = Path(str(mutant) + ".deps.json")
     out, err = h.run(f"control-{case}-mutant",
@@ -1545,7 +1548,7 @@ def control_abort_queue(h, traces):
         raise Gate(f"control {case}: the pristine staged replay did not pass the media trace")
     # A successful prepare discards the pending events before the commit decision.
     mutate_once(root, digests, "state/state.odin",
-                "\tc^ = Candidate{valid = true, update = true, slot = h.slot, lifetime = s.lifetime, revision = s.serial + 1, plan = c.plan}",
+                ABORT_QUEUE_ANCHOR,
                 "\tslot_clear_events(s)\n\tc^ = Candidate{valid = true, update = true, slot = h.slot, lifetime = s.lifetime, revision = s.serial + 1, plan = c.plan}",
                 case)
     mutant = build("mutant")
@@ -1573,7 +1576,7 @@ def control_second_rep(h):
     with check_runner.exclusive("screen"):
         out, err = h.run(f"control-{case}-baseline", [pristine, select], timeout=NATIVE_TIMEOUT)
     check_test_log(out + err, 1, f"control-{case}-baseline")
-    mutate_once(root, digests, "native.odin", "img := make_pair_image(f.images, g.space)", "img := make_image(f.images.one, g.space)", case)
+    mutate_once(root, digests, "native.odin", SECOND_REP_ANCHOR, "img := make_image(f.images.one, g.space)", case)
     mutant = build("mutant")
     with check_runner.exclusive("screen"):
         out, err = h.run(f"control-{case}-mutant", [mutant, select], expect_fail=True, timeout=NATIVE_TIMEOUT)
@@ -1589,6 +1592,15 @@ def control_second_rep(h):
     h.coverage["controls"].append(case)
 
 
+MEDIA_MUTANTS = (
+    ("media-pair-geometry",
+          "if u64(p.two.width) != 2 * u64(p.one.width) || u64(p.two.height) != 2 * u64(p.one.height) {",
+          "if u64(p.two.width) != 2 * u64(p.one.width) {", 3),
+    ("media-late-row-debit", "if !cost_ok || !debit(remaining, cost) {",
+          "if !cost_ok || !debit(remaining, cost * 0) {", 15),
+)
+
+
 def gate_controls(h, corpus, lean_lines, traces):
     def media(case, old, new, group):
         return case, lambda: control_oracle_media(h, corpus, lean_lines, case, old, new, group)
@@ -1596,14 +1608,9 @@ def gate_controls(h, corpus, lean_lines, traces):
     jobs = [
         ("lean-false-theorem", lambda: control_lean(h)),
         ("oracle-decision-flip", lambda: control_oracle(h, corpus, lean_lines)),
-        ("itf-post-state", lambda: control_itf(h, traces)),
         ("stale-token-guard", lambda: control_stale(h, traces)),
         # Media single-change controls, each after its staged pristine success on identical inputs.
-        media("media-pair-geometry",
-              "if u64(p.two.width) != 2 * u64(p.one.width) || u64(p.two.height) != 2 * u64(p.one.height) {",
-              "if u64(p.two.width) != 2 * u64(p.one.width) {", 3),
-        media("media-late-row-debit", "if !cost_ok || !debit(remaining, cost) {",
-              "if !cost_ok || !debit(remaining, cost * 0) {", 15),
+        *[media(*case) for case in MEDIA_MUTANTS],
         ("media-tooltip-limit", lambda: control_tooltip(h)),
         ("media-abort-loses-queue", lambda: control_abort_queue(h, traces)),
         ("media-second-rep", lambda: control_second_rep(h)),
@@ -1613,8 +1620,8 @@ def gate_controls(h, corpus, lean_lines, traces):
     order = [name for name, _ in jobs]
     ran = h.coverage["controls"]
     h.coverage["controls"] = sorted(ran, key=lambda name: order.index(name) if name in order else len(order))
-    if len(ran) != 9:
-        raise Gate(f"expected nine negative controls, ran {h.coverage['controls']}")
+    if len(ran) != 8:
+        raise Gate(f"expected eight source controls, ran {h.coverage['controls']}")
 
 
 def main():
@@ -1639,7 +1646,19 @@ def main():
             [("lean", lean_and_oracle), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))])
         check_runner.parallel([("tests", lambda: gate_tests(h)), ("example", lambda: gate_example(h)),
                                ("replay", lambda: gate_replay(h, traces))])
-        gate_controls(h, corpus, lean_lines, traces)  # every baseline passed before and per control
+        control_itf(h, traces)
+        anchors = [
+            fault_controls.Anchor("stale-token-guard", "status_item/state/state.odin", STALE_ANCHOR),
+            fault_controls.Anchor("lean-false-theorem", "status_item/Contract.lean", LEAN_ANCHOR),
+            fault_controls.Anchor("oracle-decision-flip", "status_item/state/state.odin", ORACLE_ANCHOR),
+            fault_controls.Anchor("media-tooltip-limit", "status_item/state/state.odin", TOOLTIP_ANCHOR),
+            fault_controls.Anchor("media-abort-loses-queue", "status_item/state/state.odin", ABORT_QUEUE_ANCHOR),
+            fault_controls.Anchor("media-second-rep", "status_item/native.odin", SECOND_REP_ANCHOR),
+            *[fault_controls.Anchor(name, "status_item/state/state.odin", old)
+              for name, old, _, _ in MEDIA_MUTANTS],
+        ]
+        fault_controls.gate("test:status-item", h.coverage["state_tests"], anchors,
+                            lambda: gate_controls(h, corpus, lean_lines, traces), root=REPO)
         for rel, digest in pinned.items():
             p = REPO / rel
             if not p.is_file() or sha256(p) != digest:

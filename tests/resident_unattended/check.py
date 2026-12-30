@@ -14,7 +14,7 @@ Gates, in order (missing evidence is a failure, never a skip):
   unit       the windowless resident-unattended tests of the window package (each selected mode, with
              allocator leak and invalid-free checks): scope exhaustion in Idle and Live at both bounds,
              refusals, quarantine, late clean close, recovery
-  lean       `bin/raven lean prove` with its axiom audit
+  lean       source theorem inventory and handoff to verify:formal
   quint      typecheck, directed witnesses with independent expectations, seeded random traces
   replay     Quint ITF rows replayed through the SHIPPED driver on the fake backend, every column compared
   native     the public consumer in fresh processes, each selected mode, MTL_DEBUG_LAYER=1: never-visible
@@ -54,6 +54,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 TESTS = REPO / "tests" / "resident_unattended"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -304,15 +305,8 @@ def gate_unit(h):
 
 def gate_lean(h):
     source = TESTS / "Contract.lean"
-    before = source.read_bytes()
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/resident_unattended/Contract.lean"])
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
-    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
-    if not m or int(m.group(2)) < n_thm:
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    if source.read_bytes() != before:
-        raise Gate("Contract.lean changed during proof")
-    h.notes["lean_theorems"] = int(m.group(2))
+    print("proofs of tests/resident_unattended/Contract.lean: verify:formal", flush=True)
+    h.notes["lean_theorems"] = gate_verdicts.theorem_count(source)
 
 
 def load_trace(path):
@@ -741,7 +735,40 @@ def control_mutation(h, case, rel, old, new, trace, row, field, named):
     h.note(f"ok   control-{case}: pristine pass, mutant mismatch at {trace} row {row} field {field}, restored pass")
 
 
-def gate_controls(h, files, named, outputs):
+LEAN_ANCHOR = 'expired 30000000000 turns = true'
+PRODUCTION_MUTANTS = (
+    ('admission', 'window/resident_unattended.odin',
+     'return !req.config.unattended || unattended_config_failure(req.config, false) != .None',
+     'return unattended_config_failure(req.config, false) != .None',
+     'refuse', 1, 'ph'),
+    ('progress', 'window/resident_driver.odin',
+     'rdu_decide(d.u.latch, .Close_Gate, .Live, rdu_stalled(d), .None)',
+     'rdu_decide(d.u.latch, .Close_Gate, .Live, false, .None)',
+     'lateClose', 2, 'wf'),
+    ('retirement', 'window/resident_driver.odin',
+     'if s.depth == 0 && s.ph == .Draining && s.det && s.out == 0 {',
+     'if s.depth == 0 && s.ph == .Draining && s.det && s.out >= 0 {',
+     'quarantine', 4, 'ph'),
+)
+
+
+def gate_controls(h, named):
+    # false Lean theorem
+    ctl = h.evidence / "controls" / "lean"
+    ctl.mkdir(parents=True)
+    badlean = ctl / "Contract.lean"
+    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "expired_at_ns_limit",
+                                                 LEAN_ANCHOR,
+                                                 "expired 30000000000 turns = false")
+    badlean.write_text(mutated_lean)
+    out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(badlean))],
+                     expect_fail=True)
+    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(badlean), mutated_lean, "expired_at_ns_limit")
+    for case in PRODUCTION_MUTANTS:
+        control_mutation(h, *case, named)
+
+
+def input_tests(h, files, named, outputs):
     # adversarial witness changes on the passing native output
     total = 0
     for sc in ("sequence", "recover"):
@@ -750,17 +777,8 @@ def gate_controls(h, files, named, outputs):
         raise Gate(f"witness controls: only {total} adversarial changes were exercised")
     h.notes["witness_controls"] = total
     h.note(f"ok   witness-controls {total} adversarial changes rejected with their specific codes")
-    # false Lean theorem
-    ctl = h.evidence / "controls" / "lean"
+    ctl = h.evidence / "controls" / "input"
     ctl.mkdir(parents=True)
-    badlean = ctl / "Contract.lean"
-    mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "expired_at_ns_limit",
-                                                 "expired 30000000000 turns = true",
-                                                 "expired 30000000000 turns = false")
-    badlean.write_text(mutated_lean)
-    out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(badlean))],
-                     expect_fail=True)
-    gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(badlean), mutated_lean, "expired_at_ns_limit")
     # one flipped ITF column must fail at its row and field
     exe = h.bin / "replay-checked"
     src = files["lateFinish"]
@@ -777,19 +795,6 @@ def gate_controls(h, files, named, outputs):
     if not m or (int(m.group(2)), m.group(4)) != (row, "hc"):
         raise Gate(f"control: the flipped column was not rejected at row {row} field hc: {err[-300:]!r}")
     h.note(f"ok   control-flipped-column failed at row {row} field hc")
-    # staged production mutations: admission, progress, retirement
-    control_mutation(h, "admission", "window/resident_unattended.odin",
-                     "return !req.config.unattended || unattended_config_failure(req.config, false) != .None",
-                     "return unattended_config_failure(req.config, false) != .None",
-                     "refuse", 1, "ph", named)
-    control_mutation(h, "progress", "window/resident_driver.odin",
-                     "rdu_decide(d.u.latch, .Close_Gate, .Live, rdu_stalled(d), .None)",
-                     "rdu_decide(d.u.latch, .Close_Gate, .Live, false, .None)",
-                     "lateClose", 2, "wf", named)
-    control_mutation(h, "retirement", "window/resident_driver.odin",
-                     "if s.depth == 0 && s.ph == .Draining && s.det && s.out == 0 {",
-                     "if s.depth == 0 && s.ph == .Draining && s.det && s.out >= 0 {",
-                     "quarantine", 4, "ph", named)
     # the test-only symbols are unreachable from a consumer
     probe = h.evidence / "controls" / "private"
     probe.mkdir(parents=True)
@@ -821,8 +826,12 @@ def main():
         named = copy_traces(h, files, rand)
         gate_replay(h, named)
         outputs = gate_native(h)
-        gate_controls(h, files, named, outputs)
-    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+        input_tests(h, files, named, outputs)
+        fault_controls.gate('verify:resident-unattended', len(named), [
+            fault_controls.Anchor("lean_anchor", "tests/resident_unattended/Contract.lean", LEAN_ANCHOR, 1),
+            *[fault_controls.Anchor(label, rel, old) for label, rel, old, *_ in PRODUCTION_MUTANTS],
+        ], lambda: gate_controls(h, named), root=REPO)
+    except (Gate, fault_controls.AnchorError, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run the window tests, unattended consumer and behavioral mutation controls."""
 
-import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,8 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes
 import raven_output
 import gate_verdicts
@@ -134,10 +135,12 @@ def main():
         env = dict(os.environ, TMPDIR=tmp, TMP=tmp, TEMP=tmp, MTL_DEBUG_LAYER="1")
         for mode in modes:
             baseline(out, env, mode)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as workers:
-            jobs = [workers.submit(control, out, env, modes[0], spec) for spec in CONTROLS]
-            for job in jobs:
-                job.result()
+        fault_controls.gate("verify:gekko-side", len(TESTS),
+                            [fault_controls.Anchor(name, "window/" + path, old)
+                             for name, path, old, *_ in CONTROLS],
+                            lambda: check_runner.parallel([
+                                (spec[0], lambda spec=spec: control(out, env, modes[0], spec))
+                                for spec in CONTROLS]), root=REPO)
     print("GEKKO SIDE CHECK PASS")
     return 0
 

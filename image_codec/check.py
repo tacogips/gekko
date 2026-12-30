@@ -14,7 +14,6 @@ Evidence (logs, binaries, rows, mutation copies, manifest.json) stays in a uniqu
 `image-codec-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -32,6 +31,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import check_runner
+import fault_controls
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -42,7 +43,6 @@ _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
 import raven_output
 MODES = check_modes.modes()
-JOBS = shared_build.WIDTH
 HOOKS = "-define:IMAGE_CODEC_TEST_HOOKS=true"
 MEMORY = [
     "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -112,8 +112,7 @@ class Harness:
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            with shared_build.SLOTS:
-                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             out = done.stdout.decode("utf-8", "replace")
             err = done.stderr.decode("utf-8", "replace")
@@ -133,11 +132,7 @@ class Harness:
         return combined
 
     def parallel(self, jobs):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
-            futures = [pool.submit(job) for job in jobs]
-            concurrent.futures.wait(futures)
-        for future in futures:
-            future.result()
+        return check_runner.parallel([(str(index), job) for index, job in enumerate(jobs)])
 
     def finish(self, error):
         manifest = {"overall_exit": 0 if error is None else 1, "error": error, "started": self.started,
@@ -206,11 +201,8 @@ def gate_proof(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "image_codec/Plan.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print(f"proofs of image_codec/Plan.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "image_codec/Plan.lean")
     h.run("lean-olean", ["bin/raven", "lean", "olean", "image_codec/Plan.lean"], env=env)
     rows = lean_dir / "rows.txt"
     h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "image_codec/PlanDriver.lean"],
@@ -307,7 +299,7 @@ def named_test(h, root, label, test, rows, expect_fail):
     env = dict(h.env, IMAGE_CODEC_PLAN_ORACLE=str(rows))
     package, name = test
     prefix = "gekko_image_container" if package == CONTAINER else "image_codec_tests"
-    binary = test_binary(h, root, package, "none", label, [HOOKS])
+    binary = test_binary(h, root, package, "none", label, [HOOKS] if package != CONTAINER else [])
     argv = gate_verdicts.selection_argv(binary, prefix, [name])
     log = h.run(label, argv, env=env, expect_fail=expect_fail)
     gate_verdicts.tests_ran(log, [name])
@@ -335,52 +327,54 @@ def missing_row_control(h, rows):
     # Delete one Lean row from a copy: the same test fails naming the key.
     case, key = "missing-lean-row", "range len=100 at=101 n=1"
     plan = (CONTAINER, "plan_rows")
-    root = mutation_copy(h, case)
-    check_test_log(named_test(h, root, "control-row-baseline", plan, rows, False), 1, "control-row-baseline")
+    root = h.evidence / "mut" / case
+    root.mkdir()
+    check_test_log(named_test(h, REPO, "control-row-baseline", plan, rows, False), 1, "control-row-baseline")
     lines = Path(rows).read_text().splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith(f"ROW {key} |")]
     if len(kept) != len(lines) - 1:
         raise Gate(f"control {case}: the row was not found exactly once")
     cut = root / "rows.txt"
     cut.write_text("".join(kept))
-    log = named_test(h, root, "control-row-mutant", plan, cut, True)
+    log = named_test(h, REPO, "control-row-mutant", plan, cut, True)
     expect_mutant_failure(case, log, f'missing plan key "{key}"')
-    h.coverage.setdefault("controls", []).append(case)
+    h.coverage["input_tests"] = [case]
 
 
 def native(name):
     return (NATIVE, name)
 
 
+decode = "image_codec/decode_darwin.odin"
+six = "\tcase 6:\n\t\treturn {0, -1, 1, 0, 0, w}\n"
+seven = "\tcase 7:\n\t\treturn {0, 1, 1, 0, 0, 0}\n"
+eight = "\tcase 8:\n\t\treturn {0, 1, -1, 0, h, 0}\n"
+MUTANTS = [
+    ("multiply-blend", native("copy_blend"), decode,
+     "CG.BlendMode.Copy", "CG.BlendMode.Multiply", "copy blend"),
+    ("swapped-rotation", native("orientation_table"), decode,
+     six + seven + eight,
+     six.replace("{0, -1, 1, 0, 0, w}", "{0, 1, -1, 0, h, 0}") + seven
+     + eight.replace("{0, 1, -1, 0, h, 0}", "{0, -1, 1, 0, 0, w}"), "orientation 6"),
+    ("accept-truncated", native("truncated_is_not_success"), "image_codec/container/scan.odin",
+     "if !have(b, pos + 8, int(n) + 4) {\n\t\t\treturn {}, .Truncated",
+     "if !have(b, pos + 8, int(n) + 4) {\n\t\t\treturn s, .None", "truncated png"),
+    ("late-limit", native("limits_before_native"), decode,
+     "if !container.pixels_ok(scan.width, scan.height, limits.axis, limits.pixels) {\n\t\treturn {}, .Too_Large\n\t}",
+     "", "native before limit"),
+    ("leaked-frame", native("faults_everywhere"), decode,
+     "defer release(rawptr(frame)) // frame", "", "live objects"),
+    ("linear-space", native("colour_conversion"), "image_codec/native_darwin.odin",
+     "CG.ColorSpaceSRGB", "CG.ColorSpaceLinearSRGB", "colour"),
+]
+
+
 def gate_controls(h, rows):
-    decode = "image_codec/decode_darwin.odin"
-    six = "\tcase 6:\n\t\treturn {0, -1, 1, 0, 0, w}\n"
-    seven = "\tcase 7:\n\t\treturn {0, 1, 1, 0, 0, 0}\n"
-    eight = "\tcase 8:\n\t\treturn {0, 1, -1, 0, h, 0}\n"
-    cases = [
-        ("multiply-blend", native("copy_blend"), decode,
-         "CG.BlendMode.Copy", "CG.BlendMode.Multiply", "copy blend"),
-        ("swapped-rotation", native("orientation_table"), decode,
-         six + seven + eight,
-         six.replace("{0, -1, 1, 0, 0, w}", "{0, 1, -1, 0, h, 0}") + seven
-         + eight.replace("{0, 1, -1, 0, h, 0}", "{0, -1, 1, 0, 0, w}"), "orientation 6"),
-        ("accept-truncated", native("truncated_is_not_success"), "image_codec/container/scan.odin",
-         "if !have(b, pos + 8, int(n) + 4) {\n\t\t\treturn {}, .Truncated",
-         "if !have(b, pos + 8, int(n) + 4) {\n\t\t\treturn s, .None", "truncated png"),
-        ("late-limit", native("limits_before_native"), decode,
-         "if !container.pixels_ok(scan.width, scan.height, limits.axis, limits.pixels) {\n\t\treturn {}, .Too_Large\n\t}",
-         "", "native before limit"),
-        ("leaked-frame", native("faults_everywhere"), decode,
-         "defer release(rawptr(frame)) // frame", "", "live objects"),
-        ("linear-space", native("colour_conversion"), "image_codec/native_darwin.odin",
-         "CG.ColorSpaceSRGB", "CG.ColorSpaceLinearSRGB", "colour"),
-    ]
-    jobs = [lambda c=c: control(h, rows, *c) for c in cases]
-    jobs.append(lambda: missing_row_control(h, rows))
+    jobs = [lambda c=c: control(h, rows, *c) for c in MUTANTS]
     h.parallel(jobs)
     h.coverage["controls"].sort()
-    if len(h.coverage["controls"]) != 7:
-        raise Gate(f"expected 7 controls, ran {h.coverage['controls']}")
+    if len(h.coverage["controls"]) != 6:
+        raise Gate(f"expected 6 controls, ran {h.coverage['controls']}")
 
 
 def pinned_sources():
@@ -400,7 +394,10 @@ def main():
         gate_hygiene(h)
         rows = gate_proof(h)
         gate_tests(h, rows)
-        gate_controls(h, rows)
+        missing_row_control(h, rows)
+        fault_controls.gate("verify:image-codec", sum(h.coverage[key] for key in h.coverage if key.startswith("test-")),
+                            [fault_controls.Anchor(name, rel, old) for name, _, rel, old, *_ in MUTANTS],
+                            lambda: gate_controls(h, rows), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

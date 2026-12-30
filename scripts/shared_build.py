@@ -1,4 +1,4 @@
-"""Load limits and compile reuse shared by the check drivers.
+"""Compile reuse shared by the check drivers.
 
 A compile is reused only when the flags and every source file it can read are byte equal, so a
 mutated copy always gets its own binary and an unchanged copy gets the one already built.
@@ -10,9 +10,7 @@ import re
 import threading
 from pathlib import Path
 
-WIDTH = 2  # live children of one driver, across all of its nested pools
 CHILD_SECONDS = 1800  # process limit; application and scenario deadlines stay separate
-SLOTS = threading.BoundedSemaphore(WIDTH)
 
 SOURCES = (".odin", ".metal", ".h", ".m", ".c")
 IMPORT = re.compile(r'(?m)^[ \t]*(?:foreign[ \t]+)?import[ \t]+(?:\w+[ \t]+)?"([^"]+)"')

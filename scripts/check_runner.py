@@ -39,6 +39,7 @@ TOKEN = "CHECK_RUN_TOKEN"
 POLL = 0.05
 # The same switch in every repository that uses this file: "1" also compiles optimized builds.
 RELEASE = "ODIN_CHECK_RELEASE"
+CONTROLS = "ODIN_CHECK_CONTROLS"
 
 
 class ConfigError(Exception):
@@ -91,8 +92,8 @@ def write_atomic(path, text):
 
 # ---------------------------------------------------------------- config
 
-TOP_KEYS = {"project", "suite", "extra", "producers", "tools", "containers", "timeout_minutes", "store_gib", "tasks"}
-TASK_KEYS = {"exclusive", "reads", "ignore", "after", "timeout_minutes", "pass_env"}
+TOP_KEYS = {"project", "suite", "extra", "producers", "tools", "containers", "timeout_minutes", "store_gib", "tasks", "task_limit_seconds"}
+TASK_KEYS = {"exclusive", "reads", "ignore", "after", "timeout_minutes", "pass_env", "slow_reason"}
 MISE_KEYS = {"run", "env", "shell", "depends", "wait_for", "description", "sources", "outputs", "alias", "quiet",
              "hide"}
 
@@ -108,6 +109,10 @@ def load_config(root=ROOT):
         raise ConfigError(f"{CONFIG_FILE}: unknown keys {sorted(bad)}")
     config = {"project": root.name, "suite": "test", "extra": [], "producers": [], "tools": [], "containers": [],
               "timeout_minutes": 90, "store_gib": 6, "tasks": {}} | data
+    if "task_limit_seconds" in config:
+        limit = config["task_limit_seconds"]
+        if type(limit) is not int or limit < 1:
+            raise ConfigError(f"{CONFIG_FILE}: task_limit_seconds must be a positive integer")
     tools = config["tools"]
     if not isinstance(tools, list) or any(
         not isinstance(name, str) or not name or Path(name).is_absolute()
@@ -115,6 +120,10 @@ def load_config(root=ROOT):
     ):
         raise ConfigError(f"{CONFIG_FILE}: tools must be checkout-relative directories")
     for name, entry in config["tasks"].items():
+        if "slow_reason" in entry:
+            reason = entry["slow_reason"]
+            if not isinstance(reason, str) or not reason.strip():
+                raise ConfigError(f"{CONFIG_FILE}: task {name}: slow_reason must be non-empty text")
         bad = set(entry) - TASK_KEYS
         if bad:
             raise ConfigError(f"{CONFIG_FILE}: task {name}: unknown keys {sorted(bad)}")
@@ -503,8 +512,13 @@ class Context:
         release = caller.get(RELEASE, "")
         if release not in ("", "1"):
             raise ConfigError(f"{RELEASE} must be 1, empty or unset, not {release!r}")
+        controls = caller.get(CONTROLS, "")
+        if controls not in ("", "1"):
+            raise ConfigError(f"{CONTROLS} must be 1, empty or unset, not {controls!r}")
         if release:
             self.base_env[RELEASE] = release
+        elif controls:
+            self.base_env[CONTROLS] = controls
         tools, paths = mise_tools(root, dict(self.base_env, PATH=caller.get("PATH", "")))
         self.tools = tools
         system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
@@ -1238,8 +1252,16 @@ class Runner:
         print(f"ran {len(ran)}, reused {count['reused']}, failed {count['failed']}, blocked {count['blocked']}, "
               f"stopped {count['stopped']}, timed out {count['timed out']}; {wall:.0f} s wall, "
               f"{task_time:.0f} s of task time")
-        data = {"wall_seconds": round(wall, 1), "task_seconds": round(task_time, 1), "load_before": load,
-                "load_after": os.getloadavg(), "compiled": compiles.count("compiled"),
+        explained, unexplained = over_limit({n.name: n.seconds for n in ran}, self.config)
+        report_slow(self.config, explained, unexplained)
+        load_after, swap = os.getloadavg(), swap_usage()
+        print(f"load before {load}, after {load_after}; swap {swap}", flush=True)
+        data = {"task_limit_seconds": self.config.get("task_limit_seconds"),
+                "slow_tasks": [{"task": task, "seconds": seconds, "reason": reason}
+                               for task, seconds, reason in [*explained, *unexplained]],
+                "swap_usage": swap,
+                "wall_seconds": round(wall, 1), "task_seconds": round(task_time, 1), "load_before": load,
+                "load_after": load_after, "compiled": compiles.count("compiled"),
                 "binaries_reused": compiles.count("reused"), "counts": count,
                 "tasks": {n.name: {"status": n.status, "seconds": round(n.seconds, 1), "reason": n.reason}
                           for n in self.nodes.values()}}
@@ -1247,7 +1269,78 @@ class Runner:
         print(f"log directory: {self.logs}", flush=True)
         if self.signal:
             return 128 + self.signal
-        return 1 if count["failed"] + count["blocked"] + count["stopped"] + count["timed out"] else 0
+        return 1 if count["failed"] + count["blocked"] + count["stopped"] + count["timed out"] else budget_exit(self.ctx.base_env, unexplained)
+
+
+def over_limit(seconds, config):
+    """Return the sorted task timings with and without a reason for exceeding the limit."""
+    explained, unexplained = [], []
+    limit = config.get("task_limit_seconds")
+    if limit is None:
+        return explained, unexplained
+    for task, duration in sorted(seconds.items(), key=lambda item: (-item[1], item[0])):
+        if duration > limit:
+            reason = config.get("tasks", {}).get(task, {}).get("slow_reason")
+            (explained if reason else unexplained).append((task, duration, reason))
+    return explained, unexplained
+
+
+def report_slow(config, explained, unexplained):
+    for task, seconds, reason in [*explained, *unexplained]:
+        print(f"above {config['task_limit_seconds']} s: {task} {seconds:g} s: "
+              f"{reason or 'no written reason'}", flush=True)
+
+
+def budget_exit(environ, unexplained):
+    if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):
+        return 1
+    return 0
+
+
+MISE_TIME = re.compile(r"^\[([\w:.-]+)\] Finished in (.+?)\s*$")
+TIME_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)")
+TIME_UNIT = {"h": 3600, "m": 60, "s": 1, "ms": 0.001}
+
+
+def log_times(lines):
+    seconds = {}
+    for line in lines:
+        match = MISE_TIME.fullmatch(line)
+        if not match:
+            continue
+        task, duration = match.groups()
+        parts = duration.split()
+        if parts and all(TIME_PART.fullmatch(part) for part in parts):
+            seconds[task] = sum(float(number) * TIME_UNIT[unit]
+                                for part in parts for number, unit in [TIME_PART.fullmatch(part).groups()])
+    return seconds
+
+
+def command_times(args):
+    config = load_config()
+    try:
+        lines = Path(args.log).read_text(errors="replace").splitlines()
+    except OSError as error:
+        raise ConfigError(str(error)) from error
+    seconds = log_times(lines)
+    if not seconds:
+        raise ConfigError("log has no task timing lines")
+    explained, unexplained = over_limit(seconds, config)
+    report_slow(config, explained, unexplained)
+    prefixes = tuple(f"[{task}]" for task, _, _ in [*explained, *unexplained])
+    for line in lines:
+        if line.startswith(prefixes) and "check helper: waited " in line:
+            print(line)
+    return int(bool(unexplained))
+
+
+def swap_usage():
+    try:
+        return subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "vm.swapusage"], text=True,
+            stderr=subprocess.DEVNULL, timeout=5).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
 
 
 def command_run(args):
@@ -1322,7 +1415,11 @@ def exclusive(name):
     if name in held or name in os.environ.get("CHECK_HELD", "").split(","):
         yield
         return
+    started = time.monotonic()
     lock = Lock(f"res.{name}").wait(note=f"check helper: waiting for {name}")
+    waited = time.monotonic() - started
+    if waited >= 1:
+        print(f"check helper: waited {waited:.1f} s for {name}", flush=True)
     held.add(name)
     try:
         yield
@@ -1331,14 +1428,24 @@ def exclusive(name):
         lock.close()
 
 
-def parallel(jobs, width=4):
-    """Run (label, callable) jobs; results in job order. Extra lines need free machine slots."""
+def parallel(jobs, width=None):
+    """Run (label, callable) jobs in slot-limited lanes and return results in job order.
+
+    The first job runs on the calling thread so it can own signal handlers.
+    """
     ensure_slot()
     jobs = list(jobs)
+    width = slot_count() if width is None else width
     results, errors = [None] * len(jobs), {}
     pending = queue.SimpleQueue()
-    for item in enumerate(jobs):
+    for item in enumerate(jobs[1:], 1):
         pending.put(item)
+
+    def perform(index, job):
+        try:
+            results[index] = job()
+        except BaseException as error:
+            errors[index] = error
 
     def line(extra):
         while True:
@@ -1355,16 +1462,15 @@ def parallel(jobs, width=4):
                     index, (_, job) = pending.get_nowait()
                 except queue.Empty:
                     return
-                try:
-                    results[index] = job()
-                except BaseException as e:
-                    errors[index] = e
+                perform(index, job)
             finally:
                 close_all(locks or [])
 
     threads = [threading.Thread(target=line, args=(True,)) for _ in range(min(width, len(jobs)) - 1)]
     for thread in threads:
         thread.start()
+    if jobs:
+        perform(0, jobs[0][1])
     line(False)
     for thread in threads:
         thread.join()
@@ -1621,9 +1727,11 @@ def main(argv):
     run.add_argument("--jobs", type=int)
     inputs = sub.add_parser("inputs")
     inputs.add_argument("task")
+    times = sub.add_parser("times")
+    times.add_argument("log")
     args = parser.parse_args(argv)
     try:
-        return command_run(args) if args.command == "run" else command_inputs(args)
+        return {"run": command_run, "inputs": command_inputs, "times": command_times}[args.command](args)
     except ConfigError as e:
         print(f"check runner: {e}", file=sys.stderr)
         return 2

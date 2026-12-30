@@ -30,6 +30,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
+import fault_controls
+import gate_verdicts
 import check_runner  # noqa: E402
 
 MODES = check_modes.modes()
@@ -188,11 +190,8 @@ def gate_proof(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "popup/Place.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print("proofs of popup/Place.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "popup/Place.lean")
     h.run("lean-olean", ["bin/raven", "lean", "olean", "popup/Place.lean"], env=env)
     rows = lean_dir / "rows.txt"
     h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "popup/PlaceDriver.lean"], env=env,
@@ -211,7 +210,7 @@ def replay_count(out, expected, label):
 
 
 def gate_quint(h):
-    h.run("quint-check", ["bin/raven", "quint", "check", SPEC])
+    print(f"proofs of {SPEC}: verify:formal", flush=True)
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--match", "Run$", "--out-itf",
@@ -238,13 +237,14 @@ def gate_checks(h):
     """Proofs with the tests that need their rows, traces and seeds, side by side."""
     def proof_and_tests():
         rows = gate_proof(h)
-        gate_tests(h, rows)
-        return rows
+        return rows, gate_tests(h, rows)
 
     jobs = [("lean-and-tests", proof_and_tests), ("quint-traces", lambda: gate_quint(h))]
     jobs += [(f"quint-safe-{s}", lambda s=s: simulate(h, s, "safe", f"quint-safe-{s}")) for s in SIM_SEEDS]
     results = check_runner.parallel(jobs)
-    return results[0], *results[1]
+    rows, binary = results[0]
+    replay, directed = results[1]
+    return rows, binary, replay, directed
 
 
 def check_test_log(log, expected, label):
@@ -272,10 +272,13 @@ def gate_tests(h, rows):
         binary = h.build(f"build-{label}", "popup", test=True, mode=mode, defines=DEFINES, flags=["-vet"])
         check_test_log(h.tests(label, binary, count=count, env=env), count, label)
         h.coverage[label] = count
+        if mode == MODES[0]:
+            ordinary = binary
         exe = h.build(f"consumer-build-{mode}", "popup/consumer", mode=mode, flags=["-vet"]).path
         out = h.run(f"consumer-run-{mode}", [exe])
         if not re.search(r"^CONSUMER ok=1 depth=0 focus=7$", out, re.M):
             raise Gate(f"consumer-{mode}: no passing CONSUMER line")
+    return ordinary
 
 
 def mutation_copy(h, case):
@@ -331,11 +334,12 @@ def control(h, rows, baseline, case, test, rel, old, new):
     return case
 
 
-def missing_row(h, rows, baseline):
+def missing_row(h, rows, binary):
     # Delete one Lean row from a copy: the same test fails naming the key.
     key = "main a0=40 a1=50 lo=8 hi=100 want=20 gap=4 after=1 flip=0"
-    root = baseline_copy(h, "missing-row", baseline[0])
-    check_test_log(named_test(h, baseline[1], "control-row-baseline", "place_rows_match_lean", rows, False), 1,
+    root = h.evidence / "mut" / "missing-row"
+    root.mkdir()
+    check_test_log(named_test(h, binary, "control-row-baseline", "place_rows_match_lean", rows, False), 1,
                    "control-row-baseline")
     lines = Path(rows).read_text().splitlines(keepends=True)
     kept = [line for line in lines if not line.startswith(f"ROW {key} |")]
@@ -343,7 +347,7 @@ def missing_row(h, rows, baseline):
         raise Gate("control missing-row: the row was not found exactly once")
     cut = root / "rows.txt"
     cut.write_text("".join(kept))
-    log = named_test(h, baseline[1], "control-row-mutant", "place_rows_match_lean", cut, True)
+    log = named_test(h, binary, "control-row-mutant", "place_rows_match_lean", cut, True)
     expect_mutant_failure("missing-row", log, "place_rows_match_lean", f'missing place key "{key}"')
     return "missing-row"
 
@@ -365,42 +369,42 @@ def corrupt_trace(h, replay, directed):
     return "corrupt-trace"
 
 
-def gate_controls(h, rows, replay, directed):
-    place, owner = "popup/place.odin", "popup/owner.odin"
+PLACE_SOURCE, OWNER_SOURCE = "popup/place.odin", "popup/owner.odin"
+MUTANTS = [
+    ("one-bound", "place_hand_values", PLACE_SOURCE,
+        "return lo <= at && at + size <= hi}", "return lo <= at}"),
+    ("flip-ignored", "place_hand_values", PLACE_SOURCE,
+        "return into(other, lo, hi, size), !after, .Clamped}", "return into(want, lo, hi, size), after, .Clamped}"),
+    ("unsnapped-safe", "place_hand_values", PLACE_SOURCE,
+        "hi := [2]f64{dn(safe.x + safe.w - p.inset, s), dn(safe.y + safe.h - p.inset, s)}",
+        "hi := [2]f64{(safe.x + safe.w - p.inset) * k, (safe.y + safe.h - p.inset) * k}"),
+    ("leaked-release", "choice_runs_once", OWNER_SOURCE,
+        "{o.press, o.press_token, o.press_part = .Swallow, {}, 0}",
+        "{o.press, o.press_token, o.press_part = .None, {}, 0}"),
+    ("lost-draft", "outside_press_follows_policy", OWNER_SOURCE,
+        "\t\t\tcase .Keep:\n\t\t\t\tkept = i\n\t\t\t\tbreak walk\n\t\t\tcase .Consume:",
+        "\t\t\tcase .Keep, .Consume:"),
+    ("passive-closes", "passive_layer_passes", OWNER_SOURCE,
+        "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tlow = i\n"),
+    ("passive-swallows", "passive_layer_passes", OWNER_SOURCE,
+        "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tpass = false\n"),
+    ("leaked-repeat", "keys_keep_their_owner", OWNER_SOURCE,
+        "o.held[code / 64] |= 1 << (code % 64)", "o.held[code / 64] |= 0"),
+    ("top-focus", "choice_runs_once", OWNER_SOURCE,
+        "c.reason, c.focus, c.restore = reason, l.focus, reason != .Ended",
+        "c.reason, c.focus, c.restore = reason, (l.focus if c.count == 1 else c.focus), reason != .Ended"),
+    ("unpainted-choice", "choice_runs_once", OWNER_SOURCE,
+        "return l.painted || !l.policy.needs_paint}", "return true}"),
+]
+
+
+def gate_controls(h, rows):
     root = mutation_copy(h, "baseline")
     baseline = root, build_copy(h, root, "control-baseline")
-    cases = [
-        ("one-bound", "place_hand_values", place,
-            "return lo <= at && at + size <= hi}", "return lo <= at}"),
-        ("flip-ignored", "place_hand_values", place,
-            "return into(other, lo, hi, size), !after, .Clamped}", "return into(want, lo, hi, size), after, .Clamped}"),
-        ("unsnapped-safe", "place_hand_values", place,
-            "hi := [2]f64{dn(safe.x + safe.w - p.inset, s), dn(safe.y + safe.h - p.inset, s)}",
-            "hi := [2]f64{(safe.x + safe.w - p.inset) * k, (safe.y + safe.h - p.inset) * k}"),
-        ("leaked-release", "choice_runs_once", owner,
-            "{o.press, o.press_token, o.press_part = .Swallow, {}, 0}",
-            "{o.press, o.press_token, o.press_part = .None, {}, 0}"),
-        ("lost-draft", "outside_press_follows_policy", owner,
-            "\t\t\tcase .Keep:\n\t\t\t\tkept = i\n\t\t\t\tbreak walk\n\t\t\tcase .Consume:",
-            "\t\t\tcase .Keep, .Consume:"),
-        ("passive-closes", "passive_layer_passes", owner,
-            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tlow = i\n"),
-        ("passive-swallows", "passive_layer_passes", owner,
-            "\t\t\tcase .Pass_Keep:\n", "\t\t\tcase .Pass_Keep:\n\t\t\t\tpass = false\n"),
-        ("leaked-repeat", "keys_keep_their_owner", owner,
-            "o.held[code / 64] |= 1 << (code % 64)", "o.held[code / 64] |= 0"),
-        ("top-focus", "choice_runs_once", owner,
-            "c.reason, c.focus, c.restore = reason, l.focus, reason != .Ended",
-            "c.reason, c.focus, c.restore = reason, (l.focus if c.count == 1 else c.focus), reason != .Ended"),
-        ("unpainted-choice", "choice_runs_once", owner,
-            "return l.painted || !l.policy.needs_paint}", "return true}"),
-    ]
-    jobs = [(c[0], lambda c=c: control(h, rows, baseline, *c)) for c in cases]
-    jobs += [("missing-row", lambda: missing_row(h, rows, baseline)),
-             ("corrupt-trace", lambda: corrupt_trace(h, replay, directed))]
+    jobs = [(case[0], lambda case=case: control(h, rows, baseline, *case)) for case in MUTANTS]
     h.coverage["controls"] = check_runner.parallel(jobs)
-    if len(h.coverage["controls"]) != 12:
-        raise Gate(f"expected 12 controls, ran {h.coverage['controls']}")
+    if len(h.coverage["controls"]) != 10:
+        raise Gate(f"expected 10 controls, ran {h.coverage['controls']}")
 
 
 def pinned_sources():
@@ -417,8 +421,11 @@ def main():
         pinned = pinned_sources()
         gate_tools(h)
         gate_imports(h)
-        rows, replay, directed = gate_checks(h)
-        gate_controls(h, rows, replay, directed)
+        rows, binary, replay, directed = gate_checks(h)
+        h.coverage["input_tests"] = [missing_row(h, rows, binary), corrupt_trace(h, replay, directed)]
+        fault_controls.gate("verify:popup", h.coverage["test-popup-" + MODES[0]],
+                            [fault_controls.Anchor(name, path, old) for name, _, path, old, _ in MUTANTS],
+                            lambda: gate_controls(h, rows), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

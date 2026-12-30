@@ -1,8 +1,10 @@
 """Exercise proof admission without accepting or modifying production evidence."""
+import runpy
 import subprocess
+import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import verify
 from raven_workflow import scratch_run
@@ -74,15 +76,41 @@ class Admission(unittest.TestCase):
                     verify.check_mutations(self.root)
             path.write_text(original)
 
+    def test_enabled_controls_audit_the_run(self):
+        script = Path(__file__).resolve().parents[3] / verify.PKG / 'controls.py'
+        with patch.object(sys, 'argv', [str(script), str(self.root)]):
+            controls = runpy.run_path(str(script))['mutation_checks']
+        self.addCleanup(controls.__globals__['LOG'].close)
+        clean = Mock(return_value=(0, 'All tests were successful'))
+        audit, mutation = Mock(), Mock()
+        with patch.dict(controls.__globals__, backdrop_test=clean, window_test=clean, stage_copy=Mock(),
+                        mutation=mutation, check_backdrop_mutations=audit):
+            controls()
+        self.assertEqual(mutation.call_count, 8)
+        audit.assert_called_once_with(self.root)
+
+    def test_suite_defers_formal_commands(self):
+        with patch.object(verify, 'run', return_value='') as run:
+            verify.verify(self.root, self.log, True, formal=False)
+            self.assertEqual(run.call_count, 0)
+            self.assertTrue((self.root / 'window-backdrop-contract.json').is_file())
+            with patch.object(verify, 'check_isolation'):
+                verify.verify(self.root, self.log, False, formal=False)
+            self.assertTrue(any(call.args[1][:3] == ['bin/raven', 'quint', 'test']
+                                for call in run.call_args_list))
+            self.assertFalse(any(call.args[1][1:3] in (['lean', 'prove'], ['quint', 'check'])
+                                 for call in run.call_args_list))
+
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run:
             with self.assertRaises(FileNotFoundError):
                 verify.verify(self.root, self.log, False)
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
-            with patch.object(verify, 'check_isolation') as isolation, patch.object(verify, 'check_mutations') as check:
+            with patch.object(verify, 'check_isolation') as isolation:
                 verify.verify(self.root, self.log, False)
-                check.assert_called_once()
+                self.assertTrue(any(call.args[1][:3] == ['python', '-B', verify.PKG + '/controls.py']
+                                    for call in run.call_args_list))
                 isolation.assert_called_once()
             for name in verify.DESIGN:
                 path = self.pkg / name

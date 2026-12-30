@@ -39,7 +39,7 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
-def verify(base, log, prove):
+def verify(base, log, prove, *, formal=True):
     stamp = base / 'window-retirement-contract.json'
     if prove:
         stamp.unlink(missing_ok=True)
@@ -51,9 +51,12 @@ def verify(base, log, prove):
     print('Evidence', out, file=log, flush=True)
     raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
-    run(log, [raven, 'lean', 'prove', source],
-        r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
-    run(log, [raven, 'quint', 'check', PKG+'/lifetime.qnt'])
+    if formal:
+        run(log, [raven, 'lean', 'prove', source],
+            r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
+        run(log, [raven, 'quint', 'check', PKG+'/lifetime.qnt'])
+    else:
+        print('proofs left to verify:formal', file=log, flush=True)
     if prove:
         unchanged(before, snapshot(ROOT, INPUTS))
         tmp = out / 'contract.json'

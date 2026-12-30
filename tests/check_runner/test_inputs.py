@@ -90,6 +90,23 @@ class Reuse(Case):
             self.release = value
             self.expect(repo, [])
 
+    def test_controls_setting_is_part_of_the_key(self):
+        seen = self.out / "seen"
+        command = self.mark("mode") + f" && echo ${{ODIN_CHECK_CONTROLS:-default}} > '{seen}'"
+        repo = self.repo({"mode": ([command], [])}, suite=["mode"])
+        self.controls = "1"
+        self.expect(repo, ["mode"])
+        self.assertEqual(seen.read_text(), "1\n")
+        self.controls = None
+        self.expect(repo, ["mode"])
+        self.assertEqual(seen.read_text(), "default\n")
+        for value in ("1", "", None):
+            self.controls = value
+            self.expect(repo, [])
+        self.controls = "yes"
+        self.run_check(repo, code=2)
+        self.assertEqual(self.runs(), [])
+
     def test_default_pass_is_not_a_release_pass(self):
         repo = self.repo(f'''[tasks.strict]\nrun = "{self.mark("strict")} && test -z \\"$ODIN_CHECK_RELEASE\\""\n''',
                          suite=["strict"])

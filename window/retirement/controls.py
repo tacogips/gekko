@@ -16,6 +16,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
+import gate_verdicts
 PKG = 'window/retirement'
 VALS = [0, 1, 2, 4294967294, 4294967295]
 
@@ -33,6 +36,16 @@ def tool(name):
     if not Path(executable).is_absolute() or not os.access(executable, os.X_OK):
         raise Fail(f"missing pinned tool: {name}")
     return [executable]
+
+
+MUTATIONS = (
+    ('mut-premature', 'window/retained.odin', 'if obs.remaining == 0 {\n\t\t\tready := ret_reconcile(o, obs.snap)', 'if true {\n\t\t\tready := ret_reconcile(o, obs.snap)',
+     'retained_budget_zero_pending_until_late_completion', 'expected rep.status to be Pending, got Done', 1),
+    ('mut-late', 'window/frame.odin', 'intrinsics.atomic_add_explicit(&s.finished, 1, .Release)', '/* control mutation: finished deliberately not incremented */',
+     'retained_never_completing_across_turns_then_discharge', 'expected done.status to be Done, got Pending', 1),
+    ('mut-host', 'window/retained.odin', 'ready := ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, ready))', '_ = ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, true))',
+     'retained_host_deferral_at_zero_debt', 'expected rep.status to be Pending, got Done', 1),
+)
 
 
 class Controls:
@@ -76,12 +89,13 @@ class Controls:
 
     def window_test(self, src, label, expect=0, target=None):
         out_bin = self.bin / (label + '-window')
-        return self.run(tool('odin') + ['test', 'window', '-vet', '-o:none',
-                                        '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
-                                        *(['-define:ODIN_TEST_NAMES=' + target] if target else []),
-                                        '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
-                                        '-out:' + str(out_bin)],
-                        src, label + '-window', expect=expect)
+        flags = ['-vet', '-o:none', '-define:ODIN_TEST_INLINE=true',
+                 '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                 '-out:' + str(out_bin)]
+        if target is None:
+            return self.run(tool('odin') + ['test', 'window', *flags], src, label + '-window', expect=expect)
+        self.run(tool('odin') + ['build', 'window', '-build-mode:test', *flags], src, label + '-window-build')
+        return self.run(gate_verdicts.selection_argv(out_bin, 'window', [target]), src, label + '-window', expect=expect)
 
     def check(self):
         src = self.copy_sources(self.ev / 'src')
@@ -100,8 +114,10 @@ class Controls:
         self.clean_builds(src)
         trace = self.directed_trace(src)
         self.corrupted_replay(trace)
-        self.mutations(src)
-        self.restored(src)
+        fault_controls.gate("verify:window-retirement", 1200,
+                            [fault_controls.Anchor(name, rel, old, count)
+                             for name, rel, old, _, _, _, count in MUTATIONS],
+                            lambda: self.mutations(src), root=ROOT)
 
     def vectors(self, src):
         tuples = [(p, d, n, t, op, late, ready)
@@ -320,27 +336,10 @@ main :: proc() {
         print(f'{label} caught by {target}', flush=True)
 
     def mutations(self, src):
-        # 1. Premature renderer release: treat positive GPU debt as zero in
-        # the initial drain, releasing while a completion is outstanding.
-        anchor1 = 'if obs.remaining == 0 {\n\t\t\tready := ret_reconcile(o, obs.snap)'
-        work1 = self.mutate('mut-premature', 'window/retained.odin', anchor1,
-                            'if true {\n\t\t\tready := ret_reconcile(o, obs.snap)', src)
-        self.reject_mutant(work1, 'mut-premature', 'retained_budget_zero_pending_until_late_completion',
-                           'expected rep.status to be Pending, got Done')
-        # 2. Missing late completion: gpu_record stops publishing `finished`.
-        anchor2 = 'intrinsics.atomic_add_explicit(&s.finished, 1, .Release)'
-        work2 = self.mutate('mut-late', 'window/frame.odin', anchor2,
-                            '/* control mutation: finished deliberately not incremented */', src)
-        self.reject_mutant(work2, 'mut-late', 'retained_never_completing_across_turns_then_discharge',
-                           'expected done.status to be Done, got Pending')
-        # 3. Host-debt bypass: feed consent to the zero-debt sample in the
-        # initial drain regardless of the host reconcile answer, so a host
-        # deferral discharges (and releases) immediately at zero GPU debt.
-        anchor3 = 'ready := ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, ready))'
-        work3 = self.mutate('mut-host', 'window/retained.odin', anchor3,
-                            '_ = ret_reconcile(o, obs.snap)\n\t\t\treturn ret_feed(o, retdec.sample(0, expired, true))', src)
-        self.reject_mutant(work3, 'mut-host', 'retained_host_deferral_at_zero_debt',
-                           'expected rep.status to be Pending, got Done')
+        for name, rel, old, new, target, reason, _ in MUTATIONS:
+            work = self.mutate(name, rel, old, new, src)
+            self.reject_mutant(work, name, target, reason)
+        self.restored(src)
 
     def restored(self, src):
         work = self.ev / 'restored' / 'src'

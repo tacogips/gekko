@@ -58,8 +58,12 @@ work before running more of it in parallel. State the cause in the report.
   in a list of commands, and never again in a second task.
 - Compile a package once for each set of compile-time flags and select its tests
   at run time.
-- Injected faults prove that a check can fail. Run them when that check changed,
-  on request, and before a release, not in the complete test.
+- Injected faults (fault controls) prove that a check can fail. Ordinary runs leave them out and only check that the text they replace still exists.
+  Run a task with `ODIN_CHECK_CONTROLS=1` when you changed that check, its model or the lines its controls replace.
+  Run `mise run test:controls` before a release. `mise run test:release` includes them. Never delete a control to save time.
+  A new control goes through `scripts/fault_controls.py`. Tests that refuse bad input are ordinary tests and always run.
+- Parallel work inside a check goes through `check_runner.parallel`, never through its own worker count.
+- `mise run check` fails when a task takes over 5 minutes without a `slow_reason` in `check-runner.toml`.
 - Count whole test runs, builds and agents of all checkouts together when choosing
   how many run at once. A large Odin build uses every core and several gigabytes.
 

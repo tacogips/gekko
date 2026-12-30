@@ -9,6 +9,28 @@ from support import PYTHON, RUNNER, Case, alive, kill, wait_for
 sys.path.insert(0, str(RUNNER.parent))
 
 
+class Budget(unittest.TestCase):
+    def test_boundary_and_exceptions(self):
+        from check_runner import budget_exit, over_limit
+
+        config = {"task_limit_seconds": 300, "tasks": {"explained": {"slow_reason": "fixture"}}}
+        times = {"below": 299.9, "equal": 300, "above": 300.1, "explained": 300.1}
+        explained, unexplained = over_limit(times, config)
+        self.assertEqual(explained, [("explained", 300.1, "fixture")])
+        self.assertEqual(unexplained, [("above", 300.1, None)])
+        self.assertEqual(budget_exit({}, unexplained), 1)
+        self.assertEqual(budget_exit({"ODIN_CHECK_CONTROLS": "1"}, unexplained), 0)
+
+    def test_mise_times(self):
+        from check_runner import log_times
+
+        self.assertEqual(log_times([
+            "[a] Finished in 5m 1s", "[b] Finished in 1h 2m", "[c] Finished in 301.5s",
+            "[d] Finished in 900ms", "Finished in 50h", "[e] Finished in invalid",
+        ]), {"a": 301, "b": 3720, "c": 301.5, "d": 0.9})
+        self.assertEqual(log_times(["Finished in 5s"]), {})
+
+
 class Scheduler(Case):
     def test_diamond_runs_each_once_and_last_is_last(self):
         repo = self.repo({"a": ([self.mark("a")], []), "b": ([self.mark("b")], ["a"]),

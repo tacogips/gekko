@@ -15,7 +15,7 @@ Gates, in order (missing evidence is a failure, never a skip):
   production    the demo builds without the test define: no fixture symbol in the binary, a consumer
                 naming a hook fails to compile without the define and compiles with it
   demo          `--smoke` of the external consumer (no dialog is presented)
-  Lean          `bin/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
+  Lean          warnings-as-errors olean compilation, `lean --run Eval.lean` on the vectors and
                 a seeded random corpus
   replay        the Odin driver of the production transitions prints the same lines as Lean, checked
                 and speed, with coverage of every operation and result
@@ -56,6 +56,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 TESTS = REPO / "tests" / "dialogs"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -325,13 +326,8 @@ def gate_lean_and_replay(h):
     corpus.write_text((TESTS / "vectors.txt").read_text() + random_corpus(RANDOM_SEED))
     source, evalsrc = TESTS / "Contract.lean", TESTS / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/dialogs/Contract.lean"])
-    text = out + err
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
-    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
-    if not m or int(m.group(2)) < n_thm:
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    h.notes["lean_theorems"] = int(m.group(2))
+    print("proofs of tests/dialogs/Contract.lean: verify:formal", flush=True)
+    h.notes["lean_theorems"] = gate_verdicts.theorem_count(TESTS / "Contract.lean")
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
@@ -431,12 +427,16 @@ def gate_fixtures(h):
                 raise Gate(f"fixture {sc} ({mode}): no success line with checks")
 
 
+LEAN_ANCHOR = 'enter m true v k c = (m, 2)'
+BUSY_ANCHOR = "if m.phase != .Idle {\n\t\treturn .Busy, 0\n\t}"
+
+
 def gate_controls(h, corpus, lean_lines, itf_file):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     bad = ctl / "lean" / "Contract.lean"
     mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "nested_rejected",
-                                                 "enter m true v k c = (m, 2)",
+                                                 LEAN_ANCHOR,
                                                  "enter m true v k c = (m, 3)")
     bad.write_text(mutated_lean)
     out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(bad))],
@@ -447,7 +447,7 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     (mutated / "dialogs" / "state").mkdir(parents=True)
     (mutated / "tests" / "dialogs" / "replay").mkdir(parents=True)
     src = (REPO / "dialogs" / "state" / "state.odin").read_text()
-    needle = "if m.phase != .Idle {\n\t\treturn .Busy, 0\n\t}"
+    needle = BUSY_ANCHOR
     if needle not in src:
         raise Gate("control: the busy decision was not found in dialogs/state")
     (mutated / "dialogs" / "state" / "state.odin").write_text(src.replace(needle, "if false {\n\t\treturn .Busy, 0\n\t}"))
@@ -462,6 +462,11 @@ def gate_controls(h, corpus, lean_lines, itf_file):
     got = [ln for ln in o.splitlines() if ln.startswith("V ")]
     gate_verdicts.mutant_vectors(got, lean_lines, parse_rows, "nested_rejection", 4, 2, 0)
     h.note("ok   control-mutated-decision detected by the Lean comparison")
+
+
+def input_tests(h, itf_file):
+    ctl = h.evidence / "controls" / "input"
+    ctl.mkdir(parents=True)
     # a corrupted ITF post-state
     data = json.loads(Path(itf_file).read_text())
     original = itf_int(data["states"][-1]["adm"])
@@ -500,8 +505,12 @@ def main(argv=()):
         itf_file = gate_quint(h, replay)
         if not headless:
             gate_fixtures(h)
-        gate_controls(h, corpus, lean_lines, itf_file)
-    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
+        input_tests(h, itf_file)
+        fault_controls.gate("verify:file-sheet" if headless else "verify:dialogs", len(lean_lines), [
+            fault_controls.Anchor("lean_anchor", "tests/dialogs/Contract.lean", LEAN_ANCHOR, 1),
+            fault_controls.Anchor("busy_anchor", "dialogs/state/state.odin", BUSY_ANCHOR, 1),
+        ], lambda: gate_controls(h, corpus, lean_lines, itf_file), root=REPO)
+    except (Gate, fault_controls.AnchorError, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
         finish(h, "FAIL", str(e), name)
         return 1
     finish(h, "PASS", name=name)

@@ -12,7 +12,6 @@ Evidence (logs, binaries, traces, mutation copies, manifest.json) stays in a uni
 `close-request-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -29,6 +28,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -151,7 +152,7 @@ def replay_count(out, expected, label):
 
 
 def gate_quint(h):
-    h.ok("quint-check", ["bin/raven", "quint", "check", SPEC])
+    print(f"proofs of {SPEC}: verify:formal", flush=True)
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.ok("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--out-itf",
@@ -305,12 +306,10 @@ def corrupt_trace(h, replay, directed):
 
 
 def gate_controls(h, replay, directed):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        done = list(pool.map(lambda name: control(h, directed, name), CONTROLS))
-    corrupt_trace(h, replay, directed)
-    h.coverage["controls"] = [*done, "corrupt-trace"]
-    if len(h.coverage["controls"]) != 9:
-        raise Gate(f"expected 9 controls, ran {h.coverage['controls']}")
+    done = check_runner.parallel([(name, lambda name=name: control(h, directed, name)) for name in CONTROLS])
+    h.coverage["controls"] = done
+    if len(done) != 8:
+        raise Gate(f"expected 8 controls, ran {done}")
 
 
 def pinned_sources():
@@ -335,8 +334,12 @@ def main():
         print("ok fake tests", flush=True)
         gate_native(h)
         print("ok native scenarios", flush=True)
-        gate_controls(h, replay, directed)
-        print("ok mutation controls", flush=True)
+        corrupt_trace(h, replay, directed)
+        h.coverage["input_tests"] = ["corrupt-trace"]
+        fault_controls.gate("verify:close-request", h.coverage["tests"],
+                            [fault_controls.Anchor(name, path, old)
+                             for name, (path, old, *_) in CONTROLS.items()],
+                            lambda: gate_controls(h, replay, directed), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

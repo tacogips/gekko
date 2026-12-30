@@ -6,8 +6,8 @@ Run from anywhere:   mise exec -- python -B text/emphasis/check.py
 Gates, in order (every gate fails closed; a skipped or missing item is a failure):
   tools            odin, lean, quint, otool, the local bin/raven CLI and their versions
   closure          odin-package-design deps.py before the build, then after
-  proof            bin/raven lean prove, lean olean, lean --run Vectors.lean, row comparison
-  quint            quint check, `quint test` directed traces and seeded `quint run` traces
+  proof            lean olean, lean --run Vectors.lean, and row comparison
+  quint             `quint test` directed traces and seeded `quint run` traces
   tests            odin test text -vet in each selected mode with memory tracking, Metal validation
                    and the external vector and trace inputs; vectors and traces are compared here
   imports          odin test tests/imports, the external consumer, otool -L, a negative compile
@@ -36,6 +36,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import fault_controls
+import gate_verdicts
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -206,11 +208,8 @@ def gate_proof(h):
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
     before = (REPO / DIR / "Emphasis.lean").read_text()
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", f"{DIR}/Emphasis.lean"], env=env)
-    if re.search(r"(?i)\bwarning\b|\bsorry\b|sorryAx", out):
-        raise Gate("proof audit reported warnings or placeholders")
-    m = re.search(r"(\d+)\s+theorems?", out)
-    h.coverage["lean_theorems_reported"] = int(m.group(1)) if m else None
+    print(f"proofs of {DIR}/Emphasis.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / f"{DIR}/Emphasis.lean")
     h.run("lean-olean", ["bin/raven", "lean", "olean", f"{DIR}/Emphasis.lean"], env=env)
     for rel in ("text/Styled.olean", "text/emphasis/Emphasis.olean"):
         if not (olean / rel).is_file():
@@ -246,13 +245,15 @@ def gate_proof(h):
     return rows, in_path
 
 
+QUINT_MUTANTS = [
+    ("group_ok", "g_key' = style,", "g_key' = (style + 1) % 7,", 2),
+    ("life_ok", """events' = if (owner) [e("R", "pix", 0)] else [],""", "events' = [],", 1),
+]
+
+
 def check_quint_mutants(h, spec):
     source = Path(spec).read_text()
-    cases = [
-        ("group_ok", "g_key' = style,", "g_key' = (style + 1) % 7,"),
-        ("life_ok", """events' = if (owner) [e("R", "pix", 0)] else [],""", "events' = [],"),
-    ]
-    for name, old, new in cases:
+    for name, old, new, _ in QUINT_MUTANTS:
         if old not in source:
             raise Gate(f"{name}: missing mutation site")
         mutant = h.evidence / "quint" / f"{name}.qnt"
@@ -277,7 +278,7 @@ def check_quint_mutants(h, spec):
 
 def gate_quint(h):
     spec = f"{DIR}/Emphasis.qnt"
-    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     (qdir / "directed").mkdir()
     h.run("quint-test-directed", ["quint", "test", spec, "--backend", "rust", "--seed", str(QUINT_SEED),
@@ -312,7 +313,6 @@ def gate_quint(h):
         raise Gate(f"incomplete fault coverage: {faults}")
     h.coverage["quint"] = {"seed": QUINT_SEED, "directed_traces": len(files), "random_traces": len(rnd),
                            "max_steps": RANDOM_STEPS, "operations": dict(ops), "fault_sites": dict(faults)}
-    check_quint_mutants(h, spec)
     return traces
 
 
@@ -531,18 +531,23 @@ MUTANTS = {
 
 
 def gate_mutants(h):
-    names = ",".join(f"gekko_text.{t}" for t in MUTANT_TESTS.values())
-    extra = [*TEST_DEFINES, f"-define:ODIN_TEST_NAMES={names}", "-define:ODIN_TEST_THREADS=1"]
+    names = list(MUTANT_TESTS.values())
+    flags = [*TEST_DEFINES, "-build-mode:test", "-define:ODIN_TEST_THREADS=1"]
+
+    def run_selected(label, root, expect_fail=False):
+        binary = fresh(h.evidence / "bin" / label)
+        h.run(f"{label}-build", odin_cmd("build", root / "text", "debug", binary, flags))
+        return h.run(label, gate_verdicts.selection_argv(binary, "gekko_text", names), expect_fail=expect_fail)
+
     base = copy_tree(h, "baseline")
-    log = h.run("mutant-baseline", odin_cmd("test", base / "text", "debug", fresh(h.evidence / "bin" / "mut-baseline"), extra))
+    log = run_selected("mutant-baseline", base)
     if not re.search(r"Finished 3 tests", log) or re.search(r"\[ERROR\]", log):
         raise Gate("unmodified baseline did not pass the three named tests")
     results = {}
     for name, (edits, needle) in MUTANTS.items():
         root = copy_tree(h, name)
         apply_edits(root, edits)
-        log = h.run(f"mutant-{name}", odin_cmd("test", root / "text", "debug", fresh(h.evidence / "bin" / f"mut-{name}"), extra),
-                    expect_fail=True)
+        log = run_selected(f"mutant-{name}", root, expect_fail=True)
         if re.search(r"Error:|Syntax Error", log) and "Finished" not in log:
             raise Gate(f"mutant {name} did not compile: unrelated diagnostics")
         if not re.search(r"Finished 3 tests\b", log) or needle not in log:
@@ -597,6 +602,9 @@ def check_comparators(rows, vec_out, expected_steps, tdir, mode):
         raise Gate("trace control survived")
 
 
+THEOREM_ANCHOR = "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435456 := by"
+
+
 def gate_controls(h):
     # Proof control: baseline proves, a falsified statement is rejected at limit_ok.
     ldir = h.evidence / "lean" / "control"
@@ -607,13 +615,12 @@ def gate_controls(h):
     clean = ldir / "text" / "emphasis" / "Emphasis.lean"
     clean.write_text(src)
     h.run("control-theorem-baseline", ["bin/raven", "lean", "prove", str(clean)], env=env)
-    anchor = "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435456 := by"
-    if src.count(anchor) != 1:
+    if src.count(THEOREM_ANCHOR) != 1:
         raise Gate("proof control anchor missing")
     src_lines = src.splitlines()
     thm_start = next(i + 1 for i, l in enumerate(src_lines) if l.startswith("theorem limit_ok "))
     thm_end = next((i for i in range(thm_start, len(src_lines)) if src_lines[i].startswith(("theorem ", "def ", "end "))), len(src_lines))
-    clean.write_text(src.replace(anchor, "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435455 := by"))
+    clean.write_text(src.replace(THEOREM_ANCHOR, "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435455 := by"))
     plog = h.run("control-theorem-mutant", ["bin/raven", "lean", "prove", str(clean)], env=env, expect_fail=True)
     # Lean diagnostics identify the failing source position, sometimes without a theorem name.
     m = re.search(r"(?m)^" + re.escape(str(clean)) + r":(\d+):\d+:\s*error: Type mismatch\s*$", plog)
@@ -622,7 +629,7 @@ def gate_controls(h):
             plog.count("error:") != 1 or not mismatch or mismatch.start() < m.end()):
         raise Gate(f"unexpected failure in limit_ok control (lines {thm_start}..{thm_end}): {plog.strip()}")
     say(f"CONTROL theorem rejected: limit_ok (Emphasis.lean:{m.group(1)}, expected <= 268435455)")
-    h.coverage["controls"] = ["box width", "projection mode", "range error", "unit error", "union error", "trace cursor", f"theorem limit_ok:{m.group(1)}"]
+    h.coverage["controls"] = [f"theorem limit_ok:{m.group(1)}"]
 
 
 def gate_bench(h):
@@ -647,8 +654,19 @@ def main():
         gate_tests(h, rows, in_path, traces)
         gate_closure(h, "after-build")
         gate_imports(h)
-        gate_mutants(h)
-        gate_controls(h)
+        h.coverage["input_tests"] = ["box width", "projection mode", "range error", "unit error", "union error", "trace cursor"]
+        spec = f"{DIR}/Emphasis.qnt"
+
+        def controls():
+            check_quint_mutants(h, spec)
+            gate_mutants(h)
+            gate_controls(h)
+
+        anchors = [fault_controls.Anchor(name, spec, old, count) for name, old, _, count in QUINT_MUTANTS]
+        anchors += [fault_controls.Anchor(name, "text/emphasis.odin", old)
+                    for name, (edits, _) in MUTANTS.items() for old, _ in edits]
+        anchors.append(fault_controls.Anchor("limit_ok", f"{DIR}/Emphasis.lean", THEOREM_ANCHOR))
+        fault_controls.gate("verify:text-emphasis", h.coverage["tests_expected"], anchors, controls, root=REPO)
         if check_modes.release():
             gate_bench(h)
         else:

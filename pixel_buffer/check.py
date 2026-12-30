@@ -30,6 +30,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "scripts"))
 sys.path.append(str(ROOT / "pixel_buffer"))
+import fault_controls
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import inventory  # noqa: E402
@@ -493,28 +494,20 @@ def key_coverage(keys):
         fail(f"key set lacks required axes: {missing}")
 
 
-def check_geometry_audit(source, output):
+def check_geometry_source(source):
     names = {"endpoint_check", "scissor_exact", "skip_exact", "narrow", "cell_index",
              "clip_invariant", "bounded_center", "full_identity", "all_orientations"}
     if re.search(r"\b(?:sorry|admit|axiom|native_decide)\b", source):
         fail("unproved geometry claim")
     if not names <= set(re.findall(r"^theorem (\w+)", source, re.M)):
         fail("incomplete geometry theorem set")
-    success = re.search(r"^axiom audit ok: (?:.*/)?pixel_buffer/region/Geometry\.lean "
-                        r"\(\d+ declarations, (\d+) theorems, only propext/Classical\.choice/Quot\.sound\)$",
-                        output, re.M)
-    if not success or int(success.group(1)) < len(names):
-        fail("geometry audit missing or incomplete")
 
 
 def lean_stage(run):
     geometry = PKG + "/region/Geometry.lean"
-    _, audit, _ = run_cmd(run, "lean-geometry", ["bin/raven", "lean", "prove", geometry], timeout=1800)
-    check_geometry_audit((ROOT / geometry).read_text(), audit)
+    check_geometry_source((ROOT / geometry).read_text())
     src = PKG + "/Decisions.lean"
-    _, text, _ = run_cmd(run, "lean-prove", ["bin/raven", "lean", "prove", src], timeout=1800)
-    if re.search(r"sorryAx|Lean\.ofReduceBool|Classical\.choice.*native", text):
-        fail("axiom audit reports a forbidden axiom")
+    print(f"proofs of {geometry} and {src}: verify:formal", flush=True)
     rng = random.Random(SEED)
     rows = gen_keys(rng)
     key_coverage(rows)
@@ -601,7 +594,7 @@ def random_traces(run, spec, qdir):
 
 def quint_stage(run):
     spec = PKG + "/lifecycle.qnt"
-    run_cmd(run, "quint-check", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = run.art / "quint"
     qdir.mkdir()
     directed = []
@@ -802,7 +795,7 @@ MUTATIONS = [
     ("owner-first", DEC, "if t.owner != s.active_owner {return 0, .Owner}", "if false {return 0, .Owner}",
      ["test_rejection_precedence"], "a foreign-owner ticket is reported as Stale, not Owner"),
 ]
-MUTATION_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", "-define:ODIN_TEST_THREADS=1",
+MUTATION_FLAGS = ["-o:none", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-vet", "-strict-style", "-warnings-as-errors", "-define:ODIN_TEST_THREADS=1",
                   "-define:ODIN_TEST_FANCY=false"]
 BUILD_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", f"-o:{check_modes.binary_mode()}"]
 
@@ -872,6 +865,9 @@ def first_diff(a, b):
     return None
 
 
+VECTOR_ANCHOR = "if v.data_size < span {"
+
+
 def vector_mutation(run):
     """The vector comparison stage must see a mutated layout decision at the predicted first row."""
     name = "vector-layout-span"
@@ -891,7 +887,7 @@ def vector_mutation(run):
             break
     if predicted is None:
         fail(f"mutation {name}: no key exercises the mutated guard")
-    digest = apply_mutation(tree, DEC, "if v.data_size < span {", "if v.data_size + 1 < span {", name)
+    digest = apply_mutation(tree, DEC, VECTOR_ANCHOR, "if v.data_size + 1 < span {", name)
     run_cmd(run, f"mutation-{name}-mutant-build", build(mut_bin), timeout=1800)
     _, mut_out, _ = run_cmd(run, f"mutation-{name}-mutant", [mut_bin, "--keys", keys])
     diff = first_diff(mut_out.splitlines(), lean)
@@ -1007,15 +1003,22 @@ def native_mutations(run):
 
 
 def mutation_stage(run):
-    done = decision_mutations(run)
-    vector_mutation(run)
     quint_mutations(run)
-    done += 1 + 2  # vector comparison and the two ITF controls
-    done += native_mutations(run)
-    expected = len(MUTATIONS) + 1 + 2 + len(NATIVE_MUTATIONS)
-    if done != expected:
-        fail(f"only {done} of {expected} mutation controls ran")
-    run.manifest_extra["mutations"] = done
+    run.manifest_extra["input_tests"] = 2
+
+    def controls():
+        done = decision_mutations(run)
+        vector_mutation(run)
+        done += 1 + native_mutations(run)
+        expected = len(MUTATIONS) + 1 + len(NATIVE_MUTATIONS)
+        if done != expected:
+            fail(f"only {done} of {expected} source controls ran")
+        run.manifest_extra["mutations"] = done
+
+    anchors = [fault_controls.Anchor(name, rel, old)
+               for name, rel, old, *_ in [*MUTATIONS, *NATIVE_MUTATIONS]]
+    anchors.append(fault_controls.Anchor("vector-layout-span", DEC, VECTOR_ANCHOR))
+    fault_controls.gate("verify:pixel-buffer", len(run.shared["lean"]), anchors, controls, root=ROOT)
 
 
 def main():

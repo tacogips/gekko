@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run text-pane model, replay, native tests and negative controls."""
-import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,8 @@ import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
+import check_runner
+import fault_controls
 import check_modes
 import raven_output
 import gate_verdicts
@@ -79,7 +80,7 @@ class Run:
     def command(self, name, args, cwd=ROOT, require=True):
         args = list(map(str, args))
         log = self.out / f"{name}.log"
-        with shared_build.SLOTS, log.open("wb") as output:
+        with log.open("wb") as output:
             try:
                 with subprocess.Popen(args, cwd=cwd, env=self.env, stdout=output,
                                       stderr=subprocess.STDOUT, process_group=0) as child:
@@ -144,7 +145,7 @@ def declared_tests(package):
 
 
 def model(run, mode):
-    run.command("model-check", [RAVEN, "quint", "check", SPEC])
+    print(f"proofs of {SPEC}: verify:formal", flush=True)
     directed = run.out / "directed"
     directed.mkdir()
     run.command("model-directed", ["quint", "test", SPEC, "--backend", "rust", "--out-itf",
@@ -193,10 +194,8 @@ def mutant(run, mode, control):
 
 
 def parallel(jobs):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as workers:
-        futures = [workers.submit(*job) for job in jobs]
-        for future in futures:
-            future.result()
+    return check_runner.parallel([(str(index), lambda function=function, args=args: function(*args))
+                                  for index, (function, *args) in enumerate(jobs)])
 
 
 def main():
@@ -225,7 +224,9 @@ def main():
                 if receipt.splitlines() != ["PANE CLASS REFUSAL PASS"]:
                     raise RuntimeError("Missing class refusal receipt")
             inputs = {filename: (ROOT / filename).read_bytes() for _, filename, *_ in CONTROLS}
-            parallel([(mutant, run, modes[0], spec) for spec in CONTROLS])
+            fault_controls.gate("verify:text-panes", len(SUITES),
+                                [fault_controls.Anchor(name, rel, old) for name, rel, old, *_ in CONTROLS],
+                                lambda: parallel([(mutant, run, modes[0], spec) for spec in CONTROLS]), root=ROOT)
             if any((ROOT / path).read_bytes() != content for path, content in inputs.items()):
                 raise RuntimeError("A mutation changed original sources")
             status = 0

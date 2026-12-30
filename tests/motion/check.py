@@ -16,7 +16,6 @@ stays in a unique `motion-check.*` directory under Raven home. Nothing here writ
 sources. The system reduce-motion setting is never written.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -33,6 +32,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
@@ -47,7 +48,6 @@ CONSUMER = "tests/motion/consumer"
 MODES = check_modes.modes()
 SCENARIOS = ("frames", "hidden", "idle", "move", "setting")
 SCENARIO_TIMEOUT = 20
-POOL = shared_build.WIDTH
 TEST_FILES = ("window/frame_clock_test.odin", "window/motion_test.odin")
 TEST_COUNT = 8
 STALL_FILES = ("tests/motion/consumer/stall_test.odin",)
@@ -115,20 +115,19 @@ class Harness:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
-        with shared_build.SLOTS:
-            child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, start_new_session=True)
-            try:
-                out, err = child.communicate(timeout=timeout)
-                rc = child.returncode
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                out, err = child.communicate()
-                rc = 124
-            except BaseException:
-                os.killpg(child.pid, signal.SIGKILL)
-                child.communicate()
-                raise
+        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = child.communicate(timeout=timeout)
+            rc = child.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            out, err = child.communicate()
+            rc = 124
+        except BaseException:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+            raise
         out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         log.write_text("$ " + " ".join(argv) + "\n" + out + err + f"\n--- EXIT {rc} ---\n")
         with self.lock:
@@ -149,10 +148,7 @@ class Harness:
 
 
 def parallel(jobs):
-    """Runs the callables in a pool; the first failure in job order is raised."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=POOL) as pool:
-        futures = [pool.submit(job) for job in jobs]
-        return [f.result() for f in futures]
+    return check_runner.parallel([(str(index), job) for index, job in enumerate(jobs)])
 
 
 def gate_tools(h):
@@ -282,7 +278,7 @@ def build_example(h, root, mode, label):
 
 def scenario(h, label, exe, name):
     """Returns (verdict, exit, output); verdict is "PASS", "SKIP" or None."""
-    with h.native:
+    with h.native, check_runner.exclusive("screen"):
         rc, out = h.run(label, [exe, "--scenario", name], timeout=SCENARIO_TIMEOUT)
     final = [line for line in out.splitlines() if line.startswith(("PASS ", "SKIP ", "CHECK FAILED"))]
     verdict = None
@@ -419,9 +415,8 @@ def pinned_sources():
 
 
 HEADLESS = (("tools", gate_tools), ("hygiene", gate_hygiene), ("vet", gate_vet),
-            ("tests", gate_tests), ("mutation controls", gate_controls))
-SMOKE = (("tools", gate_tools), ("hygiene", gate_hygiene), ("native scenarios", gate_native),
-         ("native mutation controls", lambda h: gate_controls(h, native=True)))
+            ("tests", gate_tests))
+SMOKE = (("tools", gate_tools), ("hygiene", gate_hygiene), ("native scenarios", gate_native))
 
 
 def main(argv=None):
@@ -438,6 +433,12 @@ def main(argv=None):
         for label, gate in SMOKE if smoke else HEADLESS:
             gate(h)
             print(f"ok {label}", flush=True)
+        anchors = [fault_controls.Anchor(name, rel, old)
+                   for name, (rel, old, _, target) in CONTROLS.items()
+                   if isinstance(target, tuple) == smoke]
+        task = "smoke:motion" if smoke else "verify:motion"
+        real = sum(h.coverage["scenarios"].values()) if smoke else h.coverage["tests"]
+        fault_controls.gate(task, real, anchors, lambda: gate_controls(h, native=smoke), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

@@ -6,7 +6,6 @@ referenced alone and must be refused by that name. Nothing is built or run.
 Usage: check_hidden.py OUT [ROOT]. OUT receives the importers; ROOT is the tree to import.
 """
 
-import concurrent.futures
 import re
 import subprocess
 import sys
@@ -14,6 +13,8 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
+import check_runner
 
 USED = '''package importer
 
@@ -88,9 +89,8 @@ def main(argv):
     folder = Path(tempfile.mkdtemp(prefix="hidden.", dir=Path(argv[0]).resolve()))
     root = Path(argv[1]).resolve() if len(argv) == 2 else REPO
     cases = {"used": USED, **{name: PROBE % reference for name, reference in HIDDEN.items()}}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        futures = {name: pool.submit(check, folder, root, name, text) for name, text in cases.items()}
-        results = {name: future.result() for name, future in futures.items()}
+    results = dict(zip(cases, check_runner.parallel([
+        (name, lambda name=name, text=text: check(folder, root, name, text)) for name, text in cases.items()])))
     failed = []
     for name, (code, output) in results.items():
         errors = [line for line in output.splitlines() if re.search(r"\bError:", line)]

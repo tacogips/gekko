@@ -9,6 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 
 def isolated_work(prefix):
@@ -46,7 +47,7 @@ def require_distinct(states, seen, path):
 
 
 def generate(work, log):
-    run(log, [RAVEN, "quint", "check", SPEC])
+    print(f"proofs of {SPEC.relative_to(ROOT)}: verify:formal", flush=True)
     files = []
     for name, steps in DIRECTED.items():
         out = run(log, ["quint", "test", SPEC, "--backend", "rust", "--seed", 41,
@@ -125,6 +126,9 @@ def audit_stale_failure(output, exe, trace):
     ], "unexpected stale serial replay failure")
 
 
+STALE_GUARD = "if !v.id_matches {return .Stale}"
+
+
 def stale_control(work, log, trace):
     """Remove the serial check in a disposable production copy only."""
     require(trace.name.startswith("borrowTest."), "expected borrowTest")
@@ -139,7 +143,7 @@ def stale_control(work, log, trace):
         shutil.copytree(ROOT / folder, tree / folder)
     target = tree / "pixel_buffer/decisions/pass_capability.odin"
     original = target.read_bytes()
-    anchor = b"if !v.id_matches {return .Stale}"
+    anchor = STALE_GUARD.encode()
     require(original.count(anchor) == 1, "ambiguous serial guard")
     for stage in ("clean", "mutant", "restored"):
         mutant = stage == "mutant"
@@ -209,7 +213,9 @@ if __name__ == "__main__":
         with (work / "check.log").open("w") as log:
             files = generate(work, log)
             replay(work, log, files)
-            stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest.")))
+            fault_controls.gate("verify:pass-lifetime", len(files), [
+                fault_controls.Anchor("stale serial", "pixel_buffer/decisions/pass_capability.odin", STALE_GUARD)
+            ], lambda: stale_control(work, log, next(p for p in files if p.name.startswith("borrowTest."))), root=ROOT)
     finally:
         scratch.cleanup()
     modes = dict(check_modes.select(("debug", "-debug"), ("speed", "-o:speed")))

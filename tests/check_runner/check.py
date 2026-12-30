@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Verification of scripts/check_runner.py (run: mise run verify:check-runner).
 
-The lock model type check and its refutation control, the three test files side by side, then the mutation controls: one exact edit
-to a copy of the runner makes one named test fail by assertion while it passes unchanged.
-At most three workers. Evidence stays in check-runner-verify.* under Raven home.
+Run the three test files through the shared slot limit. Requested controls refute the lock
+model and require each edited runner copy to fail a named assertion. Evidence stays in check-runner-verify.* under Raven home.
 """
 
 import os
@@ -11,7 +10,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from pathlib import Path as _RavenPath
@@ -19,6 +17,8 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import check_runner
+import fault_controls
 import raven_output
 
 HERE = Path(__file__).resolve().parent
@@ -27,7 +27,6 @@ RUNNER = ROOT / "scripts" / "check_runner.py"
 SPEC = "tests/check_runner/locks.qnt"
 FILES = ("test_runner.py", "test_inputs.py", "test_store.py")
 TIMEOUT = 1800
-WORKERS = 3
 
 # name: (old, new, the test that must notice)
 CONTROLS = {
@@ -80,6 +79,16 @@ CONTROLS = {
     "M15 tools omitted from sandbox": (
         '    allow += [f"(subpath {q(root / d)})" for d in tools]', '    pass',
         "test_inputs.Reuse.test_tool_directory_requires_a_producer"),
+    "M16 exact budget considered slow": (
+        "if duration > limit:", "if duration >= limit:",
+        "test_runner.Budget.test_boundary_and_exceptions"),
+    "M17 budget verdict ignored": (
+        'if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 1',
+        'if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 0',
+        "test_runner.Budget.test_boundary_and_exceptions"),
+    "M18 controls setting not forwarded": (
+        "self.base_env[CONTROLS] = controls", "pass",
+        "test_inputs.Reuse.test_controls_setting_is_part_of_the_key"),
 }
 
 
@@ -105,7 +114,6 @@ def run(evidence, name, argv, cwd=ROOT, env=None, fail=False):
 
 
 def model(evidence):
-    run(evidence, "quint-check", ["bin/raven", "quint", "check", SPEC])
     output = run(evidence, "quint-control",
                  ["bin/raven", "quint", "refute", SPEC, "progressControl",
                   "--step", "stepBuilderWaitsForSlot"])
@@ -142,22 +150,26 @@ def main():
     print(f"evidence: {evidence}", flush=True)
     declared = sum(len(re.findall(r"^\s*def test_\w+", (HERE / f).read_text(), re.M)) for f in FILES)
     try:
-        model(evidence)
-        print("lock model ok", flush=True)
-        with ThreadPoolExecutor(WORKERS) as pool:
-            count = sum(pool.map(lambda name: tests(evidence, name), FILES))
+        print(f"proofs of {SPEC}: verify:formal", flush=True)
+        count = sum(check_runner.parallel([(name, lambda name=name: tests(evidence, name)) for name in FILES]))
         if count != declared:
             raise Failure(f"ran {count} tests, the files declare {declared}")
         print(f"tests ok: {count}", flush=True)
-        with ThreadPoolExecutor(WORKERS) as pool:
-            jobs = [pool.submit(control, evidence, i, name, *rest)
+
+        def controls():
+            jobs = [(name, lambda i=i, name=name, rest=rest: control(evidence, i, name, *rest))
                     for i, (name, rest) in enumerate(CONTROLS.items(), 1)]
-            for job in jobs:
-                job.result()
-    except (Failure, subprocess.TimeoutExpired) as e:
+            check_runner.parallel([*jobs, ("progressControl", lambda: model(evidence))])
+            return len(jobs) + 1
+
+        anchors = [fault_controls.Anchor(name, RUNNER.relative_to(ROOT), old)
+                   for name, (old, _, _) in CONTROLS.items()]
+        anchors.append(fault_controls.Anchor("progressControl", SPEC, "val progressControl ="))
+        detected = fault_controls.gate("verify:check-runner", count, anchors, controls, root=ROOT)
+    except (Failure, fault_controls.AnchorError, ValueError, subprocess.TimeoutExpired) as e:
         print(f"CHECK RUNNER FAIL: {e}")
         return 1
-    print(f"CHECK RUNNER PASS tests={count} controls={len(CONTROLS)}")
+    print(f"CHECK RUNNER PASS tests={count} controls={detected or 0}")
     return 0
 
 

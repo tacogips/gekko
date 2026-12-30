@@ -3,7 +3,7 @@
 Usage: check.py [--root DIR] [--list]
 
 Reads mise.toml, the shell files and every Python file outside vendor, .agents and
-tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R12) and a task or
+tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R16) and a task or
 file:line. R12 requires the fatal bad-memory define on every `odin test` in mise.toml.
 ALLOWED lists the literals that stay, with their exact number per file.
 
@@ -13,6 +13,8 @@ catch that.
 
 import argparse
 import ast
+from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 import re
 import subprocess
@@ -55,21 +57,148 @@ ALLOWED = {
 }
 CHECK_PREFIXES = ("test", "verify:", "parity:", "smoke:", "live:", "build:check-")
 VARIABLE = "ODIN_CHECK_RELEASE"
+CONTROLS_VARIABLE = "ODIN_CHECK_CONTROLS"
+VARIABLES = (VARIABLE, CONTROLS_VARIABLE)
 HELPER = "scripts/check_modes.py"
 EXEMPT = "tests/check_modes/"
 # These name the variable: the runner forwards it, and its tests set it.
 READERS = ("scripts/check_runner.py", "tests/check_runner/")
+CONTROL_TASK = {"description": "Run the whole suite with every fault control",
+                "env": {CONTROLS_VARIABLE: "1"}, "run": "mise run test"}
 RELEASE_TASK = {"env": {VARIABLE: "1", "RAVEN_VERIFY_FRESH": "1"}, "run": "mise run test"}
 OPTIMIZED = re.compile(r"(?<![\w-])speed(?![\w])|-o:size|-o:aggressive")
 OPTIMIZED_TEXT = re.compile(r"-o:(speed|size|aggressive)")
 SELECT_SHELL = re.compile(r"check_modes\.py select [\w.-]+ [\w.-]+")
 ASSIGNMENT = re.compile(
-    r"(\w+)=\$\(python3 -B scripts/check_modes\.py (modes|extra|binary|describe|select [\w.-]+ [\w.-]+)\) \|\| exit 2")
+    r"(\w+)=\$\(python3 -B scripts/check_modes\.py (modes|extra|binary|describe|controls|select [\w.-]+ [\w.-]+)\) \|\| exit 2")
 LOOP = re.compile(r"\bfor (\w+) in ([^;\n]*?)\s*(?:;|$)", re.MULTILINE)
 # One `odin test` command up to the end of its shell statement.
 ODIN_TEST = re.compile(r"(?:^|[\s;&|(])odin test [^;&|\n]*")
 BAD_MEMORY = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 ODIN = re.compile(r"(?:^|[\s;&|(])odin (build|test|run|check) +(\"[^\"]*\"|\S+)")
+
+
+GATES = {
+    name: 1 for name in (
+        "atlas/check.py", "gputest/check.py", "image_codec/check.py", "images/check.py", "layout/check.py",
+        "pasteboard/check.py", "pixel_buffer/check.py", "pixel_buffer/pass/lifetime/verify.py",
+        "pixel_buffer/pass/lifetime/verify_traces.py", "pixel_buffer/pass/stalls/test_audit.py",
+        "popup/check.py", "projected/controls.py", "quad_store/check.py", "region_blur/check.py",
+        "scene_paint/check.py", "status_item/check.py", "surface/check.py", "tests/check_runner/check.py",
+        "tests/close_request/check.py", "tests/consumer_gaps/check.py", "tests/dialogs/check.py",
+        "tests/draw_helpers/check.py", "tests/file_sheet/check.py", "tests/gekko_ax/check.py",
+        "tests/gekko_input/check.py", "tests/gekko_side/check.py", "tests/geometry_startup/check.py",
+        "tests/motion/check.py", "tests/nested_svg/check.py", "tests/resident_unattended/check.py",
+        "tests/resident_window/check.py", "tests/rest_gekko/check.py", "tests/surface_region/check.py",
+        "tests/svg_image/check.py", "tests/text_panes/check.py", "tests/unattended_status_item/check.py",
+        "tests/unattended_window/check.py", "text/boundaries/check.py", "text/emphasis/check.py",
+        "text_field/check.py", "window/backdrop/controls.py", "window/fixture/controls.py",
+        "window/retirement/controls.py",
+    )
+}
+GATES.update({"tests/fault_controls/test_fault_controls.py": 5, "tests/raven_output/test_output.py": 2})
+FORMAL_CALLS = {
+    "scene_paint/check.py": (2, "mutated copy and its staged baseline"),
+    "status_item/check.py": (1, "mutated copy"),
+    "tests/dialogs/check.py": (1, "mutated copy"),
+    "tests/file_sheet/check.py": (2, "mutated copies"),
+    "tests/resident_unattended/check.py": (1, "mutated copy"),
+    "tests/resident_window/check.py": (2, "mutated copy and its staged baseline"),
+    "tests/unattended_window/check.py": (1, "mutated copy"),
+    "text/emphasis/check.py": (2, "mutated copy and its staged baseline"),
+    **{f".riela/workflows/{workflow}/verify.py": (2, "Riela proof gate") for workflow in (
+        "caret-boundaries", "copy-stalls", "projected-pass", "window-backdrop", "window-fixture", "window-retirement",
+    )},
+}
+# Standalone diagnostics and test fixtures that do not invoke these checks in the suite.
+FORMAL_FIXTURES = {
+    **{f".riela/workflows/{workflow}/test_verify.py": (2, "stub command expectations") for workflow in (
+         "projected-pass", "window-backdrop", "window-fixture", "window-retirement",
+    )},
+    ".riela/workflows/caret-boundaries/test_verify.py": (8, "stub command expectations"),
+    "tests/driver_controls/test_drivers.py": (2, "stub command expectations"),
+    "pixel_buffer/optimization/check_mutations.py": (1, "standalone optimization diagnostic"),
+    "pixel_buffer/optimization/check_traces.py": (1, "standalone optimization diagnostic"),
+    "pixel_buffer/optimization/check_vectors.py": (1, "standalone optimization diagnostic"),
+    "pixel_buffer/optimization/test_mutations.py": (1, "stub command expectations"),
+    "pixel_buffer/pass/check.py": (2, "standalone pass diagnostic"),
+    **{f"pixel_buffer/pass/lifetime/verify_{name}.py": (1, "standalone lifetime diagnostic") for name in (
+        "dual", "pool", "scoped", "scoped_dual",
+    )},
+    "pixel_buffer/region/check_traces.py": (1, "standalone region diagnostic"),
+    "pixel_buffer/region/check_vectors.py": (1, "standalone region diagnostic"),
+}
+FORMAL_COMMANDS = {("lean", "prove"), ("quint", "check")}
+PRIVATE_WORKERS = {"ThreadPoolExecutor", "BoundedSemaphore", "max_workers"}
+
+
+def driver_rules(report, name, tree):
+    gates, formal = 0, 0
+    modules = {"check_modes"}
+    for statement in tree.body:
+        if isinstance(statement, ast.Import):
+            modules.update(alias.asname for alias in statement.names if alias.name == "check_modes" and alias.asname)
+        if isinstance(statement, ast.ImportFrom) and statement.module == "check_modes":
+            if any(alias.name == "controls" for alias in statement.names) and name != "scripts/fault_controls.py":
+                report.fail("R13", f"{name}:{statement.lineno}", "import fault_controls to run controls")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in modules and node.attr == "controls" and name != "scripts/fault_controls.py":
+                if name != "tests/fault_controls/test_fault_controls.py":
+                    report.fail("R13", f"{name}:{node.lineno}", "controls must go through fault_controls.gate")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            function = node.func
+            if isinstance(function.value, ast.Name) and function.value.id == "fault_controls" and function.attr == "gate":
+                gates += 1
+        if isinstance(node, (ast.List, ast.Tuple)):
+            values = [item.value if isinstance(item, ast.Constant) else None for item in node.elts]
+            if any(isinstance(a, str) and isinstance(b, str) and (a, b) in FORMAL_COMMANDS
+                   for a, b in zip(values, values[1:])):
+                formal += 1
+        worker_name = None
+        if isinstance(node, ast.Name):
+            worker_name = node.id
+        elif isinstance(node, ast.Attribute):
+            worker_name = node.attr
+        elif isinstance(node, ast.alias):
+            worker_name = node.name
+        elif isinstance(node, ast.keyword):
+            worker_name = node.arg
+        if worker_name in PRIVATE_WORKERS:
+            report.fail("R15", f"{name}:{node.lineno}", f"{worker_name} bypasses the shared slot limit")
+    if gates != GATES.get(name, 0):
+        report.fail("R13", name, f"{gates} calls to fault_controls.gate, expected {GATES.get(name, 0)}")
+    count, reason = FORMAL_CALLS.get(name, FORMAL_FIXTURES.get(name, (0, "covered by verify:formal")))
+    if formal != count:
+        report.fail("R14", name, f"{formal} formal calls, expected {count} ({reason})")
+
+
+class Sources:
+    """An inventory snapshot. A rejection fixture refreshes only the file it replaces."""
+
+    def __init__(self, root):
+        self.root = root
+        self.names = files(root)
+        self.text = {}
+        for name in {"mise.toml", *(n for n in self.names if n.endswith((".py", ".sh")))}:
+            self.refresh(name)
+
+    def refresh(self, name):
+        self.text[name] = (self.root / name).read_text()
+
+
+@lru_cache(maxsize=2048)
+def parsed_findings(name, digest, text):
+    report = Report()
+    try:
+        tree = ast.parse(text, name)
+    except SyntaxError as error:
+        report.fail("R6", name, f"cannot be parsed: {error}")
+        return tuple(report.failures), False
+    python(report, name, tree)
+    driver_rules(report, name, tree)
+    return tuple(report.failures), guarded(tree) if name in RELEASE_ONLY else False
+
 
 
 def files(root):
@@ -135,8 +264,9 @@ def shell(report, where, script):
         for name in re.findall(r"\$\{?(modes|extra)\b", loop.group(2)):
             if not any(at < loop.start() and var == name for at, var in assigned):
                 report.fail("R4", where, f"loop over ${name} with no assignment before it")
-    if VARIABLE in text:
-        report.fail("R8", where, f"only the helper reads {VARIABLE}")
+    for variable in VARIABLES:
+        if variable in text:
+            report.fail("R8", where, f"only the helper reads {variable}")
 
 
 def unconditional_odin(script):
@@ -155,25 +285,48 @@ def unconditional_odin(script):
     return False
 
 
-def tasks(report, root):
-    data = tomllib.loads((root / "mise.toml").read_text())
+def bad_memory(report, name, scripts):
+    for script in scripts:
+        for _, line in code_lines(script):
+            for command in ODIN_TEST.findall(line):
+                if BAD_MEMORY not in command.split():
+                    report.fail("R12", name, f"test without {BAD_MEMORY}: {command.strip()[:100]}")
+
+
+def order_rules(report, text, all_tasks):
+    current = None
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r'\[tasks\.(?:"([^"]+)"|([\w-]+))\]', line.strip())
+        if match:
+            current = match[1] or match[2]
+        if current in all_tasks and re.match(r"^\s*wait_for\s*=", line):
+            prior = lines[index - 1] if index else ""
+            waiting = all_tasks[current].get("wait_for", [])
+            if len([waiting] if isinstance(waiting, str) else waiting) > 3 or not prior.lstrip().startswith("#"):
+                report.fail("R16", current, "wait_for needs a preceding reason and may name at most three tasks")
+
+
+def tasks(report, text):
+    data = tomllib.loads(text)
     all_tasks = data.get("tasks", {})
-    if VARIABLE in data.get("env", {}):
-        report.fail("R8", "mise.toml [env]", f"sets {VARIABLE}")
+    for variable in VARIABLES:
+        if variable in data.get("env", {}):
+            report.fail("R8", "mise.toml [env]", f"sets {variable}")
     for name, task in all_tasks.items():
         scripts = run_lines(task)
-        if name != "test:release" and VARIABLE in task.get("env", {}):
-            report.fail("R8", name, f"sets {VARIABLE}")
+        for allowed, variable in zip(("test:release", "test:controls"), VARIABLES):
+            if name != allowed and variable in task.get("env", {}):
+                report.fail("R8", name, f"sets {variable}")
         if name not in BENCHMARKS:
             for script in scripts:
                 for line in optimized_lines(script):
                     report.fail("R1", name, f"optimized build outside the helper: {line[:100]}")
                 shell(report, name, script)
+        bad_memory(report, name, scripts)
         for script in scripts:
-            for _, line in code_lines(script):
-                for command in ODIN_TEST.findall(line):
-                    if BAD_MEMORY not in command.split():
-                        report.fail("R12", name, f"test without {BAD_MEMORY}: {command.strip()[:100]}")
+            if re.search(r"\b(?:lean prove|quint check)\b", script):
+                report.fail("R14", name, "tracked proofs and model checks go through verify:formal")
         uses_extra = any(m.group(2) == "extra" for s in scripts for m in ASSIGNMENT.finditer(s))
         if uses_extra and not any(unconditional_odin(s) for s in scripts):
             report.fail("R5", name, "uses extra but has no unconditional odin command")
@@ -184,7 +337,7 @@ def tasks(report, root):
     for name, task in all_tasks.items():
         if not (name == "test" or name.startswith(CHECK_PREFIXES[0] + ":") or name.startswith(CHECK_PREFIXES[1:])):
             continue
-        if name == "test:release":
+        if name in ("test:release", "test:controls"):
             continue
         seen, queue = {name}, [name]
         while queue:
@@ -198,6 +351,9 @@ def tasks(report, root):
     release = all_tasks.get("test:release", {})
     if {k: release.get(k) for k in ("env", "run")} != RELEASE_TASK or set(release) - {"env", "run", "description"}:
         report.fail("R9", "test:release", "must set exactly ODIN_CHECK_RELEASE=1 and RAVEN_VERIFY_FRESH=1 and run `mise run test`")
+    if all_tasks.get("test:controls") != CONTROL_TASK:
+        report.fail("R9", "test:controls", "must run test with only fault controls enabled")
+    order_rules(report, text, all_tasks)
     if "verify:check-modes" not in depends(all_tasks.get("test", {})):
         report.fail("R9", "test", "does not depend on verify:check-modes")
     return all_tasks
@@ -234,8 +390,8 @@ def python(report, name, tree):
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
             continue
-        if node.value == VARIABLE and not name.startswith(READERS):
-            report.fail("R8", f"{name}:{node.lineno}", f"only the helper reads {VARIABLE}")
+        if node.value in VARIABLES and not name.startswith(READERS):
+            report.fail("R8", f"{name}:{node.lineno}", f"only the helper reads {node.value}")
         if id(node) not in ignored and (node.value == "speed" or OPTIMIZED_TEXT.search(node.value)):
             found.append((f"{name}:{node.lineno}", repr(node.value[:60])))
     allow(report, "R6", name, sorted(found, key=lambda hit: int(hit[0].rsplit(":", 1)[1])))
@@ -251,37 +407,41 @@ def guarded(tree):
     return False
 
 
-def check(root):
+def check(root, sources=None):
     """(failures, counts) for the tree at root."""
+    if sources is None:
+        sources = Sources(root)
     report = Report()
-    all_tasks = tasks(report, root)
+    all_tasks = tasks(report, sources.text["mise.toml"])
     commands, flagless, users = 0, 0, 0
     scripts = [(name, s) for name, task in all_tasks.items() for s in run_lines(task)]
-    users += any("check_modes.py" in s for _, s in scripts)
-    for name in files(root):
+    users += any("check_modes.py" in script for _, script in scripts)
+    release_guards = set()
+    for name in sources.names:
         if name == HELPER or name.startswith(EXEMPT):
             continue
         if name.endswith(".sh"):
-            text = (root / name).read_text()
+            text = sources.text[name]
             shell(report, name, text)
             allow(report, "R7", name, [(name, line) for line in optimized_lines(text)])
             users += "check_modes.py" in text
             scripts.append((name, text))
         elif name.endswith(".py"):
-            text = (root / name).read_text()
-            try:
-                tree = ast.parse(text, name)
-            except SyntaxError as error:
-                report.fail("R6", name, f"cannot be parsed: {error}")
-                continue
-            python(report, name, tree)
+            text = sources.text[name]
+            findings, release_guard = parsed_findings(name, sha256(text.encode()).digest(), text)
+            report.failures.extend(findings)
+            if release_guard:
+                release_guards.add(name)
             users += bool(re.search(r"^\s*import check_modes\b", text, re.MULTILINE))
-    present = set(files(root))
+    present = set(sources.names)
     for name in ALLOWED:
         if name not in present:
             report.fail("R7" if name.endswith(".sh") else "R6", name, "listed in ALLOWED and not found")
+    for rule, entries in (("R13", GATES), ("R14", FORMAL_CALLS)):
+        for name in sorted(set(entries) - present):
+            report.fail(rule, name, "listed script is missing")
     for name in RELEASE_ONLY:
-        if name not in present or not guarded(ast.parse((root / name).read_text(), name)):
+        if name not in release_guards:
             report.fail("R11", name, "does not stop first when this is not the release check")
     for _, script in scripts:
         for _, line in code_lines(script):
@@ -304,7 +464,7 @@ def assignments(script, release):
         words = kind.split()
         pair = words[1:] if words[0] == "select" else ["none", "speed"]
         chosen = pair if release else pair[:1]
-        found[name] = {"extra": pair[1:] if release else [], "binary": chosen[-1:]}.get(words[0], chosen)
+        found[name] = {"extra": pair[1:] if release else [], "binary": chosen[-1:], "controls": ["1"] if release else []}.get(words[0], chosen)
     return found
 
 

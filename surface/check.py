@@ -38,6 +38,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import check_runner
+import fault_controls
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -385,11 +387,8 @@ def gate_proof(h):
     source = REPO / "surface/Geometry.lean"
     digest = sha256(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "surface/Geometry.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print(f"proofs of surface/Geometry.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "surface/Geometry.lean")
     h.run("lean-olean", ["bin/raven", "lean", "olean", "surface/Geometry.lean"], env=env)
     if not (olean / "surface" / "Geometry.olean").is_file():
         raise Gate("the audited surface/Geometry.olean was not published")
@@ -424,7 +423,7 @@ def check_oracle_shape(oracle):
 
 def gate_quint(h):
     spec = "surface/producer.qnt"
-    h.run("quint-check", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     # Directed witnesses: one named ITF trace per `run` definition.
     ddir = qdir / "directed"
@@ -627,29 +626,26 @@ def control(h, case, oracle, test, edits, needles, hooks_run=True):
     h.coverage.setdefault("controls", []).append(case)
 
 
+MUTANTS = (
+    ("probe-bound", "oracle_probe", [("surface/geometry.odin", "x >= 0 && x < w", "x >= 0 && x <= w")], ["oracle mismatch", "probe"]),
+    ("height-equality", "oracle_compose", [("surface/geometry.odin", "\t\twant.y == src.y &&\n", "")], ["oracle mismatch", "compose"]),
+    ("shader-y-flip", "native_pattern_sizes", [("surface/composite.metal", "    return tex.read(min(xy, hi));",
+              "    uint2 c = min(xy, hi);\n    c.y = hi.y - c.y;\n    return tex.read(c);")], ["destination", "pixel ("]),
+    ("shader-alpha", "native_alpha_passthrough", [("surface/composite.metal", "    return tex.read(min(xy, hi));",
+              "    float4 c = tex.read(min(xy, hi));\n    c.a = 1.0;\n    return c;")], ["destination", "differ from"]),
+    ("skip-handler", "native_abandonment", [("surface/surface.odin", "if hook_fire(.Attach) || !attach_guarded(p.cmd, done) {",
+              "if hook_fire(.Attach) {")], ["missing producer callback"]),
+    ("disposal-rejected", "native_producer_lifecycle", [DISPOSAL_LEAK], ["producer callback fired for abandoned work"]),
+    ("disposal-dropped-frame", "native_abandonment", [DISPOSAL_LEAK], ["presentation callback fired for abandoned work"]),
+    ("shader-x-shift", "native_hash_oracle", [("surface/composite.metal", "    return tex.read(min(xy, hi));",
+              "    uint2 c = min(xy, hi);\n    c.x = min(c.x + 1, hi.x);\n    return tex.read(c);")], ["destination", "pixel ("]),
+    ("clear-to-load", "native_reuse_overwrites", [("surface/surface.odin", "att->setLoadAction(.Clear)", "att->setLoadAction(.Load)")], ["stale pixels survived"]),
+)
+
+
 def gate_controls(h, oracle, traces):
-    control(h, "probe-bound", oracle, "oracle_probe",
-            [("surface/geometry.odin", "x >= 0 && x < w", "x >= 0 && x <= w")],
-            ["oracle mismatch", "probe"])
-    control(h, "height-equality", oracle, "oracle_compose",
-            [("surface/geometry.odin", "\t\twant.y == src.y &&\n", "")],
-            ["oracle mismatch", "compose"])
-    control(h, "shader-y-flip", oracle, "native_pattern_sizes",
-            [("surface/composite.metal", "    return tex.read(min(xy, hi));",
-              "    uint2 c = min(xy, hi);\n    c.y = hi.y - c.y;\n    return tex.read(c);")],
-            ["destination", "pixel ("])
-    control(h, "shader-alpha", oracle, "native_alpha_passthrough",
-            [("surface/composite.metal", "    return tex.read(min(xy, hi));",
-              "    float4 c = tex.read(min(xy, hi));\n    c.a = 1.0;\n    return c;")],
-            ["destination", "differ from"])
-    control(h, "skip-handler", oracle, "native_abandonment",
-            [("surface/surface.odin", "if hook_fire(.Attach) || !attach_guarded(p.cmd, done) {",
-              "if hook_fire(.Attach) {")],
-            ["missing producer callback"])
-    control(h, "disposal-rejected", oracle, "native_producer_lifecycle", [DISPOSAL_LEAK],
-            ["producer callback fired for abandoned work"])
-    control(h, "disposal-dropped-frame", oracle, "native_abandonment", [DISPOSAL_LEAK],
-            ["presentation callback fired for abandoned work"])
+    for name, test, edits, needles in MUTANTS:
+        control(h, name, oracle, test, edits, needles)
 
     # The replay must see the same leak, on a trace that ends with an abandoned producer.
     directed = traces["directed"][0]
@@ -664,14 +660,12 @@ def gate_controls(h, oracle, traces):
         raise Gate("control disposal-replay: the replay did not report the abandoned handler")
     h.coverage["controls"].append("disposal-replay")
 
-    control(h, "shader-x-shift", oracle, "native_hash_oracle",
-            [("surface/composite.metal", "    return tex.read(min(xy, hi));",
-              "    uint2 c = min(xy, hi);\n    c.x = min(c.x + 1, hi.x);\n    return tex.read(c);")],
-            ["destination", "pixel ("])
-    control(h, "clear-to-load", oracle, "native_reuse_overwrites",
-            [("surface/surface.odin", "att->setLoadAction(.Clear)", "att->setLoadAction(.Load)")],
-            ["stale pixels survived"])
 
+    if len(h.coverage["controls"]) != 10:
+        raise Gate(f"expected 10 source controls, ran {h.coverage['controls']}")
+
+
+def input_tests(h, oracle, traces):
     # Corrupt one valid ITF end count in a private copy; the unchanged copy replays first.
     directed = traces["directed"][0]
     base = next(p for p in directed if p.endswith("successAndReuseTest.itf.json"))
@@ -686,7 +680,7 @@ def gate_controls(h, oracle, traces):
     out = h.run("control-itf-mutant", [h.replay_exe, cdir / "mutated.itf.json"], expect_fail=True)
     if "field e.ends" not in out or f"step {idx}" not in out:
         raise Gate("control itf-end-count: the replay did not name the step and ends")
-    h.coverage["controls"].append("itf-end-count")
+    h.coverage.setdefault("input_tests", []).append("itf-end-count")
 
     # Remove one required directed trace (in-process check on a private copy).
     tdir = h.evidence / "mut" / "missing-trace"
@@ -700,7 +694,7 @@ def gate_controls(h, oracle, traces):
             raise Gate(f"control missing-trace: wrong diagnostic {e}")
     else:
         raise Gate("control missing-trace: the removed trace was not detected")
-    h.coverage["controls"].append("missing-trace")
+    h.coverage.setdefault("input_tests", []).append("missing-trace")
 
     # Delete one oracle row: the same isolated test fails naming the missing key.
     odir = h.evidence / "mut" / "missing-oracle-row"
@@ -717,9 +711,9 @@ def gate_controls(h, oracle, traces):
     log, _ = run_tests(h, "none", corrupted, "control-oracle-mutant", names=names, expect_fail=True)
     if "missing oracle key" not in log or not re.search(r"Finished 1 tests?", log):
         raise Gate("control missing-oracle-row: missing oracle key not reported")
-    h.coverage["controls"].append("missing-oracle-row")
-    if len(h.coverage["controls"]) != 13:
-        raise Gate(f"expected 13 negative controls, ran {h.coverage['controls']}")
+    h.coverage.setdefault("input_tests", []).append("missing-oracle-row")
+    if len(h.coverage["input_tests"]) != 3:
+        raise Gate(f"expected 3 input tests, ran {h.coverage['controls']}")
 
 
 def main():
@@ -737,7 +731,12 @@ def main():
         oracle = gate_proof(h)
         traces = gate_quint(h)
         gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
-        gate_controls(h, oracle, traces)
+        input_tests(h, oracle, traces)
+        fault_controls.gate("test:surface", h.test_count,
+                            [fault_controls.Anchor(name, path, old)
+                             for name, _, edits, _ in [*MUTANTS, ("disposal-replay", None, [DISPOSAL_LEAK], None)]
+                             for path, old, _ in edits],
+                            lambda: gate_controls(h, oracle, traces), root=REPO)
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")

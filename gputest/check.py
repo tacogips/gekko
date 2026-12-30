@@ -25,6 +25,7 @@ import time
 
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -574,20 +575,14 @@ def python_keys():
 
 
 def check_lean(run):
-    olean = run.art / "olean"
-    olean.mkdir()
-    env = {"RAVEN_LEAN_OLEAN": str(olean)}
     digest = sha256(ROOT / "gputest/Readback.lean")
-    code, text, _ = run_cmd(run, "lean-prove", ["bin/raven", "lean", "prove", "gputest/Readback.lean"],
-                            env=env, timeout=1800)
-    if code != 0:
-        return None
-    if sha256(ROOT / "gputest/Readback.lean") != digest:
-        fail("Readback.lean changed during proof")
+    print("proofs of gputest/Readback.lean: verify:formal", flush=True)
     code, text, log = run_cmd(run, "lean-vectors", ["mise", "exec", "--", "lean", "--run", "gputest/Readback.lean"],
                               timeout=1800)
     if code != 0:
         return None
+    if sha256(ROOT / "gputest/Readback.lean") != digest:
+        fail("Readback.lean changed during vector evaluation")
     rows = [l for l in text.split("\n---- STDERR")[0].splitlines() if l.startswith("ROW\t")]
     keys = python_keys()
     (run.art / "keys.tsv").write_text("".join(f"{a}\t{b}\t{c}\n" for a, b, c in keys))
@@ -690,9 +685,7 @@ def load_states(path):
 
 def run_quint(run):
     spec = "gputest/lifecycle.qnt"
-    code, _, _ = run_cmd(run, "quint-check", ["bin/raven", "quint", "check", spec])
-    if code != 0:
-        return None
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = run.art / "quint"
     (qdir / "directed").mkdir(parents=True)
     (qdir / "random").mkdir()
@@ -1085,6 +1078,9 @@ def source_control(run, opt, ctrl, vectors, traces, bins):
     print(f"control {name} {opt} killed with exit {code}", flush=True)
 
 
+OBSERVER_ANCHOR = "sat_add(s, &s.counts.vertex_bytes, u64(length))"
+
+
 def observer_control(run, opt, bins):
     """A consumer built from a gputest whose observer under-reports vertex bytes must disagree with
     the hand-derived expectation of the mixed pass."""
@@ -1092,7 +1088,7 @@ def observer_control(run, opt, bins):
     link_tree(root)
     target = root / "gputest/observe.odin"
     src = target.read_text()
-    old = "sat_add(s, &s.counts.vertex_bytes, u64(length))"
+    old = OBSERVER_ANCHOR
     if src.count(old) != 1:
         fail(f"control observer-undercount: expected exactly one vertex_bytes site, found {src.count(old)}")
         return
@@ -1313,13 +1309,16 @@ def consumer_input_controls(run, opt, bins):
     expect_exit(run, f"ctl-consumer-{opt}-clean-2", [b, "--expect", clean], 0, r"^MATCH$", env)
 
 
+FRAME_SWAP = "for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}"
+
+
 def frame_channel_control(run, opt):
     root = run.art / f"frame-no-swap-{opt}"
     root.mkdir()
     link_tree(root)
     pkg = root / "gputest/frame"
     src = pkg / "frame.odin"
-    swap = "for i := 0; i < len(bytes); i += 4 {bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]}"
+    swap = FRAME_SWAP
     text = src.read_text()
     if text.count(swap) != 1:
         fail(f"{src}: expected one RGBA swap for the control")
@@ -1333,16 +1332,20 @@ def frame_channel_control(run, opt):
         fail(f"frame {opt}: swap control did not fail at the channel assertion ({log})")
 
 
+def source_controls(run, vectors, traces, bins):
+    for opt in OPTS:
+        for ctrl in CONTROLS:
+            source_control(run, opt, ctrl, vectors, traces, bins)
+        frame_channel_control(run, opt)
+        observer_control(run, opt, bins)
+
+
 def run_controls(run, vectors, traces, bins):
     for opt in OPTS:
         if opt not in bins:
             fail(f"no baseline binaries for -o:{opt}; controls cannot run")
             continue
         before = {n: sha256(p) for n, p in bins[opt].items()}
-        for ctrl in CONTROLS:
-            source_control(run, opt, ctrl, vectors, traces, bins)
-        frame_channel_control(run, opt)
-        observer_control(run, opt, bins)
         replay_input_controls(run, opt, bins, traces)
         vectors_input_controls(run, opt, bins, vectors)
         consumer_input_controls(run, opt, bins)
@@ -1376,6 +1379,15 @@ def main():
                 check_linkage(run, b, f"{label}-{opt}")
         if not failures and vectors is not None and traces is not None:
             run_controls(run, vectors, traces, bins)
+            anchors = [fault_controls.Anchor(name, "gputest/" + rel, old) for name, rel, old, *_ in CONTROLS]
+            anchors += [fault_controls.Anchor("frame-no-swap", "gputest/frame/frame.odin", FRAME_SWAP),
+                        fault_controls.Anchor("observer-undercount", "gputest/observe.odin", OBSERVER_ANCHOR)]
+            fault_controls.gate("test:gputest", len(bins), anchors,
+                                lambda: source_controls(run, vectors, traces, bins), root=ROOT)
+            for opt, group in bins.items():
+                for name, path in group.items():
+                    if sha256(path) != hashes[f"{name}-{opt}"]:
+                        fail(f"baseline binary {name}-{opt} changed during source controls")
         else:
             fail("baseline not clean; negative controls were not run")
         (run.art / "summary.json").write_text(json.dumps(

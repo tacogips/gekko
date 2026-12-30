@@ -11,6 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -86,9 +87,13 @@ def audit_lean_end(result, source, mutant):
             raise ValueError("unexpected Lean failure for " + name)
 
 
+LEAN_END = "({ s with owed := false }, true)"
+ODIN_END = "s.end_owed = false\n\treturn true"
+
+
 def lean_end_control(out, lean):
     original = MODEL.read_bytes()
-    anchor = b"({ s with owed := false }, true)"
+    anchor = LEAN_END.encode()
     transition = original.partition(b"def takeEnd ")[2].partition(b"def finish ")[0]
     if original.count(anchor) != 1 or anchor not in transition:
         raise ValueError("missing or ambiguous takeEnd edit")
@@ -192,10 +197,7 @@ def verify(out, mutations_only=False):
 
     lean = Path(run("mise", "where", "github:leanprover/lean4").decode().strip()) / "bin/lean"
     env = dict(os.environ, RAVEN_TOOL_LEAN=str(lean))
-    audit = run("bin/raven", "lean", "prove", MODEL.relative_to(ROOT), env=env)
-    if b"axiom audit ok:" not in audit:
-        raise ValueError("missing Raven theorem audit")
-    print(audit.decode().strip())
+    print(f"proofs of {MODEL.relative_to(ROOT)}: verify:formal", flush=True)
     print(run("bin/raven", "lean", "audit-file", "defs",
               MODEL.relative_to(ROOT), env=env).decode().strip())
     run(lean, "-DwarningAsError=true", "-o", out / "PassLifetime.olean", MODEL.relative_to(ROOT))
@@ -220,6 +222,16 @@ def verify(out, mutations_only=False):
                 raise ValueError(f"{label} {key} got {rows[key]} expected {expected[key]}")
             print(label, len(rows), "lifetime vectors matched")
 
+    anchors = [fault_controls.Anchor("production end", "pixel_buffer/decisions/pass_capability.odin", ODIN_END)]
+    if mutations_only:
+        anchors.append(fault_controls.Anchor("Lean takeEnd", MODEL.relative_to(ROOT), LEAN_END))
+        anchors += [fault_controls.Anchor(case, "pixel_buffer/decisions/" + name, anchor.decode())
+                    for case, (name, anchor, _, _) in CLIP_CASES.items()]
+    fault_controls.gate("verify:pass-lifetime", len(expected), anchors,
+                        lambda: end_controls(out, lean, mutations_only, evaluate, expected, data), root=ROOT)
+
+
+def end_controls(out, lean, mutations_only, evaluate, expected, data):
     if mutations_only:
         lean_end_control(out, lean)
 
@@ -235,7 +247,7 @@ def verify(out, mutations_only=False):
             shutil.copyfile(src, folder / src.name)
     path = folder / "pass_capability.odin"
     original = path.read_bytes()
-    anchor = b"s.end_owed = false\n\treturn true"
+    anchor = ODIN_END.encode()
     if original.count(anchor) != 1:
         raise ValueError("end obligation mutation anchor missing or ambiguous")
     for stage in ("clean", "mutant", "restored"):

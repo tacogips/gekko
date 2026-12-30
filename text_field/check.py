@@ -12,7 +12,6 @@ Evidence (logs, binaries, traces, mutation copies, manifest.json) stays in a uni
 no test touches the system pasteboard.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -30,6 +29,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import check_runner
+import fault_controls
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 
@@ -103,8 +104,7 @@ class Harness:
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:
-            with shared_build.SLOTS:
-                done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
+            done = subprocess.run(argv, cwd=REPO, env=env or self.env, capture_output=True, timeout=timeout)
             rc = done.returncode
             combined = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
@@ -161,15 +161,9 @@ def replay_count(out, expected, label):
 
 
 def lane_raven(h):
-    lean_dir = h.evidence / "lean" / "olean"
-    lean_dir.mkdir()
-    env = dict(h.env, RAVEN_LEAN_OLEAN=str(lean_dir), LEAN_PATH=str(lean_dir))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "text_field/History.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
-    h.run("quint-check", ["bin/raven", "quint", "check", SPEC])
+    print(f"proofs of text_field/History.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "text_field/History.lean")
+    print(f"proofs of {SPEC}: verify:formal", flush=True)
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--out-itf",
@@ -303,19 +297,29 @@ CONTROLS = [
 ]
 
 
+def collect(jobs, errors):
+    def invoke(label, job):
+        try:
+            return job(), None
+        except Exception as error:
+            return None, f"{label}: {error}"
+
+    finished = check_runner.parallel([(label, lambda label=label, job=job: invoke(label, job))
+                                      for label, job in jobs])
+    results = {}
+    for (label, _), (result, error) in zip(jobs, finished):
+        if error is None:
+            results[label] = result
+        else:
+            errors.append(error)
+    return results
+
+
 def gate_controls(h, replay, directed, errors):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
-        jobs = {pool.submit(control, h, *case): case[0] for case in CONTROLS}
-        jobs[pool.submit(control_trace, h, replay, directed)] = "corrupt-trace"
-        done = []
-        for job in concurrent.futures.as_completed(jobs):
-            try:
-                done.append(job.result())
-            except Exception as e:
-                errors.append(f"{jobs[job]}: {e}")
+    done = collect([(case[0], lambda case=case: control(h, *case)) for case in CONTROLS], errors)
     h.coverage["controls"] = sorted(done)
-    if len(done) != len(CONTROLS) + 1 and not errors:
-        errors.append(f"expected {len(CONTROLS) + 1} controls, ran {done}")
+    if len(done) != len(CONTROLS) and not errors:
+        errors.append(f"expected {len(CONTROLS)} controls, ran {sorted(done)}")
 
 
 def pinned_sources():
@@ -326,17 +330,9 @@ def pinned_sources():
 
 
 def gate_lanes(h, errors):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
-        jobs = {pool.submit(lane_raven, h): "raven", pool.submit(lane_consumer, h): "consumer"}
-        for package in TEST_PACKAGES:
-            jobs[pool.submit(lane_tests, h, package)] = package
-        results = {}
-        for job in concurrent.futures.as_completed(jobs):
-            try:
-                results[jobs[job]] = job.result()
-            except Exception as e:
-                errors.append(f"{jobs[job]}: {e}")
-    return results
+    jobs = [("raven", lambda: lane_raven(h)), ("consumer", lambda: lane_consumer(h))]
+    jobs += [(package, lambda package=package: lane_tests(h, package)) for package in TEST_PACKAGES]
+    return collect(jobs, errors)
 
 
 def main():
@@ -350,7 +346,10 @@ def main():
         results = gate_lanes(h, errors)
         if not errors:
             replay, directed = results["raven"]
-            gate_controls(h, replay, directed, errors)
+            h.coverage["input_tests"] = [control_trace(h, replay, directed)]
+            fault_controls.gate("verify:text-field", len(results) - 1,
+                                [fault_controls.Anchor(name, rel, old) for name, _, rel, old, *_ in CONTROLS],
+                                lambda: gate_controls(h, replay, directed, errors), root=REPO)
         if pinned_sources() != pinned:
             errors.append("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

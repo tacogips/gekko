@@ -10,6 +10,7 @@ containers = ["tests", "scripts", "docs", "docs/migration", ".agents", ".agents/
               ".riela/workflows"]
 timeout_minutes = 90
 store_gib = 6
+task_limit_seconds = 300
 
 # screen: tasks that run a window through window/backend.odin or add a menu bar item.
 # smoke:scene-paint and test:status-item take the screen themselves, around native runs only.
@@ -48,9 +49,9 @@ exclusive = ["screen"]
 [tasks."verify:copy-stalls"]
 exclusive = ["machine"]
 
-# Its own proofs and controls run on a quiet checkout; test:text is a dependency.
+# test:text is a dependency of the caret adapter.
 [tasks."verify:window-text"]
-exclusive = ["screen", "checkout"]
+exclusive = ["screen"]
 reads = ["."]
 
 # Scans the whole tree.
@@ -93,6 +94,7 @@ reads = ["."]
 reads = ["."]
 
 [tasks."verify:formal"]
+slow_reason = "The first run after a change of Raven or of many proofs checks all of them; later runs reuse results. Owned by the Raven repair."
 reads = ["."]
 # 38 minutes alone; about 137 on a machine with load 65.
 timeout_minutes = 180

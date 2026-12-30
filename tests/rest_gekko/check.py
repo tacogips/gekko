@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Focused checks for prewarm, bounded images, text weights and rounded composition."""
 
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,8 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes
 import raven_output
 import gate_verdicts
@@ -91,7 +92,7 @@ class Check:
     def execute(self, label, argv, expected=0, env=None):
         argv = [str(arg) for arg in argv]
         log = self.evidence / f"{label}.log"
-        with shared_build.SLOTS, log.open("w") as stream:
+        with log.open("w") as stream:
             stream.write(f"$ {shlex.join(argv)}\n")
             stream.flush()
             try:
@@ -157,9 +158,7 @@ class Check:
         olean.mkdir()
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
         plan = "image_codec/Plan.lean"
-        proof = self.execute("lean-prove", [raven_output.RAVEN, "lean", "prove", plan], env=env)
-        if not re.search(r"axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", proof):
-            raise gate_verdicts.Reject("missing Lean axiom audit")
+        print(f"proofs of {plan}: verify:formal", flush=True)
         self.execute("lean-olean", [raven_output.RAVEN, "lean", "olean", plan], env=env)
         output = self.execute("lean-rows", ["mise", "exec", "--", "lean", "-DwarningAsError=true", "--run",
                                            "image_codec/PlanDriver.lean"], env=env)
@@ -206,16 +205,17 @@ def mutation_tree(evidence, spec):
 
 
 def complete_batch(jobs):
-    errors = []
-    with ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
-        futures = [pool.submit(function, *args) for function, args in jobs]
-        for future in futures:
-            try:
-                future.result()
-            except Exception as error:
-                errors.append(str(error))
-    if errors:
-        raise gate_verdicts.Reject("\n".join(errors))
+    def run(function, args):
+        try:
+            function(*args)
+        except Exception as error:
+            return str(error)
+        return None
+
+    errors = check_runner.parallel([(function.__name__, lambda function=function, args=args: run(function, args))
+                                    for function, args in jobs])
+    if any(error is not None for error in errors):
+        raise gate_verdicts.Reject("\n".join(error for error in errors if error is not None))
 
 
 def main():
@@ -236,9 +236,15 @@ def main():
             complete_batch([(check.container, (modes,))] +
                            [(check.baseline, (package, mode))
                             for mode in modes for package in (*TESTS, *PROGRAMS) if package != CONTAINER])
-            sources = [(spec, mutation_tree(evidence, spec)) for spec in MUTANTS]
-            complete_batch([(check.mutation, (spec, mode, root))
-                            for mode in modes for spec, root in sources])
+            def controls():
+                sources = [(spec, mutation_tree(evidence, spec)) for spec in MUTANTS]
+                complete_batch([(check.mutation, (spec, mode, root))
+                                for mode in modes for spec, root in sources])
+
+            fault_controls.gate("verify:rest-gekko", len(TESTS) + len(PROGRAMS),
+                                [fault_controls.Anchor(label, path, old)
+                                 for label, _, path, edits, *_ in MUTANTS for old, _ in edits],
+                                controls, root=REPO)
     except Exception as error:
         failure = str(error)
         print(failure, file=sys.stderr)

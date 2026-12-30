@@ -42,7 +42,7 @@ def run(log, command, required=None, **extra):
     return result.stdout
 
 
-def verify(base, log, prove):
+def verify(base, log, prove, *, formal=True):
     stamp = base / 'copy-stalls-contract.json'
     if prove:
         stamp.unlink(missing_ok=True)
@@ -54,9 +54,12 @@ def verify(base, log, prove):
     print('Evidence', out, file=log, flush=True)
     raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
-    run(log, [raven, 'lean', 'prove', source],
-        r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
-    run(log, [raven, 'quint', 'check', 'pixel_buffer/optimization/staging.qnt'])
+    if formal:
+        run(log, [raven, 'lean', 'prove', source],
+            r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
+        run(log, [raven, 'quint', 'check', 'pixel_buffer/optimization/staging.qnt'])
+    else:
+        print('proofs left to verify:formal', file=log, flush=True)
     if prove:
         unchanged(before, snapshot(ROOT, INPUTS))
         tmp = out / 'contract.json'

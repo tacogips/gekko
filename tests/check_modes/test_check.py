@@ -75,6 +75,27 @@ class Helper(unittest.TestCase):
             done = run(args, None)
             self.assertEqual((done.returncode, done.stdout), (2, ""), args)
 
+    def test_control_settings(self):
+        release, controls = check_modes.VARIABLE, check_modes.CONTROLS_VARIABLE
+        values = (None, "", "1")
+        for rel in values:
+            for ctl in values:
+                env = {name: value for name, value in ((release, rel), (controls, ctl)) if value is not None}
+                expected = rel == "1" or ctl == "1"
+                self.assertIs(check_modes.controls(env), expected, env)
+                done = subprocess.run([sys.executable, "-I", "-B", HELPER, "controls"],
+                                      env=env, capture_output=True, text=True, timeout=1800)
+                self.assertEqual((done.returncode, done.stdout), (0, "1\n" if expected else "\n"))
+        for var, other in ((release, controls), (controls, release)):
+            for value in ("0", "yes", " 1"):
+                env = {var: value, other: "1"}
+                with self.assertRaisesRegex(ValueError, var):
+                    check_modes.controls(env)
+                done = subprocess.run([sys.executable, "-I", "-B", HELPER, "controls"],
+                                      env=env, capture_output=True, text=True, timeout=1800)
+                self.assertEqual((done.returncode, done.stdout), (2, ""))
+                self.assertIn(var, done.stderr)
+
     def test_shell_loop(self):
         for value, status, out in ((None, 0, "ran none\n"), ("1", 0, "ran none\nran speed\n"), ("yes", 2, "")):
             done = subprocess.run(["sh", "-e", "-c", LOOP], env={**environment(value), "HELPER": str(HELPER)},
@@ -106,8 +127,10 @@ class Controls(unittest.TestCase):
                 (cls.tree / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, cls.tree / name)
 
+        cls.sources = check.Sources(cls.tree)
+
     def test_unchanged_copy_passes(self):
-        self.assertEqual(check.check(self.tree)[0], [])
+        self.assertEqual(check.check(self.tree, self.sources)[0], [])
 
     def rejects(self, rule, name, old, new, after=""):
         """Replace the first `old` that follows `after` and require a failure of `rule`."""
@@ -117,9 +140,11 @@ class Controls(unittest.TestCase):
         self.assertIn(old, original[start:], (name, old))
         path.write_text(original[:start] + original[start:].replace(old, new, 1))
         try:
-            failures, _ = check.check(self.tree)
+            self.sources.refresh(name)
+            failures, _ = check.check(self.tree, self.sources)
         finally:
             path.write_text(original)
+            self.sources.refresh(name)
         self.assertTrue(any(f.startswith(rule + " ") for f in failures), (rule, failures))
 
     def test_c1_literal_mode(self):
@@ -166,13 +191,36 @@ class Controls(unittest.TestCase):
         starts = [m.start() for m in re.finditer(re.escape(check.BAD_MEMORY), original)]
         self.assertGreaterEqual(len(starts), 19)  # nine repaired and ten that already had it
         for start in starts:
-            path.write_text(original[:start] + original[start + len(check.BAD_MEMORY):])
-            try:
-                failures, _ = check.check(self.tree)
-            finally:
-                path.write_text(original)
+            data = check.tomllib.loads(original[:start] + original[start + len(check.BAD_MEMORY):])
+            report = check.Report()
+            for name, task in data["tasks"].items():
+                check.bad_memory(report, name, check.run_lines(task))
             line = original.count("\n", 0, start) + 1
-            self.assertTrue(any(f.startswith("R12 ") for f in failures), (line, failures))
+            self.assertTrue(any(f.startswith("R12 ") for f in report.failures), (line, report.failures))
+
+    def test_another_reader_of_controls(self):
+        self.rejects("R8", "popup/check.py", "import check_modes",
+                     'import check_modes\nimport os\nos.environ.get("ODIN_CHECK_CONTROLS")')
+
+    def test_controls_task_without_variable(self):
+        self.rejects("R9", "mise.toml", 'env = { ODIN_CHECK_CONTROLS = "1" }', 'env = {}',
+                     '[tasks."test:controls"]')
+
+    def test_mutation_gate_missing(self):
+        self.rejects("R13", "popup/check.py", "fault_controls.gate(", "call(")
+
+    def test_repeated_proof(self):
+        self.rejects("R14", "popup/check.py", "def gate_proof(h):",
+                     'def gate_proof(h):\n    h.run("proof", ["bin/raven", "lean", "prove", "popup/Place.lean"])')
+
+    def test_private_worker_count(self):
+        self.rejects("R15", "popup/check.py", "import check_modes",
+                     "import check_modes\nfrom concurrent.futures import ThreadPoolExecutor")
+
+    def test_unexplained_wait_for(self):
+        self.rejects("R16", "mise.toml", 'depends = ["build:raven", "test:text"]',
+                     'depends = ["build:raven", "test:text"]\nwait_for = ["verify:atlas"]',
+                     '[tasks."verify:window-text"]')
 
     def test_empty_scan(self):
         with tempfile.TemporaryDirectory() as temporary:

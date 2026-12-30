@@ -44,6 +44,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
+import gate_verdicts
+import fault_controls
 import check_runner  # noqa: E402
 
 MODES = check_modes.modes()
@@ -417,19 +419,11 @@ def gate_proof(h, orc):
     h.coverage["waterfill_classes"] = classes
     olean = lean_dir / "olean"
     olean.mkdir()
-    disposable = lean_dir / "prove-olean"
-    disposable.mkdir()
     source = REPO / "layout/Layout.lean"
     driver_src = REPO / "layout/LayoutDriver.lean"
-    digests = {p: sha256(p) for p in (source, driver_src)}
-    prove_env = dict(h.env, RAVEN_LEAN_OLEAN=str(disposable))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "layout/Layout.lean"], env=prove_env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    if re.search(r"(?i)\bwarning\b", out):
-        raise Gate("Lean proof compiled with warnings")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    digests = {path: sha256(path) for path in (source, driver_src)}
+    print("proofs of layout/Layout.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
     h.run("lean-olean", ["bin/raven", "lean", "olean", "layout/Layout.lean"], env=env)
     if not (olean / "layout" / "Layout.olean").is_file():
@@ -734,8 +728,8 @@ def check_trace(path, length=None):
 
 def gate_quint(h):
     script = parse_script()
-    h.run("quint-check-directed", ["bin/raven", "quint", "check", "layout/directed.qnt"])
-    h.run("quint-check-random", ["bin/raven", "quint", "check", "layout/random.qnt"])
+    print("proofs of layout/directed.qnt: verify:formal", flush=True)
+    print("proofs of layout/random.qnt: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     ddir = qdir / "directed"
     ddir.mkdir()
@@ -1044,6 +1038,9 @@ def gate_controls(h, manifest, oracle, orc):
         [(m[0], lambda m=m: control(h, *m, env_extra, rows, baseline)) for m in MUTANTS])
     if len(h.coverage["controls"]) != len(MUTANTS):
         raise Gate(f"expected {len(MUTANTS)} negative controls, ran {h.coverage['controls']}")
+
+
+def replay_input_test(h):
     base = h.evidence / "quint" / "directed"
     trace = next(base.glob("*.itf.json"))
     cdir = h.evidence / "mut" / "itf-result"
@@ -1056,7 +1053,7 @@ def gate_controls(h, manifest, oracle, orc):
     out = h.run("control-itf-mutant", [h.replay_exe, cdir / "mutated.itf.json"], expect_fail=True)
     if f"field n: expected {wrong}" not in out:
         raise Gate("control itf: the replay did not name field n with the corrupted expected value")
-    h.coverage["controls"].append("itf-count")
+    h.coverage["input_tests"] = ["itf-count"]
 
 
 def main():
@@ -1080,7 +1077,11 @@ def main():
         check_runner.parallel(
             [(f"tests-{m}", lambda m=m: test_mode(h, m, manifest, oracle, oracle_lines)) for m in MODES]
             + [("scene", lambda: gate_scene(h, orc)), ("replay", lambda: gate_replay(h, traces))])
-        gate_controls(h, manifest, oracle, orc)  # every baseline passed above and again per control
+        replay_input_test(h)
+        fault_controls.gate("test:layout", h.coverage["tests_" + MODES[0]],
+                            [fault_controls.Anchor(name, path, old)
+                             for name, _, _, edits, _ in MUTANTS for path, old, _ in edits],
+                            lambda: gate_controls(h, manifest, oracle, orc), root=REPO)
         if check_modes.release():
             gate_bench(h)  # alone: it measures time
         else:

@@ -1,4 +1,5 @@
 """Regression tests for the mise adapter. Do not build or touch live stamps."""
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -35,7 +36,8 @@ class MediaGate(unittest.TestCase):
                 stamp.write_text("reviewed")
                 calls = []
 
-                def verify(base, log, prove):
+                def verify(base, log, prove, *, formal):
+                    self.assertFalse(formal)
                     self.assertEqual(base.parent, home)
                     calls.append((base, prove))
                     local = base / stamp.name
@@ -47,6 +49,7 @@ class MediaGate(unittest.TestCase):
 
                 with patch.object(sys, "argv", ["check_media.py", name]), \
                         patch.object(check_media, "active_home", return_value=home), \
+                        patch.object(check_media, "exclusive", return_value=nullcontext()), \
                         patch.object(check_media.runpy, "run_path", return_value={"verify": verify}) as load:
                     check_media.main()
                 self.assertEqual(Path(load.call_args.args[0]).parent.name, name)
@@ -60,7 +63,8 @@ class MediaGate(unittest.TestCase):
             stamp.write_text("existing")
             self.addCleanup(os.chdir, Path.cwd())
             for failing in ("prove", "verify"):
-                def verify(base, log, prove):
+                def verify(base, log, prove, *, formal):
+                    self.assertFalse(formal)
                     self.assertEqual(base.parent, home)
                     if prove == (failing == "prove"):
                         raise ValueError("missing evidence")

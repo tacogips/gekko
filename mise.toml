@@ -161,8 +161,7 @@ run = "python -B tests/motion/check.py"
 
 [tasks."smoke:motion"]
 description = "Run the frame clock's native scenarios and window controls on a nonactivating window (shows a window)"
-depends = ["build:raven", "verify:motion"]
-wait_for = ["verify:draw-helpers", "verify:window-capture"]
+depends = ["verify:motion"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/motion/check.py --smoke"
 
@@ -199,8 +198,6 @@ depends = ["verify:formal", "test:triangles", "verify:packages", "verify:project
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
-# Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:formal", "verify:raven-output"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -493,8 +490,6 @@ odin test window -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -defi
 [tasks."verify:window-capture"]
 description = "Verify window capture layout, lifecycle models and native readback"
 depends = ["build:raven"]
-# Its window covers the draw-helpers example, which fails when it hears Covered.
-wait_for = ["verify:draw-helpers"]
 run = "python -B tests/window_capture/check.py"
 
 [tasks."verify:accessibility"]
@@ -546,18 +541,24 @@ run = [
 ]
 
 [tasks."verify:check-modes"]
-description = "Check that only the release setting compiles optimized checks, with rejected controls"
+description = "Check the release and fault control settings, the shared limits and the check drivers, with rejected controls"
 run = [
   "python -B tests/check_modes/test_check.py",
   "python -B tests/check_modes/check.py",
+  "python -B tests/fault_controls/test_fault_controls.py",
   "python -B scripts/test_gate_verdicts.py",
   "python -B scripts/test_owned_group.py",
   "python -B tests/driver_controls/test_drivers.py",
   "python -B tests/build_once/test_build_once.py",
 ]
 
+[tasks."test:controls"]
+description = "Run the whole suite with every fault control"
+env = { ODIN_CHECK_CONTROLS = "1" }
+run = "mise run test"
+
 [tasks."test:release"]
-description = "Run the whole suite as the release check: unoptimized and -o:speed builds"
+description = "Run the whole suite with unoptimized and optimized builds, fresh proofs and every fault control"
 env = { ODIN_CHECK_RELEASE = "1", RAVEN_VERIFY_FRESH = "1" }
 run = "mise run test"
 

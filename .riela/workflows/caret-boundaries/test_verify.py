@@ -108,6 +108,11 @@ else:
     def calls(self):
         return [json.loads(line) for line in self.record.read_text().splitlines()]
 
+    def test_formal_keyword_defaults_to_the_review_gate(self):
+        import inspect
+        parameter = inspect.signature(verify.verify).parameters['formal']
+        self.assertIs(parameter.default, True)
+
     def test_configured_overrides_never_reach_raven(self):
         self.recording_raven()
         stamp = self.root / 'caret-boundaries-contract.json'

@@ -22,6 +22,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 import audit  # noqa: E402
 
 SCHEMA = "copy-stalls/v1"
@@ -1052,20 +1054,26 @@ def _load_mutant(source, name):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-@test
+MUTANTS = {
+    "rank-off-by-one": ("(n * p + 99)", "(n * p + 100)"),
+    "residual-check-removed": ('check(emitted_residual == residual_ns, "residual_error",',
+                               'check(True, "residual_error",'),
+    "span-overlap-removed": ('check(left_hi <= right_lo, "span_overlap",', 'check(True, "span_overlap",'),
+    "presence-removed": ('check(probe_present is expect_probe, "wrong_presence",', 'check(True, "wrong_presence",'),
+}
+
+
 def test_source_mutants_are_killed():
     source = (HERE / "audit.py").read_text(encoding="utf-8")
     on_text, _ = make_stream(probe=True)
 
-    def mutant(replacements, label):
-        text = source
-        for old, new in replacements:
-            check(text.count(old) == 1, f"mutant {label}: anchor not unique: {old!r}")
-            text = text.replace(old, new)
-        return _load_mutant(text, "audit_mutant_" + label.replace(" ", "_").replace("-", "_"))
+    def mutant(label):
+        old, new = MUTANTS[label]
+        check(source.count(old) == 1, f"mutant {label}: anchor not unique: {old!r}")
+        return _load_mutant(source.replace(old, new), "audit_mutant_" + label.replace("-", "_"))
 
     # Rank off-by-one mutant changes known selections.
-    m = mutant([("(n * p + 99)", "(n * p + 100)")], "rank-off-by-one")
+    m = mutant("rank-off-by-one")
     check(m.nearest_rank_index(100, 50) != 49, "rank mutant survived")
 
     # Residual-check removal mutant accepts a corrupted residual stream that
@@ -1076,8 +1084,7 @@ def test_source_mutants_are_killed():
     set_field(lines, i, RESID, str(int(f[RESID]) + 1))
     bad_residual = _join(lines)
     expect_error("residual_error", lambda: parse_on(bad_residual), "real auditor residual")
-    m = mutant([('check(emitted_residual == residual_ns, "residual_error",',
-                 'check(True, "residual_error",')], "residual-check-removed")
+    m = mutant("residual-check-removed")
     m.parse_stream(bad_residual, expected_run_id="run-synthetic-1",
                    expected_build_id="build-probe-on", expected_probe=True)  # mutant accepts
 
@@ -1090,8 +1097,7 @@ def test_source_mutants_are_killed():
                        t1 + 219, t1 + 419, t1 + 430, t1 + 480])
     bad_overlap = mutate_on(overlap)
     expect_error("span_overlap", lambda: parse_on(bad_overlap), "real auditor overlap")
-    m = mutant([('check(left_hi <= right_lo, "span_overlap",',
-                 'check(True, "span_overlap",')], "span-overlap-removed")
+    m = mutant("span-overlap-removed")
     m.parse_stream(bad_overlap, expected_run_id="run-synthetic-1",
                    expected_build_id="build-probe-on", expected_probe=True)  # mutant accepts
 
@@ -1100,8 +1106,7 @@ def test_source_mutants_are_killed():
         set_field(ls, find_row(ls, "Direct-1", 10, 0), PRESENT, "true")
     bad_presence = mutate_on(direct_present)
     expect_error("wrong_presence", lambda: parse_on(bad_presence), "real auditor presence")
-    m = mutant([('check(probe_present is expect_probe, "wrong_presence",',
-                 'check(True, "wrong_presence",')], "presence-removed")
+    m = mutant("presence-removed")
     m.parse_stream(bad_presence, expected_run_id="run-synthetic-1",
                    expected_build_id="build-probe-on", expected_probe=True)  # mutant accepts
 
@@ -1122,7 +1127,7 @@ def main(argv):
         raise SystemExit("usage: test_audit.py [--summary PATH]")
     results = []
     failures = []
-    for fn in TESTS:
+    def record(fn):
         try:
             fn()
         except Exception as exc:  # noqa: BLE001 - record and continue
@@ -1132,14 +1137,22 @@ def main(argv):
         else:
             results.append(fn.__name__)
             print(f"PASS {fn.__name__}", flush=True)
-    summary = {"schema": "copy-stalls-regression/v1", "total": len(TESTS),
+    for fn in TESTS:
+        record(fn)
+    if not failures:
+        fault_controls.gate("verify:copy-stalls", len(results), [
+            fault_controls.Anchor(name, (HERE / "audit.py").relative_to(ROOT), old)
+            for name, (old, _) in MUTANTS.items()
+        ], lambda: record(test_source_mutants_are_killed), root=ROOT)
+    total = len(results) + len(failures)
+    summary = {"schema": "copy-stalls-regression/v1", "total": total,
                "passed": len(results), "failed": len(failures),
                "passed_names": results, "failures": failures}
     if summary_path is not None:
         summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                 encoding="utf-8")
     print(f"REGRESSION_SUMMARY passed={len(results)} failed={len(failures)} "
-          f"total={len(TESTS)}", flush=True)
+          f"total={total}", flush=True)
     return 1 if failures else 0
 
 

@@ -14,7 +14,7 @@ Gates, in order (missing evidence is a failure, never a skip):
   production    package and isolated consumer build without the test define (each selected mode): no
                 hook symbol in the binary, only system libraries linked, `--smoke` of the consumer;
                 a consumer naming a private hook fails to compile without the define
-  Lean          `bin/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
+  Lean          warnings-as-errors olean compilation, `lean --run Eval.lean` on the vectors and
                 a seeded random corpus, with independent payload/identity/phase checks of every row
   replay        the Odin driver of the production state procedures prints the same lines as Lean,
                 each selected mode, with coverage of every operation and result
@@ -63,6 +63,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 TESTS = REPO / "tests" / "file_sheet"
 PKG = "dialogs/file_sheet"
@@ -432,13 +433,8 @@ def gate_lean_and_replay(h):
     corpus.write_text((TESTS / "vectors.txt").read_text() + random_corpus(RANDOM_SEED))
     source, evalsrc = TESTS / "Contract.lean", TESTS / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/file_sheet/Contract.lean"])
-    text = out + err
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
-    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
-    if not m or int(m.group(2)) < n_thm:
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    h.notes["lean_theorems"] = int(m.group(2))
+    print("proofs of tests/file_sheet/Contract.lean: verify:formal", flush=True)
+    h.notes["lean_theorems"] = gate_verdicts.theorem_count(TESTS / "Contract.lean")
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
@@ -588,13 +584,19 @@ def mutant_replay(h, ctl, name, needle, replacement):
     return binary
 
 
+LEAN_ANCHOR = 'admit t true true o = 3'
+POLL_ANCHOR = "      let t' := { setR t k R0 with relO := t.relO + 1 }\n"
+ADMISSION_ANCHOR = "} else if r.owner == owner {"
+PUBLISH_ANCHOR = "(rec.phase != .Setup && rec.phase != .Pending) {\n\t\treturn false"
+
+
 def gate_controls(h, corpus, lean_lines, itf_file, split):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     # 1. a false theorem must be rejected by the prover
     bad = ctl / "lean" / "Contract.lean"
     mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "busy_rejected",
-                                                 "admit t true true o = 3",
+                                                 LEAN_ANCHOR,
                                                  "admit t true true o = 4")
     bad.write_text(mutated_lean)
     out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(bad))],
@@ -604,7 +606,7 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
     (ctl / "lean-poll").mkdir()
     poll_bad = ctl / "lean-poll" / "Contract.lean"
     lean_text = (TESTS / "Contract.lean").read_text()
-    release = "      let t' := { setR t k R0 with relO := t.relO + 1 }\n"
+    release = POLL_ANCHOR
     if lean_text.count(release) != 1:
         raise Gate("control: the poll release was not found in the contract")
     extra = release.replace("t.relO + 1 }",
@@ -615,7 +617,7 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
                      ["bin/raven", "lean", "prove", str(rel_to_repo(poll_bad))], expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(poll_bad), mutated_poll, "poll_preserves")
     # 2. a mutated production decision (the parent reservation is ignored)
-    binary = mutant_replay(h, ctl, "admission", "} else if r.owner == owner {", "} else if false {")
+    binary = mutant_replay(h, ctl, "admission", ADMISSION_ANCHOR, "} else if false {")
     o, _ = h.run("control-mutated-vectors", [str(binary), "vectors", str(corpus)])
     got = [ln for ln in o.splitlines() if ln.startswith("V ")]
     gate_verdicts.mutant_vectors(got, lean_lines, parse_rows, "admission_order", 5, 3, 0)
@@ -623,7 +625,7 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
     # 2b. a publication that accepts a revoked record: the atomic vectors cannot see it, the split
     # replay refuses it at the publish step
     binary = mutant_replay(h, ctl, "publish-dying",
-                           "(rec.phase != .Setup && rec.phase != .Pending) {\n\t\treturn false",
+                           PUBLISH_ANCHOR,
                            "(rec.phase != .Setup && rec.phase != .Pending && rec.phase != .Dying) {\n\t\treturn false")
     o, _ = h.run("control-publish-dying-vectors", [str(binary), "vectors", str(corpus)])
     if [ln for ln in o.splitlines() if ln.startswith("V ")] != lean_lines:
@@ -636,6 +638,11 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
         if h.last_exit != 1 or rows != [(str(trace), "5", "publish")] \
                 or "  field code: model 0, production 1" not in text.splitlines():
             raise Gate(f"control publish-dying {name}: not the refused publication: {rows} {text[-300:]!r}")
+
+
+def input_tests(h, itf_file):
+    ctl = h.evidence / "controls" / "input"
+    ctl.mkdir(parents=True)
     # 3. a changed expected decision in an independent expectation
     name, (budget, codes) = next(iter(DIRECTED.items()))
     wrong = list(codes)
@@ -688,9 +695,15 @@ def main():
         corpus, lean_lines, replay, _ = gate_lean_and_replay(h)
         itf_file, split = gate_quint(h, replay)
         gate_fixtures(h)
-        gate_controls(h, corpus, lean_lines, itf_file, split)
+        input_tests(h, itf_file)
+        fault_controls.gate('verify:file-sheet', len(lean_lines), [
+            fault_controls.Anchor("lean_anchor", "tests/file_sheet/Contract.lean", LEAN_ANCHOR, 1),
+            fault_controls.Anchor("poll_anchor", "tests/file_sheet/Contract.lean", POLL_ANCHOR, 1),
+            fault_controls.Anchor("admission_anchor", "dialogs/file_sheet/state/state.odin", ADMISSION_ANCHOR, 1),
+            fault_controls.Anchor("publish_anchor", "dialogs/file_sheet/state/state.odin", PUBLISH_ANCHOR, 1),
+        ], lambda: gate_controls(h, corpus, lean_lines, itf_file, split), root=REPO)
         gate_shared(h)
-    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
+    except (Gate, fault_controls.AnchorError, gate_verdicts.Reject, subprocess.CalledProcessError, OSError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

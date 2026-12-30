@@ -1,6 +1,5 @@
 """Window input tests and mutation controls. No window is ordered or shown."""
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import hashlib
 import os
@@ -13,6 +12,8 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes  # noqa: E402
 import raven_output  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -52,18 +53,19 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
+EDITS = {
+    "installer-order": ((INSTALLER, ""), ("\tif installer != nil {\n", INSTALLER + "\tif installer != nil {\n")),
+    "stop-restore": (("\twindow_cursor_end(w)\n", ""),),
+    "region-order": (("for i := s.count; i > 0; i -= 1 {\n\t\tr := s.regions[i - 1]",
+                      "for i in 0 ..< s.count {\n\t\tr := s.regions[i]"),),
+    "forwarding": ((FORWARD, ""),),
+}
+
+
 def mutate(name, source):
-    if name == "installer-order":
-        return replace_once(replace_once(source, INSTALLER, ""),
-                            "\tif installer != nil {\n", INSTALLER + "\tif installer != nil {\n")
-    if name == "stop-restore":
-        return replace_once(source, "\twindow_cursor_end(w)\n", "")
-    if name == "region-order":
-        return replace_once(source, "for i := s.count; i > 0; i -= 1 {\n\t\tr := s.regions[i - 1]",
-                            "for i in 0 ..< s.count {\n\t\tr := s.regions[i]")
-    if name == "forwarding":
-        return replace_once(source, FORWARD, "")
-    raise ValueError(name)
+    for old, new in EDITS[name]:
+        source = replace_once(source, old, new)
+    return source
 
 
 def run(log, argv, env):
@@ -155,14 +157,18 @@ def main():
         with tempfile.TemporaryDirectory(prefix="run.", dir=build_root) as scratch:
             env = os.environ | dict.fromkeys(("TMPDIR", "TMP", "TEMP"), scratch)
             pinned = pinned_sources()
-            with ThreadPoolExecutor(max_workers=3) as pool:
-                list(pool.map(lambda mode: baseline(mode, evidence, env), modes))
-                list(pool.map(lambda name: control(name, modes[0], evidence, env), CONTROLS))
+            check_runner.parallel([(mode, lambda mode=mode: baseline(mode, evidence, env)) for mode in modes])
+            controls = fault_controls.gate("verify:gekko-input", len(TESTS),
+                                           [fault_controls.Anchor(name, "window/" + CONTROLS[name][0], old)
+                                            for name, edits in EDITS.items() for old, _ in edits],
+                                           lambda: check_runner.parallel([
+                                               (name, lambda name=name: control(name, modes[0], evidence, env))
+                                               for name in CONTROLS]), root=REPO)
             if pinned != pinned_sources():
                 raise RuntimeError("checkout sources changed during the check")
         status = 0
-        print(f"checked {len(TESTS)} tests per mode and {len(CONTROLS)} controls")
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"checked {len(TESTS)} tests per mode and {len(controls or [])} controls")
+    except (OSError, RuntimeError, subprocess.SubprocessError, fault_controls.AnchorError, ValueError) as error:
         print(error, file=sys.stderr)
     finally:
         (evidence / "exit.log").write_text(f"--- EXIT {status} ---\n")

@@ -43,6 +43,8 @@ sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
+import gate_verdicts
+import fault_controls
 import check_runner  # noqa: E402
 
 MODES = check_modes.modes()
@@ -539,19 +541,11 @@ def gate_proof(h):
     h.coverage["manifest_suites"] = counts
     olean = lean_dir / "olean"
     olean.mkdir()
-    disposable = lean_dir / "prove-olean"
-    disposable.mkdir()
     source = REPO / "atlas/Atlas.lean"
     driver_src = REPO / "atlas/AtlasDriver.lean"
-    digests = {p: sha256(p) for p in (source, driver_src)}
-    prove_env = dict(h.env, RAVEN_LEAN_OLEAN=str(disposable))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "atlas/Atlas.lean"], env=prove_env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    if re.search(r"(?i)\bwarning\b", out):
-        raise Gate("Lean proof compiled with warnings")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    digests = {path: sha256(path) for path in (source, driver_src)}
+    print("proofs of atlas/Atlas.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
     h.run("lean-olean", ["bin/raven", "lean", "olean", "atlas/Atlas.lean"], env=env)
     if not (olean / "atlas" / "Atlas.olean").is_file():
@@ -636,7 +630,7 @@ def check_trace(path, script=None):
 def gate_quint(h):
     spec = "atlas/lifecycle.qnt"
     scripts = parse_scripts()
-    h.run("quint-check", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     ddir = qdir / "directed"
     ddir.mkdir()
@@ -1077,6 +1071,9 @@ def gate_controls(h, manifest, oracle, traces):
         [(m[0], lambda m=m: control(h, *m, env_extra, traces, baseline)) for m in MUTANTS])
     if len(h.coverage["controls"]) != len(MUTANTS):
         raise Gate(f"expected {len(MUTANTS)} negative controls, ran {h.coverage['controls']}")
+
+
+def replay_input_test(h, traces):
     # Corrupt one ITF result in a private copy; the unchanged copy replays first.
     base = next(p for p in traces["directed"][0] if "/scenUsage/" in p)
     cdir = h.evidence / "mut" / "itf-result"
@@ -1090,7 +1087,7 @@ def gate_controls(h, manifest, oracle, traces):
     out = h.run("control-itf-mutant", [h.replay_exe, cdir / "mutated.itf.json"], expect_fail=True)
     if "field res" not in out:
         raise Gate("control itf-result: the replay did not name the divergent field")
-    h.coverage["controls"].append("itf-result")
+    h.coverage["input_tests"] = ["itf-result"]
 
 
 def main():
@@ -1110,7 +1107,11 @@ def main():
              ("quint", lambda: gate_quint(h))])
         rows = gen_cases()
         gate_tests_and_replay(h, manifest, oracle, oracle_lines, rows, traces)  # baseline must pass first
-        gate_controls(h, manifest, oracle, traces)
+        replay_input_test(h, traces)
+        fault_controls.gate("test:atlas", h.coverage["tests_" + MODES[0]],
+                            [fault_controls.Anchor(name, path, old)
+                             for name, _, _, edits, _ in MUTANTS for path, old, _ in edits],
+                            lambda: gate_controls(h, manifest, oracle, traces), root=REPO)
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (controls must stay in private copies)")

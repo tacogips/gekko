@@ -71,6 +71,7 @@ def wait_for(condition, seconds=60, what="condition"):
 class Case(unittest.TestCase):
     """One private build root, tool directory and outside directory per test."""
 
+    controls = None
     release = None  # the ODIN_CHECK_RELEASE of the runner under test; None leaves it unset
 
     def setUp(self):
@@ -101,9 +102,11 @@ class Case(unittest.TestCase):
         (self.build / "check-runner" / "slots").write_text(f"{count}\n")
 
     def env(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CHECK_") and k != "ODIN_CHECK_RELEASE"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("CHECK_") and k not in ("ODIN_CHECK_RELEASE", "ODIN_CHECK_CONTROLS")}
         if self.release is not None:
             env["ODIN_CHECK_RELEASE"] = self.release
+        if self.controls is not None:
+            env["ODIN_CHECK_CONTROLS"] = self.controls
         env.update(PATH=f"{self.tools}{os.pathsep}/usr/bin:/bin:/usr/sbin:/sbin",
                    ODIN_BUILD_ROOT=str(self.build), PYTHONDONTWRITEBYTECODE="1")
         return env

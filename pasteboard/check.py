@@ -28,6 +28,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
+import fault_controls
+import gate_verdicts
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -749,11 +751,8 @@ def gate_proof(h):
     source = REPO / "pasteboard/Bounds.lean"
     digest = sha256(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "pasteboard/Bounds.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    print(f"proofs of pasteboard/Bounds.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / "pasteboard/Bounds.lean")
     h.run("lean-olean", ["lean", "-DwarningAsError=true", "--root=.", "-o", olean / "pasteboard/Bounds.olean",
                          "pasteboard/Bounds.lean"], env=env)
     shutil.copyfile(REPO / "pasteboard/fixture/Eval.lean.tmpl", lean_dir / "Eval.lean")
@@ -769,7 +768,7 @@ def gate_proof(h):
 
 def gate_quint(h):
     spec = "pasteboard/pasteboard.qnt"
-    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     plans = (
         ("directed", ["--init", "init", "--step", "directedStep", "--max-samples", "1", "--n-traces", "1",
@@ -909,30 +908,32 @@ MEASURED_MUTANTS = {
 }
 
 
+MUTANTS = (
+    ("strict-cap", "pasteboard/pasteboard.odin",
+     "return n <= u64(text.MAX_TEXT_BYTES)", "return n < u64(text.MAX_TEXT_BYTES)"),
+    ("empty-as-absent", "pasteboard/pasteboard.odin",
+     "return .Empty if n == 0 else .Go", "return .Absent if n == 0 else .Go"),
+    ("leaked-retain", "pasteboard/pasteboard.odin",
+     '\tintrinsics.objc_send(^NS.Object, nsdata, "retain")\n\tdefer release(nsdata)\n',
+     '\tintrinsics.objc_send(^NS.Object, nsdata, "retain")\n'),
+    # The replacement must be nonempty: verify_stage restores edits by reversing them.
+    ("leaked-data", "pasteboard/pasteboard.odin",
+     "\tdefer release(data)\n", "\t// mutant: the data object is never released\n"),
+    ("short-unfreed", "pasteboard/pasteboard.odin",
+     "\t\tif raw_data(buf) != nil {\n\t\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n\t\t}\n",
+     "\t\t// mutant: the rejected block is never freed\n"),
+    ("invalid-unfreed", "pasteboard/pasteboard.odin",
+     "s != .Go {\n\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n",
+     "s != .Go {\n\t\t// mutant: the invalid block is never freed\n"),
+    ("publish-ignored", "pasteboard/pasteboard.odin",
+     "if !pb_set_data(board, data, typ) {\n\t\treturn .Native\n",
+     "if !pb_set_data(board, data, typ) {\n\t\treturn .None\n"),
+)
+
+
 def gate_mutations(h, lean_rows):
-    mutants = (
-        ("strict-cap", "pasteboard/pasteboard.odin",
-         "return n <= u64(text.MAX_TEXT_BYTES)", "return n < u64(text.MAX_TEXT_BYTES)"),
-        ("empty-as-absent", "pasteboard/pasteboard.odin",
-         "return .Empty if n == 0 else .Go", "return .Absent if n == 0 else .Go"),
-        ("leaked-retain", "pasteboard/pasteboard.odin",
-         '\tintrinsics.objc_send(^NS.Object, nsdata, "retain")\n\tdefer release(nsdata)\n',
-         '\tintrinsics.objc_send(^NS.Object, nsdata, "retain")\n'),
-        # The replacement must be nonempty: verify_stage restores edits by reversing them.
-        ("leaked-data", "pasteboard/pasteboard.odin",
-         "\tdefer release(data)\n", "\t// mutant: the data object is never released\n"),
-        ("short-unfreed", "pasteboard/pasteboard.odin",
-         "\t\tif raw_data(buf) != nil {\n\t\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n\t\t}\n",
-         "\t\t// mutant: the rejected block is never freed\n"),
-        ("invalid-unfreed", "pasteboard/pasteboard.odin",
-         "s != .Go {\n\t\truntime.mem_free_with_size(raw_data(buf), len(buf), allocator)\n",
-         "s != .Go {\n\t\t// mutant: the invalid block is never freed\n"),
-        ("publish-ignored", "pasteboard/pasteboard.odin",
-         "if !pb_set_data(board, data, typ) {\n\t\treturn .Native\n",
-         "if !pb_set_data(board, data, typ) {\n\t\treturn .None\n"),
-    )
     killed = 0
-    for name, rel, old, new in mutants:
+    for name, rel, old, new in MUTANTS:
         stage = build_stage(h, f"mutant-{name}", (rel, old, new))
         if name == "strict-cap":
             rows = run_compare(h, stage, "none", label=f"mutant-{name}-compare")
@@ -1007,7 +1008,9 @@ def main():
                 raise Gate(f"Lean and Odin tables differ in {mode}: {problems[:3]}")
             h.coverage[f"compared_rows_{mode}"] = len(rows)
             run_replay(h, base, mode, traces)
-        gate_mutations(h, lean_rows)
+        fault_controls.gate("test:pasteboard", h.coverage["unit_tests_" + MODES[0]],
+                            [fault_controls.Anchor(name, path, old) for name, path, old, _ in MUTANTS],
+                            lambda: gate_mutations(h, lean_rows), root=REPO)
         for rel, digest in pinned.items():
             if sha256(REPO / rel) != digest:
                 raise Gate(f"{rel} changed while the gate ran (mutants must stay in staged copies)")

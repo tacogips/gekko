@@ -14,7 +14,6 @@ Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
 `consumer-gaps-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -31,6 +30,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import fault_controls
+import check_runner
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
@@ -44,7 +45,6 @@ import raven_output
 CONSUMER = "tests/consumer_gaps/consumer"
 RUNNER = "vendor/raven/quint-odin"
 MODES = check_modes.modes()
-POOL = shared_build.WIDTH
 DUPLICATE = "Duplicate declaration of 'package quint_odin'"
 MEMORY = ["-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1"]
 INLINE = "-define:ODIN_TEST_INLINE=true"  # AppKit objects need the main thread
@@ -129,16 +129,15 @@ class Harness:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
-        with shared_build.SLOTS:
-            child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, start_new_session=True)
-            try:
-                out, _ = child.communicate(timeout=timeout)
-                rc = child.returncode
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                out, _ = child.communicate()
-                rc = 124
+        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            out, _ = child.communicate(timeout=timeout)
+            rc = child.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            out, _ = child.communicate()
+            rc = 124
         out = out.decode("utf-8", "replace")
         log.write_text("$ " + " ".join(argv) + "\n" + out + f"\n--- EXIT {rc} ---\n")
         with self.lock:
@@ -157,9 +156,7 @@ class Harness:
 
 
 def parallel(jobs):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=POOL) as pool:
-        futures = [pool.submit(job) for job in jobs]
-        return [f.result() for f in futures]
+    return check_runner.parallel([(str(index), job) for index, job in enumerate(jobs)])
 
 
 def check_tests(log, expected, label):
@@ -320,6 +317,10 @@ def gate_press(h):
     out = h.run("press-model", ["env", f"RAVEN_RUN_DIR={run}", "sh", "tests/accessibility/verify_press.sh"])
     if "press replay succeeded: 256 traces, 3 witnesses and all coverage cases" not in out:
         raise Gate("the press replay reported no success")
+    return run
+
+
+def press_controls(h, run):
     for name, old, new, evidence in PRESS_MUTATIONS:
         root = h.evidence / "mut" / f"press-{name}"
         for rel in ("accessibility/press", "accessibility/replay"):
@@ -391,30 +392,32 @@ def control(h, case, key, test, rel, old, new):
     h.coverage.setdefault("controls", []).append(case)
 
 
+ax, element = "accessibility", "accessibility/element_darwin.odin"
+MUTANTS = [
+    ("runner-in-tests", None, None, "accessibility/press_model_test.odin",
+     'import "core:testing"\n', 'import "core:testing"\nimport q "../vendor/raven/quint-odin"\n'),
+    ("flat-children", ax, "group_tree", "accessibility/view_darwin.odin",
+     "return state == nil || state.box.parent == 0", "return state == nil || state.box.parent >= 0"),
+    ("late-parent", ax, "parent_validation", "accessibility/bridge_darwin.odin",
+     "for earlier in boxes[:i] {", "for earlier in boxes[:max(i, len(boxes))] {"),
+    ("blind-group", ax, "group_hit_and_press", element,
+     "return element_hit_test(child, nil, point)", "return self"),
+    ("unmeasured-guess", "text", "fit_breaks_where_it_must", "text/fit.odin",
+     "last := max(lo, 1)", "last := guess"),
+    ("cut-cluster", "text", "fit_giant_cluster", "text/fit.odin",
+     "stops = stops[:len(stops) - 1] // that cluster may continue past the window", ""),
+    ("font-per-probe", "text", "fit_cost", "text/font.odin",
+     "work_probes += 1\n\t}\n",
+     'work_probes += 1\n\t}\n\trelease(rawptr(create_font("", font.size, font.weight)))\n'),
+    ("given-ignored", "image_codec", "orientation_given", "image_codec/decode_darwin.odin",
+     "return options.given_orientation", "return file"),
+    ("identity-unchecked", "press", "press_decisions", "accessibility/press/press.odin",
+     "attached && current_identity && enabled", "attached && enabled"),
+]
+
+
 def gate_controls(h):
-    ax, element = "accessibility", "accessibility/element_darwin.odin"
-    cases = [
-        ("runner-in-tests", None, None, "accessibility/press_model_test.odin",
-         'import "core:testing"\n', 'import "core:testing"\nimport q "../vendor/raven/quint-odin"\n'),
-        ("flat-children", ax, "group_tree", "accessibility/view_darwin.odin",
-         "return state == nil || state.box.parent == 0", "return state == nil || state.box.parent >= 0"),
-        ("late-parent", ax, "parent_validation", "accessibility/bridge_darwin.odin",
-         "for earlier in boxes[:i] {", "for earlier in boxes[:max(i, len(boxes))] {"),
-        ("blind-group", ax, "group_hit_and_press", element,
-         "return element_hit_test(child, nil, point)", "return self"),
-        ("unmeasured-guess", "text", "fit_breaks_where_it_must", "text/fit.odin",
-         "last := max(lo, 1)", "last := guess"),
-        ("cut-cluster", "text", "fit_giant_cluster", "text/fit.odin",
-         "stops = stops[:len(stops) - 1] // that cluster may continue past the window", ""),
-        ("font-per-probe", "text", "fit_cost", "text/font.odin",
-         "work_probes += 1\n\t}\n",
-         'work_probes += 1\n\t}\n\trelease(rawptr(create_font("", font.size, font.weight)))\n'),
-        ("given-ignored", "image_codec", "orientation_given", "image_codec/decode_darwin.odin",
-         "return options.given_orientation", "return file"),
-        ("identity-unchecked", "press", "press_decisions", "accessibility/press/press.odin",
-         "attached && current_identity && enabled", "attached && enabled"),
-    ]
-    parallel([lambda c=c: control(h, *c) for c in cases])
+    parallel([lambda c=c: control(h, *c) for c in MUTANTS])
     h.coverage["controls"].sort()
     if len(h.coverage["controls"]) != CONTROLS:
         raise Gate(f"expected {CONTROLS} controls, ran {h.coverage['controls']}")
@@ -436,8 +439,17 @@ def main():
         gate_static(h)
         (h.evidence / "runner").mkdir()
         gate_tests(h)
-        gate_press(h)
-        gate_controls(h)
+        run = gate_press(h)
+
+        def controls():
+            gate_controls(h)
+            press_controls(h, run)
+
+        anchors = [fault_controls.Anchor(name, path, old) for name, _, _, path, old, _ in MUTANTS]
+        anchors += [fault_controls.Anchor(name, "accessibility/press/press.odin", old)
+                    for name, old, _, _ in PRESS_MUTATIONS]
+        real = sum(count for label, count in h.coverage.items() if label.startswith("test-"))
+        fault_controls.gate("verify:consumer-gaps", real, anchors, controls, root=REPO)
         if pinned_sources() != pinned:
             raise Gate("sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

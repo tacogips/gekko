@@ -46,6 +46,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import fault_controls
+import gate_verdicts
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
@@ -109,7 +111,6 @@ SETUP_TESTS = ["main.partial_setup_releases_the_renderer_once", "main.complete_s
                "main.each_fixture_keeps_its_own_device_identity"]
 SETUP_DEFINES = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 # Independent jobs of one step that may run at once.
-WIDTH = 2
 # Directed Quint runs and coverage; the Odin replay and painter.qnt must agree.
 DIRECTED = [
     "failedAndDoubleInitTest", "emptyAndAtLimitTest", "staleEqualityAndMaxGenerationTest",
@@ -756,16 +757,9 @@ def gate_proof(h):
     if re.search(r"\bsorry\b|\baxiom\b|\bunsafe\b|\bimplemented_by\b|\bextern\b", text):
         raise Gate("Contract.lean contains sorry, axiom, unsafe or an external implementation")
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", ["bin/raven", "lean", "prove", f"{PKG}/Contract.lean"], env=env)
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
-    if not m or int(m.group(2)) == 0:
-        raise Gate("Lean axiom audit evidence missing or zero theorems")
-    if re.search(r"(?i)warning", out):
-        raise Gate("Lean proof emitted warnings")
+    print(f"proofs of {PKG}/Contract.lean: verify:formal", flush=True)
     declared = re.findall(r"^theorem (\w+)", text, re.M)
-    if int(m.group(2)) < len(declared):
-        raise Gate(f"audit counted {m.group(2)} theorems but {len(declared)} are declared")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(REPO / f"{PKG}/Contract.lean")
     h.notes["theorems"] = declared
     h.run("lean-olean", ["bin/raven", "lean", "olean", f"{PKG}/Contract.lean"], env=env)
     if not (olean / PKG / "Contract.olean").is_file():
@@ -802,7 +796,7 @@ def check_oracle_shape(oracle, counts_expected):
 
 def gate_quint(h):
     spec = f"{PKG}/painter.qnt"
-    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
+    print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = h.evidence / "quint"
     ddir = qdir / "directed"
     ddir.mkdir()
@@ -1019,8 +1013,7 @@ def gate_setup_tests(h):
 
 
 def gate_tests_and_replay(h, oracle, traces):
-    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES],
-                          width=WIDTH)
+    check_runner.parallel([(f"tests-{m}", lambda m=m: tests_and_replay_mode(h, m, oracle, traces)) for m in MODES])
 
 
 def drain_fault_controls(h, name, argv, mode):
@@ -1425,50 +1418,48 @@ def control(h, case, oracle, tests, edits, needle_file, baseline):
     return case
 
 
-def gate_controls(h, oracle, traces):
-    d = "scene_paint/decide.odin"
-    p = "scene_paint/paint.odin"
-    n = "scene_paint/native.odin"
+DECISION_SOURCE = "scene_paint/decide.odin"
+PAINT_SOURCE = "scene_paint/paint.odin"
+NATIVE_SOURCE = "scene_paint/native.odin"
+MUTANTS = (
+    ("layout-guard", ["oracle_layout"],
+            [(DECISION_SOURCE, "if o4 || o5 || staging > STAGING_LIMIT {", "if o4 || o5 {")], "contract_test.odin"),
+    ("admit-stale", ["oracle_generation", "stale_generation_rejected"],
+            [(DECISION_SOURCE, "if requested < published {", "if requested + 1 < published {")], "_test.odin"),
+    ("publish-on-failed-resize", ["lifecycle_resize_failure_preserves_publication"],
+            [(NATIVE_SOURCE, "\tpublished := false\n", "\tst.pixel_w, st.pixel_h = req.pw, req.ph\n\tpublished := false\n")],
+            "lifecycle_test.odin"),
+    ("widen-fractional-clip", ["oracle_clip", "pixels_clip_fractional_edges"],
+            [(DECISION_SOURCE, "out = metal.Rect{x0, y0, x1 - x0, y1 - y0}", "out = metal.Rect{x0 - 0.25, y0, x1 - x0 + 0.25, y1 - y0}")],
+            "_test.odin"),
+    ("omit-label", ["pixels_labels_pairs_1x"],
+            [(PAINT_SOURCE, "\t\tif res != .Ok {\n\t\t\tcontinue\n\t\t}", "\t\tif res != .Ok || i == 0 {\n\t\t\tcontinue\n\t\t}")],
+            "pixels_test.odin"),
+    ("reverse-labels", ["pixels_label_order"],
+            [(PAINT_SOURCE, "\t\tn += 1\n\t}\n\treturn n\n}",
+              "\t\tn += 1\n\t}\n\tfor a, b := 0, n - 1; a < b; a, b = a + 1, b - 1 {\n"
+              "\t\tst.draws[a], st.draws[b] = st.draws[b], st.draws[a]\n\t}\n\treturn n\n}")],
+            "pixels_test.odin"),
+    ("bypass-cache-key", ["cache_key_tint_change_misses"],
+            [(PAINT_SOURCE, "a.size == b.size && a.tint == b.tint && a.scale == b.scale", "a.size == b.size && a.scale == b.scale"),
+             # key_equal is guarded by the hash, so the tint must leave the hash too for the mutant to alias.
+             (PAINT_SOURCE, "\tfor c in k.tint {\n\t\th = mix(h, u64(transmute(u32)c))\n\t}\n", "")],
+            "lifecycle_test.odin"),
+    ("leak-owned-allocation", ["leak_no_residue_after_destroy"],
+            [(PAINT_SOURCE, "\tdelete(s.key.text, st.allocator)\n", "")], "lifecycle_test.odin"),
+)
+THEOREM_HEADER = "theorem pixel_in_row (w x : Int) (_h0 : 0 ≤ x) (h1 : x < w) : 4 * x + 3 < pitchOf w := by\n"
+
+
+def gate_controls(h, oracle):
     base_root = mutation_copy(h, "baseline")
     baseline = base_root, build_tests(h, "control-build-baseline", "debug", base_root / PKG,
                                       h.evidence / "bin" / "control-baseline")
-    cases = []
-
-    def mutant(name, tests, edits, needle_file):
-        cases.append((name, tests, edits, needle_file))
-
-    mutant("layout-guard", ["oracle_layout"],
-            [(d, "if o4 || o5 || staging > STAGING_LIMIT {", "if o4 || o5 {")], "contract_test.odin")
-    mutant("admit-stale", ["oracle_generation", "stale_generation_rejected"],
-            [(d, "if requested < published {", "if requested + 1 < published {")], "_test.odin")
-    mutant("publish-on-failed-resize", ["lifecycle_resize_failure_preserves_publication"],
-            [(n, "\tpublished := false\n", "\tst.pixel_w, st.pixel_h = req.pw, req.ph\n\tpublished := false\n")],
-            "lifecycle_test.odin")
-    mutant("widen-fractional-clip", ["oracle_clip", "pixels_clip_fractional_edges"],
-            [(d, "out = metal.Rect{x0, y0, x1 - x0, y1 - y0}", "out = metal.Rect{x0 - 0.25, y0, x1 - x0 + 0.25, y1 - y0}")],
-            "_test.odin")
-    mutant("omit-label", ["pixels_labels_pairs_1x"],
-            [(p, "\t\tif res != .Ok {\n\t\t\tcontinue\n\t\t}", "\t\tif res != .Ok || i == 0 {\n\t\t\tcontinue\n\t\t}")],
-            "pixels_test.odin")
-    mutant("reverse-labels", ["pixels_label_order"],
-            [(p, "\t\tn += 1\n\t}\n\treturn n\n}",
-              "\t\tn += 1\n\t}\n\tfor a, b := 0, n - 1; a < b; a, b = a + 1, b - 1 {\n"
-              "\t\tst.draws[a], st.draws[b] = st.draws[b], st.draws[a]\n\t}\n\treturn n\n}")],
-            "pixels_test.odin")
-    mutant("bypass-cache-key", ["cache_key_tint_change_misses"],
-            [(p, "a.size == b.size && a.tint == b.tint && a.scale == b.scale", "a.size == b.size && a.scale == b.scale"),
-             # key_equal is guarded by the hash, so the tint must leave the hash too for the mutant to alias.
-             (p, "\tfor c in k.tint {\n\t\th = mix(h, u64(transmute(u32)c))\n\t}\n", "")],
-            "lifecycle_test.odin")
-    mutant("leak-owned-allocation", ["leak_no_residue_after_destroy"],
-            [(p, "\tdelete(s.key.text, st.allocator)\n", "")], "lifecycle_test.odin")
-
-    jobs = [(c[0], lambda c=c: control(h, c[0], oracle, c[1], c[2], c[3], baseline)) for c in cases]
-    jobs += [("theorem", lambda: control_theorem(h)), ("itf-expectation", lambda: control_itf(h, traces)),
-             ("missing-oracle-row", lambda: control_oracle_row(h, oracle))]
-    h.coverage["controls"] = check_runner.parallel(jobs, width=WIDTH)
-    if len(h.coverage["controls"]) != 11:
-        raise Gate(f"expected 11 negative controls, ran {h.coverage['controls']}")
+    jobs = [(c[0], lambda c=c: control(h, c[0], oracle, c[1], c[2], c[3], baseline)) for c in MUTANTS]
+    jobs.append(("theorem", lambda: control_theorem(h)))
+    h.coverage["controls"] = check_runner.parallel(jobs)
+    if len(h.coverage["controls"]) != 9:
+        raise Gate(f"expected 9 source controls, ran {h.coverage['controls']}")
 
 
 def control_theorem(h):
@@ -1476,18 +1467,16 @@ def control_theorem(h):
     ldir = h.evidence / "mut" / "theorem"
     (ldir / PKG).mkdir(parents=True)
     src = (REPO / PKG / "Contract.lean").read_text()
-    # The header line itself ends the statement with `:= by`, so the captured name is the very
-    # theorem whose proof the mutation breaks (never a name from an earlier, unrelated theorem).
-    m = re.search(r"^theorem (\w+)\b[^\n]*:= by\n", src, re.M)
-    if not m:
+    # Keep the exact theorem header so another theorem cannot become the mutation site.
+    if src.count(THEOREM_HEADER) != 1:
         raise Gate("control theorem: no theorem found to break")
-    h.notes["broken_theorem"] = m.group(1)
+    h.notes["broken_theorem"] = "pixel_in_row"
     clean = ldir / PKG / "Contract.lean"
     clean.write_text(src)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(ldir / "olean"), LEAN_PATH=str(ldir / "olean"))
     (ldir / "olean").mkdir()
     h.run("control-theorem-baseline", ["bin/raven", "lean", "prove", clean], env=env)
-    broken = src.replace(m.group(0), m.group(0).replace(":= by\n", ":= by\n  exact (by decide : False).elim\n", 1), 1)
+    broken = src.replace(THEOREM_HEADER, THEOREM_HEADER + "  exact (by decide : False).elim\n", 1)
     if broken == src:
         raise Gate("control theorem: edit did not apply")
     clean.write_text(broken)
@@ -1553,14 +1542,22 @@ def control_oracle_row(h, oracle):
 
 def headless(h):
     """Everything that needs no window: the default of `mise run test:scene-paint`."""
-    oracle, traces, _ = check_runner.parallel(
-        [("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)), ("builds", lambda: gate_builds(h))],
-        width=WIDTH)
-    gate_tests_and_replay(h, oracle, traces)  # the unmodified baseline must pass first
+    # The foreground supervisor owns signal handlers on the calling thread.
+    _, oracle, traces, _ = check_runner.parallel([
+        ("background-smoke-contract", lambda: h.run(
+            "background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)),
+        ("proof", lambda: gate_proof(h)), ("quint", lambda: gate_quint(h)),
+        ("builds", lambda: gate_builds(h)),
+    ])
+    gate_tests_and_replay(h, oracle, traces)
     gate_setup_tests(h)
-    h.run("background-smoke-contract", [sys.executable, "-B", f"{PKG}/test_background_smoke.py"], timeout=1800)
     gate_bench(h)
-    gate_controls(h, oracle, traces)
+    h.coverage["input_tests"] = [control_itf(h, traces), control_oracle_row(h, oracle)]
+    anchors = [fault_controls.Anchor(name, path, old) for name, _, edits, _ in MUTANTS
+               for path, old, _ in edits]
+    anchors.append(fault_controls.Anchor("theorem", f"{PKG}/Contract.lean", THEOREM_HEADER))
+    fault_controls.gate("test:scene-paint", h.coverage["tests_debug"], anchors,
+                        lambda: gate_controls(h, oracle), root=REPO)
 
 
 def main(argv=()):

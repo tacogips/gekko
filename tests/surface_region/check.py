@@ -1,7 +1,6 @@
 """Verify clipped surface composition against Lean and offscreen Metal readback."""
 
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -15,6 +14,8 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes
 import raven_output
 import gate_verdicts
@@ -88,7 +89,7 @@ class Check:
     def run(self, label, argv, expected=0, env=None):
         argv = [str(arg) for arg in argv]
         log = self.evidence / f"{label}.log"
-        with shared_build.SLOTS, log.open("w") as stream:
+        with log.open("w") as stream:
             stream.write(f"$ {shlex.join(argv)}\n")
             stream.flush()
             try:
@@ -125,9 +126,7 @@ class Check:
             raise gate_verdicts.Reject("the pinned Lean compiler is missing")
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean), RAVEN_TOOL_LEAN=str(lean))
         raven = raven_output.RAVEN
-        proof = self.run("lean-prove", [raven, "lean", "prove", PROOF], env=env)
-        if not re.search(r"(?m)^axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", proof):
-            raise gate_verdicts.Reject("missing Lean axiom audit with theorems")
+        print(f"proofs of {PROOF}: verify:formal", flush=True)
         self.run("lean-olean", [raven, "lean", "olean", PROOF], env=env)
         output = self.run("lean-rows", [lean, "-DwarningAsError=true", "--run", DRIVER], env=env)
         rows = output.splitlines()
@@ -209,25 +208,30 @@ def main():
     try:
         names = test_names()
         modes = check_modes.modes()
-        with tempfile.TemporaryDirectory(dir=build_root, prefix="run.") as scratch, \
-             ThreadPoolExecutor(max_workers=shared_build.WIDTH) as pool:
+        with tempfile.TemporaryDirectory(dir=build_root, prefix="run.") as scratch:
             check = Check(evidence, Path(scratch))
-            proof = pool.submit(check.prove)
-            builds = {mode: pool.submit(check.binary, f"baseline-{mode}", REPO, mode) for mode in modes}
-            proof.result()
-            for mode, build in builds.items():
-                check.tests(f"suite-{mode}", build.result(), names)
-            jobs = [pool.submit(check.mutation, spec, modes[0]) for spec in MUTANTS]
-            failures = []
-            for job in jobs:
-                try:
-                    job.result()
-                except Exception as error:
-                    failures.append(str(error))
-            if failures:
-                raise gate_verdicts.Reject("\n".join(failures))
+            builds = check_runner.parallel([("lean", check.prove), *[
+                (mode, lambda mode=mode: check.binary(f"baseline-{mode}", REPO, mode)) for mode in modes]])
+            for mode, binary in zip(modes, builds[1:]):
+                check.tests(f"suite-{mode}", binary, names)
+
+            def mutations():
+                def run(spec):
+                    try:
+                        check.mutation(spec, modes[0])
+                    except Exception as error:
+                        return str(error)
+                    return None
+
+                failures = check_runner.parallel([(spec[0], lambda spec=spec: run(spec)) for spec in MUTANTS])
+                if any(failure is not None for failure in failures):
+                    raise gate_verdicts.Reject("\n".join(failure for failure in failures if failure is not None))
+                return len(MUTANTS)
+
+            anchors = [fault_controls.Anchor(name, rel, old) for name, rel, old, *_ in MUTANTS]
+            detected = fault_controls.gate("verify:surface-region", len(names), anchors, mutations, root=REPO)
         print(f"Surface region passed: {len(names)} tests per mode, {sum(ROW_COUNTS.values())} Lean rows, "
-              f"{len(MUTANTS)} mutation controls")
+              f"{detected or 0} mutation controls")
     except Exception as error:
         failure = str(error)
         print(failure, file=sys.stderr)

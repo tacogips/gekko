@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
 import check_modes  # noqa: E402
+from gate_verdicts import BACKDROP_MUTATIONS as MUTATIONS, check_backdrop_mutations as check_mutations
 
 PKG = 'window/backdrop'
 DESIGN = ('design.md', 'proofs/Backdrop.lean', 'appearance.qnt')
@@ -60,56 +61,8 @@ def check_isolation(log):
         r'^Darwin imports checked in [1-9]\d* production files$')
 
 
-MUTATIONS = {
-    'alpha': ('backdrop', 'arithmetic_bounds_and_bytes'),
-    'ownership': ('backdrop', 'setup_plans_and_snapshot'),
-    'protocol': ('window', 'backdrop_alpha_text_client_class_ime_round_trip'),
-    'snapshot-gate': ('backdrop', 'snapshot_gate_counterexamples'),
-    'blend-rejection': ('backdrop', 'blend_rejection_counterexamples'),
-    'byte-round': ('backdrop', 'byte_oracle_ties_and_bounds'),
-    'darwin-alpha': ('window', 'backdrop_darwin_layer_flags_and_solid_backing'),
-    'darwin-ownership': ('window', 'backdrop_darwin_blurred_hierarchy_downgrade_and_token_unwind'),
-}
 
-
-def check_mutations(directory):
-    """Require an actual assertion failure, even when the controls script reports success."""
-    events = (directory / 'controls.log').read_text().splitlines()
-    cursor = -1
-    counts = {}
-
-    def report(package, label, status, target=None):
-        nonlocal cursor
-        entries = [(i, line) for i, line in enumerate(events) if line.startswith(label + ': exit ')]
-        if len(entries) != 1 or entries[0][0] <= cursor or entries[0][1] != f'{label}: exit {status}':
-            raise ValueError(f'missing, ambiguous or unexpected exit for {label}')
-        cursor = entries[0][0]
-        assertion = re.compile(r'^\[ERROR\] [^\n]*? \[\w+_test\.odin:\d+:' + re.escape(target) + r'\(\)\] ') if target else None
-        found = False
-        summaries = []
-        with (directory / (label + '.log')).open() as stream:
-            for line in stream:
-                if line.startswith('Finished '):
-                    summaries.append(line.rstrip('\n'))
-                elif assertion and not found and assertion.match(line):
-                    found = True
-        if target and not found:
-            raise ValueError(f'missing assertion failure in {target}')
-        ending = r'[1-9]\d* tests? failed\.' if status else r'All tests were successful\.'
-        if len(summaries) != 1 or not re.fullmatch(r'Finished [1-9]\d* tests? in .+\. ' + ending, summaries[0]):
-            raise ValueError(f'invalid test summary for {label}')
-        count = int(summaries[0].split()[1])
-        if counts.setdefault(package, count) != count:
-            raise ValueError(f'test count changed for {label}')
-
-    for package in ('backdrop', 'window'):
-        report(package, 'staged-baseline-' + package, 0)
-    for name, (package, target) in MUTATIONS.items():
-        report(package, name + '-mutation-mutated', 1, target)
-        report(package, name + '-mutation-restored', 0)
-
-
-def verify(base, log, prove):
+def verify(base, log, prove, *, formal=True):
     stamp = base / 'window-backdrop-contract.json'
     if prove:
         stamp.unlink(missing_ok=True)
@@ -121,9 +74,12 @@ def verify(base, log, prove):
     print('Evidence', out, file=log, flush=True)
     raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
-    run(log, [raven, 'lean', 'prove', source],
-        r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
-    run(log, [raven, 'quint', 'check', PKG+'/appearance.qnt'])
+    if formal:
+        run(log, [raven, 'lean', 'prove', source],
+            r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
+        run(log, [raven, 'quint', 'check', PKG+'/appearance.qnt'])
+    else:
+        print('proofs left to verify:formal', file=log, flush=True)
     if prove:
         unchanged(before, snapshot(ROOT, INPUTS))
         tmp = out / 'contract.json'
@@ -152,7 +108,6 @@ def verify(base, log, prove):
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^BACKDROP_CONTROLS_OK$')
-    check_mutations(controls)
     unchanged(before, snapshot(ROOT, INPUTS))
 
 

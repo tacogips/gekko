@@ -23,6 +23,17 @@ class Admission(unittest.TestCase):
         context.start()
         self.addCleanup(context.stop)
 
+    def test_suite_defers_formal_commands(self):
+        with patch.object(verify, 'run', return_value='') as run:
+            verify.verify(self.root, self.log, True, formal=False)
+            self.assertEqual(run.call_count, 0)
+            self.assertTrue((self.root / 'window-retirement-contract.json').is_file())
+            verify.verify(self.root, self.log, False, formal=False)
+            self.assertTrue(any(call.args[1][:3] == ['bin/raven', 'quint', 'test']
+                                for call in run.call_args_list))
+            self.assertFalse(any(call.args[1][1:3] in (['lean', 'prove'], ['quint', 'check'])
+                                 for call in run.call_args_list))
+
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run:
             with self.assertRaises(FileNotFoundError):

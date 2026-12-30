@@ -14,7 +14,7 @@ Gates, in order (each failure stops the run with the name of the gate and the lo
   tools        odin dev-2026-12, quint 0.35, lean, the local bin/raven
   hygiene      package closure checks (deps.py), no AppKit or Metal type in the public surface of
                window/resident.odin, no NSApplication run, Lean forbidden tokens, required theorems
-  lean         `bin/raven lean prove` with its axiom audit, then the audited olean and
+  lean         warnings-as-errors olean compilation and
                `lean --run Eval.lean` on every trace
   quint        typecheck, `quint test --backend rust --out-itf` (directed runs with their own
                postconditions) and two seeded `quint run` random sets of the safe invariant
@@ -50,6 +50,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
+import gate_verdicts  # noqa: E402
 import owned_group  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -57,6 +58,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
 import raven_output
 TESTDIR = REPO / "tests" / "resident_window"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -361,12 +363,18 @@ def check_frame_hygiene():
         raise Gate(f"consumer reads window.Frame internals: {hits}")
 
 
+LEAN_ANCHOR = "(runPrims zero pathAll).ended = 3"
+FRAME_ANCHOR = "m, ok := window.current_metrics(w)"
+HELD_ANCHOR = '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n'
+MEMORY_ANCHOR = "	ok := scenario_run(s)\n"
+
+
 def control_frame_hygiene(h):
     """Negative control: the pristine consumer passes; the same text with a Frame field read fails."""
     srcs = consumer_sources()
     if frame_access(srcs):
         raise Gate("control frame hygiene: the pristine consumer already reads Frame internals")
-    old = "m, ok := window.current_metrics(w)"
+    old = FRAME_ANCHOR
     if srcs["main.odin"].count(old) != 1:
         raise Gate("control frame hygiene: mutation anchor not unique")
     mutated = dict(srcs, **{"main.odin": srcs["main.odin"].replace(old, "m, ok := f.metrics, true")})
@@ -511,19 +519,10 @@ def compare_rows(label, got, traces, want_label):
 def gate_lean(h):
     source, evalsrc = TESTDIR / "Contract.lean", TESTDIR / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    prove_olean = h.run_dir / "lean" / "prove-olean"
-    prove_olean.mkdir()
-    # Raven must not see an inherited LEAN_PATH; only the final `lean --run` gets the audited olean directory.
-    clean = {k: v for k, v in h.env.items() if k != "LEAN_PATH"}
-    env = dict(clean, RAVEN_LEAN_OLEAN=str(prove_olean))
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/resident_window/Contract.lean"], env=env)
-    text = out + err
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
-    if not m or int(m.group(2)) < len(REQUIRED_THEOREMS):
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    if re.search(r"(?i)\bwarning\b", text):
-        raise Gate("Lean proof compiled with warnings")
-    h.coverage["lean_theorems"] = int(m.group(2))
+    clean = dict(h.env)
+    clean.pop("LEAN_PATH", None)
+    print("proofs of tests/resident_window/Contract.lean: verify:formal", flush=True)
+    h.coverage["lean_theorems"] = gate_verdicts.theorem_count(TESTDIR / "Contract.lean")
     olean = h.run_dir / "lean" / "olean"
     olean.mkdir()
     oenv = dict(clean, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".")
@@ -1060,7 +1059,7 @@ def control_lean(h):
     # Falsify the conclusion of an EXISTING named theorem of Contract.lean: the terminal quit path ends with
     # three delivered Ended notifications, not four.
     theorem = "path_terminal_quit_from_live"
-    old, new = "(runPrims zero pathAll).ended = 3", "(runPrims zero pathAll).ended = 4"
+    old, new = LEAN_ANCHOR, "(runPrims zero pathAll).ended = 4"
     lean = root / "tests/resident_window/Contract.lean"
     text = lean.read_text()
     if text.count(old) != 1 or text.count(f"theorem {theorem} ") != 1:
@@ -1139,7 +1138,7 @@ def control_held_window(h):
     """Negative control: one retained NSWindow must keep the reopen script from passing."""
     root = stage_copy(h, "held-window")
     mutate(root, "tests/resident_window/consumer/main.odin",
-           '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n',
+           HELD_ANCHOR,
            '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n	hold_object(nw)\n')
     bad = fresh(h.run_dir / "bin" / "control-held-window")
     h.run("control-held-window-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug", "-o:none",
@@ -1162,7 +1161,7 @@ def control_consumer_memory(h):
     env = dict(h.env, MTL_DEBUG_LAYER="1")
     out, err = h.run("control-consumer-leak-baseline", [exe, "--scenario", "idle_quit"], env=env, timeout=NATIVE_TIMEOUT)
     check_consumer_output(out, err, "idle_quit")
-    mutate(root, "tests/resident_window/consumer/main.odin", "	ok := scenario_run(s)\n",
+    mutate(root, "tests/resident_window/consumer/main.odin", MEMORY_ANCHOR,
            "	ok := scenario_run(s)\n	_ = new(int)\n")
     bad = fresh(h.run_dir / "bin" / "control-consumer-leak")
     h.run("control-consumer-leak-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug", "-o:none",
@@ -1235,34 +1234,37 @@ def control_visibility(h):
     h.coverage["visibility_modes"] = ["build", "test"]
 
 
+PRODUCTION_MUTANTS = (
+    ('outstanding-retire', 'window/resident_driver.odin',
+     's.depth == 0 && s.ph == .Draining && s.det && s.out == 0 {',
+     's.depth == 0 && s.ph == .Draining && s.det {',
+     'outstandingBlocksRetireTest', 13, 'ph'),
+    ('quit-dominance', 'window/resident_driver.odin',
+     '\t\t\tif s.quit {\n\t\t\t\ts.ph = .Done\n\t\t\t\tfx |= FX_EXIT\n\t\t\t} else {\n\t\t\t\ts.ph = .Idle',
+     '\t\t\tif false {\n\t\t\t\ts.ph = .Done\n\t\t\t\tfx |= FX_EXIT\n\t\t\t} else {\n\t\t\t\ts.ph = .Idle',
+     'endedAfterQuitIgnoresRepliesTest', 14, 'ph'),
+    ('quit-in-stopping', 'window/resident_driver.odin',
+     ' || (op == .Turn_Quit && s.ph == .Stopping)',
+     '',
+     'quitInStoppingLatchesTest', 12, 'quit'),
+    ('stale-native', 'window/resident_driver.odin',
+     '\t\tif a == 1 || !res_in_session(&s) || s.ncl || s.det {',
+     '\t\tif !res_in_session(&s) || s.ncl || s.det {',
+     'staleNativeIgnoredTest', 10, 'ph'),
+    ('override-refusal', 'window/resident_driver.odin',
+     '\t\t\t\tif a == 1 {\n\t\t\t\t\ts.ph = .Ended\n\t\t\t\t\ts.end_r = .None',
+     '\t\t\t\tif a == 99 {\n\t\t\t\t\ts.ph = .Ended\n\t\t\t\t\ts.end_r = .None',
+     'overrideRefusedTest', 1, 'ph'),
+)
+
+
 def gate_controls(h, traces):
     control_lean(h)
-    control_itf(h, traces)
-    control_production(h, "outstanding-retire", "window/resident_driver.odin",
-                       "s.depth == 0 && s.ph == .Draining && s.det && s.out == 0 {",
-                       "s.depth == 0 && s.ph == .Draining && s.det {", "outstandingBlocksRetireTest", 13, "ph")
-    # Quit dominance: a latched quit ends in Done after Ended, whatever the reply says. The real guard
-    # `if s.quit` of the Ended reply is turned off.
-    control_production(h, "quit-dominance", "window/resident_driver.odin",
-                       "			if s.quit {\n				s.ph = .Done\n				fx |= FX_EXIT\n			} else {\n				s.ph = .Idle",
-                       "			if false {\n				s.ph = .Done\n				fx |= FX_EXIT\n			} else {\n				s.ph = .Idle",
-                       "endedAfterQuitIgnoresRepliesTest", 14, "ph")
-    # The Quit of a turn that observed a stop (native close during the pump) must still latch.
-    control_production(h, "quit-in-stopping", "window/resident_driver.odin",
-                       " || (op == .Turn_Quit && s.ph == .Stopping)", "",
-                       "quitInStoppingLatchesTest", 12, "quit")
-    control_production(h, "stale-native", "window/resident_driver.odin",
-                       "		if a == 1 || !res_in_session(&s) || s.ncl || s.det {",
-                       "		if !res_in_session(&s) || s.ncl || s.det {", "staleNativeIgnoredTest", 10, "ph")
-    control_production(h, "override-refusal", "window/resident_driver.odin",
-                       "				if a == 1 {\n					s.ph = .Ended\n					s.end_r = .None",
-                       "				if a == 99 {\n					s.ph = .Ended\n					s.end_r = .None",
-                       "overrideRefusedTest", 1, "ph")
+    for case in PRODUCTION_MUTANTS:
+        control_production(h, *case)
     control_frame_hygiene(h)
-    control_milestones(h)
     control_consumer_memory(h)
     control_held_window(h)
-    control_visibility(h)
 
 
 # ---- main --------------------------------------------------------------------------------------------------
@@ -1283,7 +1285,16 @@ def main():
         gate_replay(h, traces)
         h.lean_all = lean_rows(h, "controls-base", h.replay_text)
         gate_consumer(h)
-        gate_controls(h, traces)
+        control_itf(h, traces)
+        control_milestones(h)
+        control_visibility(h)
+        fault_controls.gate("verify:resident-window", len(h.lean_all), [
+            fault_controls.Anchor("lean_anchor", "tests/resident_window/Contract.lean", LEAN_ANCHOR),
+            fault_controls.Anchor("frame_anchor", "tests/resident_window/consumer/main.odin", FRAME_ANCHOR),
+            fault_controls.Anchor("held_anchor", "tests/resident_window/consumer/main.odin", HELD_ANCHOR),
+            fault_controls.Anchor("memory_anchor", "tests/resident_window/consumer/main.odin", MEMORY_ANCHOR),
+            *[fault_controls.Anchor(name, path, old) for name, path, old, *_ in PRODUCTION_MUTANTS],
+        ], lambda: gate_controls(h, traces), root=REPO)
         for rel, digest in pinned.items():
             p = REPO / rel
             if not p.is_file() or sha256(p) != digest:

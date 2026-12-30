@@ -11,7 +11,6 @@ Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
 `draw-helpers-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
-import concurrent.futures
 import hashlib
 import json
 import os
@@ -28,6 +27,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import check_runner
+import fault_controls
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
@@ -43,7 +44,6 @@ MODES = check_modes.modes()
 SCENARIOS = ("visibility", "cover", "rows")
 COVER_RUNS = 10
 SCENARIO_TIMEOUT = 20
-POOL = shared_build.WIDTH
 LEAN = "ui/Areas.lean"
 THEOREMS = ("meet_exact", "empty_iff", "cover", "disjoint")
 EVENTS = ("System/Library/Frameworks/Carbon.framework/Versions/A/Frameworks/"
@@ -107,16 +107,15 @@ class Harness:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
-        with shared_build.SLOTS:
-            child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, start_new_session=True)
-            try:
-                out, err = child.communicate(timeout=timeout)
-                rc = child.returncode
-            except subprocess.TimeoutExpired:
-                os.killpg(child.pid, signal.SIGKILL)
-                out, err = child.communicate()
-                rc = 124
+        child = subprocess.Popen(argv, cwd=REPO, env=self.env, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            out, err = child.communicate(timeout=timeout)
+            rc = child.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            out, err = child.communicate()
+            rc = 124
         out, err = out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
         log.write_text("$ " + " ".join(argv) + "\n" + out + err + f"\n--- EXIT {rc} ---\n")
         with self.lock:
@@ -137,10 +136,7 @@ class Harness:
 
 
 def parallel(jobs):
-    """Runs the callables in a pool; the first failure in job order is raised."""
-    with concurrent.futures.ThreadPoolExecutor(max_workers=POOL) as pool:
-        futures = [pool.submit(job) for job in jobs]
-        return [f.result() for f in futures]
+    return check_runner.parallel([(str(index), job) for index, job in enumerate(jobs)])
 
 
 def gate_tools(h):
@@ -199,7 +195,7 @@ def gate_keys(h):
 
 
 def gate_lean(h):
-    h.ok("lean", ["bin/raven", "lean", "prove", LEAN])
+    print(f"proofs of {LEAN}: verify:formal", flush=True)
     text = (REPO / LEAN).read_text()
     for name in THEOREMS:
         if not re.search(rf"(?m)^theorem {name}\b", text):
@@ -276,7 +272,7 @@ def build_example(h, root, mode, label):
 
 def scenario(h, label, exe, name):
     """Returns (passed, exit, output). Passing needs exit 0 and the final PASS line."""
-    with h.native:
+    with h.native, check_runner.exclusive("screen"):
         rc, out = h.run(label, [exe, "--scenario", name], timeout=SCENARIO_TIMEOUT)
     passed = [line for line in out.splitlines() if line.startswith(("PASS ", "CHECK FAILED"))]
     return rc == 0 and passed == [f"PASS {name}"], rc, out
@@ -406,10 +402,13 @@ def main():
         print(f"evidence: {h.evidence}", flush=True)
         pinned = pinned_sources()
         for label, gate in (("tools", gate_tools), ("hygiene", gate_hygiene), ("key names", gate_keys),
-                            ("lean", gate_lean), ("tests", gate_tests), ("native scenarios", gate_native),
-                            ("mutation controls", gate_controls)):
+                            ("lean", gate_lean), ("tests", gate_tests), ("native scenarios", gate_native)):
             gate(h)
             print(f"ok {label}", flush=True)
+        fault_controls.gate("verify:draw-helpers", h.coverage["tests"],
+                            [fault_controls.Anchor(name, rel, old)
+                             for name, (_, rel, old, _, _) in CONTROLS.items()],
+                            lambda: gate_controls(h), root=REPO)
         if pinned_sources() != pinned:
             raise Gate("tracked sources changed while the gate ran")
         h.coverage["pinned_sources"] = len(pinned)

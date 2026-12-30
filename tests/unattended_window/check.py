@@ -11,7 +11,7 @@ Gates, in order (missing evidence is a failure, never a skip):
   hygiene      forbidden desktop-affecting calls absent from the unattended sources, consumer free of
                launchers and permission helpers, required Lean theorems, no machine-specific path
   unit         the windowless unattended tests of the window package, each selected mode
-  lean         `bin/raven lean prove` with its axiom audit
+  lean         source theorem inventory and handoff to verify:formal
   quint        typecheck, directed witnesses with their own postconditions and seeded random traces
   replay       Quint ITF rows replayed through the PRODUCTION decisions of window/unattended.odin by a
                separate consumer, every column compared per row, each selected mode
@@ -43,7 +43,6 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -58,6 +57,8 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import fault_controls
+import check_runner
 import raven_output
 TESTS = REPO / "tests" / "unattended_window"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -276,15 +277,8 @@ def gate_unit(h):
 
 def gate_lean(h):
     source = TESTS / "Contract.lean"
-    before = source.read_bytes()
-    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/unattended_window/Contract.lean"])
-    m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
-    n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
-    if not m or int(m.group(2)) < n_thm:
-        raise Gate("Lean axiom audit evidence missing or too few theorems")
-    if source.read_bytes() != before:
-        raise Gate("Contract.lean changed during proof")
-    h.notes["lean_theorems"] = int(m.group(2))
+    print("proofs of tests/unattended_window/Contract.lean: verify:formal", flush=True)
+    h.notes["lean_theorems"] = gate_verdicts.theorem_count(source)
 
 
 def load_trace(path):
@@ -392,8 +386,7 @@ def native_load(h, mode, binary):
         o, _ = h.run(f"native-load{n}-{mode}", [str(binary), "--scenario", "load"], env=h.native_env,
                      timeout=NATIVE_TIMEOUT)
         return o
-    with ThreadPoolExecutor(2) as pool:
-        outputs = list(pool.map(one, (1, 2)))
+    outputs = check_runner.parallel([(f"load-{n}", lambda n=n: one(n)) for n in (1, 2)])
     for n, o in enumerate(outputs, 1):
         m = LOAD.search(o)
         if not consumer_ok(o, "load") or not m or int(m.group(1)) < 1000 or int(m.group(2)) != 0:
@@ -444,17 +437,25 @@ def gate_native(h):
         native_load(h, mode, binary)
 
 
+LEAN_ANCHOR = 'allowed draining active true = false'
+
+
 def gate_controls(h, files, binaries):
     ctl = h.evidence / "controls"
     (ctl / "lean").mkdir(parents=True)
     bad = ctl / "lean" / "Contract.lean"
     mutated_lean = gate_verdicts.mutate_conclusion((TESTS / "Contract.lean").read_text(), "debt_blocks_release",
-                                                 "allowed draining active true = false",
+                                                 LEAN_ANCHOR,
                                                  "allowed draining active true = true")
     bad.write_text(mutated_lean)
     out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(bad))],
                      expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "debt_blocks_release")
+
+
+def input_tests(h, files, binaries):
+    ctl = h.evidence / "controls" / "input"
+    ctl.mkdir(parents=True)
     replay = str(binaries["checked"])
     src = files["stopDebt"]
     h.run("control-baseline-trace", [replay, "itf", str(src)])
@@ -525,8 +526,7 @@ def mutation_control(h, mutation):
 
 
 def gate_fact_controls(h):
-    with ThreadPoolExecutor(2) as pool:
-        list(pool.map(lambda m: mutation_control(h, m), MUTATIONS))
+    check_runner.parallel([(case[0], lambda case=case: mutation_control(h, case)) for case in MUTATIONS])
     h.note(f"ok   fact-controls: pristine passes, {len(MUTATIONS) - 1} mutations fail their named tests")
 
 
@@ -551,9 +551,18 @@ def main():
         files, rand = gate_quint(h)
         binaries = gate_replay(h, files, rand)
         gate_native(h)
-        gate_controls(h, files, binaries)
-        gate_fact_controls(h)
-    except (Gate, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
+        input_tests(h, files, binaries)
+
+        def controls():
+            gate_controls(h, files, binaries)
+            gate_fact_controls(h)
+
+        fault_controls.gate("verify:unattended-window", len(files), [
+            fault_controls.Anchor("lean_anchor", "tests/unattended_window/Contract.lean", LEAN_ANCHOR, 1),
+            *[fault_controls.Anchor(label, "window/" + rel, old)
+              for label, rel, old, _, _ in MUTATIONS if old is not None],
+        ], controls, root=REPO)
+    except (Gate, fault_controls.AnchorError, gate_verdicts.Reject, subprocess.CalledProcessError, OSError, KeyError, ValueError) as e:
         finish(h, "FAIL", str(e))
         return 1
     finish(h, "PASS")

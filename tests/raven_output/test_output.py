@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+import fault_controls
 import raven_output as output
 
 TIMEOUT = 1800
@@ -77,6 +78,10 @@ def tracked_paths(clone, glob):
 
 def listed_paths(inventory, kind):
     return set(re.findall(rf"^{kind}\s+(.*?)(?: \(.*\))?$", inventory, re.M))
+
+
+HOME_ANCHOR = "    return _home(ROOT)"
+REPLAY_ANCHOR = "itf(os.args[2 if named else 1:])"
 
 
 def output_mutant(before, after):
@@ -169,10 +174,15 @@ class Output(unittest.TestCase):
         obtained = command([sys.executable, "-B", ROOT / "scripts/raven_output.py"], cwd=consumer, env=env)
         self.assertEqual(Path(obtained.strip()), output.home())
         self.assertNotEqual(Path(obtained.strip()), foreign)
-        mutant = output_mutant("    return _home(ROOT)", '    return Path(os.environ["RAVEN_OUTPUT_DIR"])')
-        with patch.dict(os.environ, env):
-            self.assertNotEqual(mutant["home"](), output.home())
-            self.assertEqual(mutant["home"](), foreign)
+        def control():
+            mutant = output_mutant(HOME_ANCHOR, '    return Path(os.environ["RAVEN_OUTPUT_DIR"])')
+            with patch.dict(os.environ, env):
+                self.assertNotEqual(mutant["home"](), output.home())
+                self.assertEqual(mutant["home"](), foreign)
+
+        fault_controls.gate("verify:raven-output", 1, [
+            fault_controls.Anchor("output pin", "scripts/raven_output.py", HOME_ANCHOR),
+        ], control, root=ROOT)
         self.assertEqual(list(foreign.iterdir()), [marker])
         self.assertEqual(marker.read_text(), "consumer")
 
@@ -209,7 +219,9 @@ class Output(unittest.TestCase):
             for prefix in ([], ["itf"]):
                 self.assertRegex(command([binary, *prefix, *traces]), r"(?m)^REPLAY traces=100\b")
             if case == "dialogs":
-                self.dialogs_control(package, target, traces)
+                fault_controls.gate("verify:raven-output", len(traces), [
+                    fault_controls.Anchor("implicit replay arguments", "tests/dialogs/replay/main.odin", REPLAY_ANCHOR),
+                ], lambda: self.dialogs_control(package, target, traces), root=ROOT)
 
     def dialogs_control(self, package, target, traces):
         staged = target / "control"
@@ -218,7 +230,7 @@ class Output(unittest.TestCase):
         for name in ("dialogs", "vendor"):
             (staged / name).symlink_to(ROOT / name, target_is_directory=True)
         source = (package / "replay/main.odin").read_text()
-        before = "itf(os.args[2 if named else 1:])"
+        before = REPLAY_ANCHOR
         self.assertEqual(source.count(before), 1)
         (replay / "main.odin").write_text(source.replace(before, "itf(os.args[2:])"))
         command(["odin", "check", replay, "-vet"])

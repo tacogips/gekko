@@ -7,8 +7,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 
 RAVEN = 'bin/raven'
 MODEL = 'ime/multiline.qnt'
@@ -25,13 +27,15 @@ def run(args, *, env=None, expected=0):
 
 
 def main():
-    run([RAVEN, 'lean', 'prove', 'ime/Transaction.lean'])
-    receipts = run(['lean', '--run', 'ime/Transaction.lean'])
+    print('proofs of ime/Transaction.lean: verify:formal', flush=True)
+    oracle_env = dict(os.environ)
+    check_tools.use_pinned_lean(REPO, oracle_env)
+    receipts = run(['lean', '-DwarningAsError=true', '--run', 'ime/Transaction.lean'], env=oracle_env)
     if receipts != Path('tests/ime_multiline/receipts.txt').read_text():
         raise RuntimeError('tests/ime_multiline/receipts.txt differs from the Lean receipts')
-    run([RAVEN, 'quint', 'check', MODEL])
+    print(f'proofs of {MODEL}: verify:formal', flush=True)
     binary = OUT / 'ime-multiline-replay'
-    run(['odin', 'build', 'ime/multiline_replay', '-out:' + str(binary)])
+    run(['odin', 'build', 'ime/multiline_replay', '-o:none', '-out:' + str(binary)])
     trace_dir = OUT / 'ime-multiline-directed'
     trace_dir.mkdir()
     run(['quint', 'test', MODEL, '--backend', 'rust', '--match', '^requiredTrace$',

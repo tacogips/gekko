@@ -20,6 +20,7 @@ import sys as _raven_sys
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
 import raven_output
+import check_runner
 os.chdir(ROOT)
 
 
@@ -111,8 +112,6 @@ def main():
             run('package-closure', closure, env=env)
             run('package-closure-negative-control', closure + ['--forbid', 'metal'],
                 env=env, expect_failure=True)
-            run('window-test-build', ['odin', 'build', 'window', '-vet', '-o:none', '-build-mode:test',
-                                      '-out:' + str(raven_output.home() / 'window-tests')], env=env)
             run('consumer-build', ['odin', 'build', 'tests/window_capture', '-vet', '-o:none',
                                    '-define:CAPTURE_NATIVE_TEST_HOOKS=true',
                                    '-out:' + str(raven_output.home() / 'window-capture-probe')], env=env)
@@ -123,8 +122,8 @@ def main():
             if not names or 'capture_replay_publication_and_identity' not in names:
                 raise RuntimeError('capture tests or replay witness missing')
             capture_selections(run, env, names)
-            run('lean', ['bin/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
-            run('quint-check', ['bin/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
+            say('proofs of window/capture/proofs/Capture.lean: verify:formal')
+            say('proofs of window/capture/lifecycle.qnt: verify:formal')
             model = str(ROOT / 'window/capture/lifecycle.qnt')
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
@@ -133,9 +132,10 @@ def main():
                 raise RuntimeError('Quint witnesses and replay inventory differ')
             for name in witnesses:
                 run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env)
-            run('consumer', [str(raven_output.home() / 'window-capture-probe')], timeout=30, env=env)
-            run('consumer-disabled', [str(raven_output.home() / 'window-capture-probe'), '--disabled'], timeout=30, env=env)
-            run('consumer-unread', [str(raven_output.home() / 'window-capture-probe'), '--unread'], timeout=30, env=env)
+            with check_runner.exclusive("screen"):
+                run('consumer', [str(raven_output.home() / 'window-capture-probe')], timeout=30, env=env)
+                run('consumer-disabled', [str(raven_output.home() / 'window-capture-probe'), '--disabled'], timeout=30, env=env)
+                run('consumer-unread', [str(raven_output.home() / 'window-capture-probe'), '--unread'], timeout=30, env=env)
             result = 0
         except KeyboardInterrupt:
             result = 130

@@ -17,6 +17,13 @@ class Reject(Exception):
 DECLARATION = re.compile(r"^(?:theorem|def|structure|inductive|end|namespace|/-)")
 
 
+def theorem_count(path):
+    count = len(re.findall(r"^\s*(?:(?:private|protected)\s+)?theorem\s+\S+", path.read_text(), re.M))
+    if not count:
+        raise Reject(f"{path}: no theorem declarations")
+    return count
+
+
 def theorem_span(text, theorem):
     """The 1-based first and last line of one theorem."""
     lines = text.splitlines()
@@ -220,3 +227,52 @@ RETAINED_WORKERS = {
     "retained_independent_concurrent_worker_last_access": "ind_worker_main",
     "retained_independent_concurrent_worker_gpu_error_discharge": "ind_worker_error_main",
 }
+
+
+BACKDROP_MUTATIONS = {
+    'alpha': ('backdrop', 'arithmetic_bounds_and_bytes'),
+    'ownership': ('backdrop', 'setup_plans_and_snapshot'),
+    'protocol': ('window', 'backdrop_alpha_text_client_class_ime_round_trip'),
+    'snapshot-gate': ('backdrop', 'snapshot_gate_counterexamples'),
+    'blend-rejection': ('backdrop', 'blend_rejection_counterexamples'),
+    'byte-round': ('backdrop', 'byte_oracle_ties_and_bounds'),
+    'darwin-alpha': ('window', 'backdrop_darwin_layer_flags_and_solid_backing'),
+    'darwin-ownership': ('window', 'backdrop_darwin_blurred_hierarchy_downgrade_and_token_unwind'),
+}
+
+
+def check_backdrop_mutations(directory):
+    """Require an actual assertion failure, even when the controls script reports success."""
+    events = (directory / 'controls.log').read_text().splitlines()
+    cursor = -1
+    counts = {}
+
+    def report(package, label, status, target=None):
+        nonlocal cursor
+        entries = [(i, line) for i, line in enumerate(events) if line.startswith(label + ': exit ')]
+        if len(entries) != 1 or entries[0][0] <= cursor or entries[0][1] != f'{label}: exit {status}':
+            raise ValueError(f'missing, ambiguous or unexpected exit for {label}')
+        cursor = entries[0][0]
+        assertion = re.compile(r'^\[ERROR\] [^\n]*? \[\w+_test\.odin:\d+:' + re.escape(target) + r'\(\)\] ') if target else None
+        found = False
+        summaries = []
+        with (directory / (label + '.log')).open() as stream:
+            for line in stream:
+                if line.startswith('Finished '):
+                    summaries.append(line.rstrip('\n'))
+                elif assertion and not found and assertion.match(line):
+                    found = True
+        if target and not found:
+            raise ValueError(f'missing assertion failure in {target}')
+        ending = r'[1-9]\d* tests? failed\.' if status else r'All tests were successful\.'
+        if len(summaries) != 1 or not re.fullmatch(r'Finished [1-9]\d* tests? in .+\. ' + ending, summaries[0]):
+            raise ValueError(f'invalid test summary for {label}')
+        count = int(summaries[0].split()[1])
+        if counts.setdefault(package, count) != count:
+            raise ValueError(f'test count changed for {label}')
+
+    for package in ('backdrop', 'window'):
+        report(package, 'staged-baseline-' + package, 0)
+    for name, (package, target) in BACKDROP_MUTATIONS.items():
+        report(package, name + '-mutation-mutated', 1, target)
+        report(package, name + '-mutation-restored', 0)

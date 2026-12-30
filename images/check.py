@@ -20,6 +20,7 @@ import time
 
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -299,17 +300,7 @@ def parse_lean_vectors(text):
 
 
 def check_lean(run):
-    olean = run.art / "olean"
-    olean.mkdir()
-    code, _, _ = run_cmd(
-        run,
-        "lean-prove",
-        ["bin/raven", "lean", "prove", "images/Decisions.lean"],
-        extra_env={"RAVEN_LEAN_OLEAN": str(olean)},
-        timeout=1800,
-    )
-    if code != 0:
-        return None
+    print("proofs of images/Decisions.lean: verify:formal", flush=True)
     code, text, log = run_cmd(
         run, "lean-vectors", ["mise", "exec", "--", "lean", "--run", "images/Decisions.lean"], timeout=1800
     )
@@ -696,7 +687,9 @@ def main():
         if consumer_bin is not None:
             check_otool(run, consumer_bin)
         if not failures:
-            run_mutants(run)
+            fault_controls.gate("test:images", vectors[2],
+                                [fault_controls.Anchor(m["name"], "images/" + m["file"], m["old"]) for m in MUTANTS],
+                                lambda: run_mutants(run), root=ROOT)
         else:
             fail("baseline did not pass cleanly; mutation checks were not run")
         summary = {

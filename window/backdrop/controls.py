@@ -21,6 +21,9 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
+from gate_verdicts import check_backdrop_mutations
 PKG = "window/backdrop"
 EVIDENCE = Path(sys.argv[1]).resolve()
 EVIDENCE.mkdir(parents=True, exist_ok=True)
@@ -562,68 +565,64 @@ def package_isolation():
     check(rc == 0, "darwin_imports.py . passes")
 
 
+def backdrop_mut_cmd(name):
+    return ["odin", "test", PKG, "-vet", "-o:none", "-define:ODIN_TEST_RANDOM_SEED=12345",
+            f"-out:{EVIDENCE / (name + '-bin')}"]
+
+
+MUTATIONS = (
+    ("alpha-mutation", PKG + "/backdrop.odin",
+     "return a * d + (d - a) * b", "return a * d",
+     backdrop_mut_cmd("alpha-mut"), "arithmetic_bounds_and_bytes"),
+    ("ownership-mutation", PKG + "/backdrop.odin",
+     "case .Blurred:\n\t\treturn 7", "case .Blurred:\n\t\treturn 6",
+     backdrop_mut_cmd("own-mut"), "setup_plans_and_snapshot"),
+    ("protocol-mutation", "window/classes.odin",
+     "if !class_addProtocol(c, rawptr(protos[i])) {", "if class_addProtocol(c, rawptr(protos[i])) {",
+     window_mut_cmd("proto-mut"), "backdrop_alpha_text_client_class_ime_round_trip"),
+    ("snapshot-gate-mutation", PKG + "/backdrop.odin",
+     "if held_count == setup_count(candidate.surface) && delegates_ok", "if delegates_ok",
+     backdrop_mut_cmd("snap-mut"), "snapshot_gate_counterexamples"),
+    ("blend-rejection-mutation", PKG + "/backdrop.odin",
+     "|| a > d || k > d", "|| k > d",
+     backdrop_mut_cmd("blend-mut"), "blend_rejection_counterexamples"),
+    ("byte-round-mutation", PKG + "/backdrop.odin",
+     "return (255 * num + den / 2) / den", "return (255 * num + (den - 1) / 2) / den",
+     backdrop_mut_cmd("byte-mut"), "byte_oracle_ties_and_bounds"),
+    ("darwin-alpha-mutation", "window/backdrop_darwin.odin",
+     'intrinsics.objc_send(nil, layer, "setOpaque:", bool(false))',
+     'intrinsics.objc_send(nil, layer, "setOpaque:", bool(true))',
+     window_mut_cmd("darwin-alpha-mut-bin"), "backdrop_darwin_layer_flags_and_solid_backing"),
+    ("darwin-ownership-mutation", "window/backdrop_darwin.odin",
+     'intrinsics.objc_send(nil, ns.view, "removeFromSuperview")',
+     'intrinsics.objc_send(nil, ns.view, "setHidden:", bool(true))',
+     window_mut_cmd("darwin-own-mut-bin"), "backdrop_darwin_blurred_hierarchy_downgrade_and_token_unwind"),
+)
+
+def mutation_checks():
+    rc, out = backdrop_test("baseline-backdrop")
+    check(rc == 0 and "All tests were successful" in out, "baseline backdrop tests pass")
+    rc, out = window_test("baseline-window")
+    check(rc == 0 and "All tests were successful" in out, "baseline window tests pass")
+    stage_copy()
+    rc, out = backdrop_test("staged-baseline-backdrop", cwd=STAGE)
+    check(rc == 0 and "All tests were successful" in out, "staged baseline backdrop tests pass")
+    rc, out = window_test("staged-baseline-window", cwd=STAGE)
+    check(rc == 0 and "All tests were successful" in out, "staged baseline window tests pass")
+    for case in MUTATIONS:
+        mutation(*case)
+    if not FAILURES:
+        check_backdrop_mutations(EVIDENCE)
+
+
 def main():
     try:
-        rc, out = backdrop_test("baseline-backdrop")
-        check(rc == 0 and "All tests were successful" in out, "baseline backdrop tests pass")
-        rc, out = window_test("baseline-window")
-        check(rc == 0 and "All tests were successful" in out, "baseline window tests pass")
         vectors_and_capture()
         corrupted_replay()
         package_isolation()
-        stage_copy()
-        rc, out = backdrop_test("staged-baseline-backdrop", cwd=STAGE)
-        check(rc == 0 and "All tests were successful" in out, "staged baseline backdrop tests pass")
-        rc, out = window_test("staged-baseline-window", cwd=STAGE)
-        check(rc == 0 and "All tests were successful" in out, "staged baseline window tests pass")
-        mutation("alpha-mutation", PKG + "/backdrop.odin",
-                 "return a * d + (d - a) * b", "return a * d",
-                 ["odin", "test", PKG, "-vet", "-o:none",
-                  "-define:ODIN_TEST_RANDOM_SEED=12345",
-                  f"-out:{EVIDENCE / 'alpha-mut-bin'}"],
-                 "arithmetic_bounds_and_bytes")
-        mutation("ownership-mutation", PKG + "/backdrop.odin",
-                 "case .Blurred:\n\t\treturn 7", "case .Blurred:\n\t\treturn 6",
-                 ["odin", "test", PKG, "-vet", "-o:none",
-                  "-define:ODIN_TEST_RANDOM_SEED=12345",
-                  f"-out:{EVIDENCE / 'own-mut-bin'}"],
-                 "setup_plans_and_snapshot")
-        mutation("protocol-mutation", "window/classes.odin",
-                 "if !class_addProtocol(c, rawptr(protos[i])) {", "if class_addProtocol(c, rawptr(protos[i])) {",
-                 ["odin", "test", "window", "-vet", "-o:none",
-                  "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_INLINE=true",
-                  f"-out:{EVIDENCE / 'proto-mut-bin'}"],
-                 "backdrop_alpha_text_client_class_ime_round_trip")
-        mutation("snapshot-gate-mutation", PKG + "/backdrop.odin",
-                 "if held_count == setup_count(candidate.surface) && delegates_ok",
-                 "if delegates_ok",
-                 ["odin", "test", PKG, "-vet", "-o:none",
-                  "-define:ODIN_TEST_RANDOM_SEED=12345",
-                  f"-out:{EVIDENCE / 'snap-mut-bin'}"],
-                 "snapshot_gate_counterexamples")
-        mutation("blend-rejection-mutation", PKG + "/backdrop.odin",
-                 "|| a > d || k > d", "|| k > d",
-                 ["odin", "test", PKG, "-vet", "-o:none",
-                  "-define:ODIN_TEST_RANDOM_SEED=12345",
-                  f"-out:{EVIDENCE / 'blend-mut-bin'}"],
-                 "blend_rejection_counterexamples")
-        mutation("byte-round-mutation", PKG + "/backdrop.odin",
-                 "return (255 * num + den / 2) / den",
-                 "return (255 * num + (den - 1) / 2) / den",
-                 ["odin", "test", PKG, "-vet", "-o:none",
-                  "-define:ODIN_TEST_RANDOM_SEED=12345",
-                  f"-out:{EVIDENCE / 'byte-mut-bin'}"],
-                 "byte_oracle_ties_and_bounds")
-        mutation("darwin-alpha-mutation", "window/backdrop_darwin.odin",
-                 'intrinsics.objc_send(nil, layer, "setOpaque:", bool(false))',
-                 'intrinsics.objc_send(nil, layer, "setOpaque:", bool(true))',
-                 window_mut_cmd("darwin-alpha-mut-bin"),
-                 "backdrop_darwin_layer_flags_and_solid_backing")
-        mutation("darwin-ownership-mutation", "window/backdrop_darwin.odin",
-                 'intrinsics.objc_send(nil, ns.view, "removeFromSuperview")',
-                 'intrinsics.objc_send(nil, ns.view, "setHidden:", bool(true))',
-                 window_mut_cmd("darwin-own-mut-bin"),
-                 "backdrop_darwin_blurred_hierarchy_downgrade_and_token_unwind")
+        fault_controls.gate("verify:window-backdrop", 0 if FAILURES else 2,
+                            [fault_controls.Anchor(name, path, old) for name, path, old, *_ in MUTATIONS],
+                            mutation_checks, root=ROOT)
     except Exception as exc:  # keep logs, report failure below
         FAILURES.append(f"exception: {exc!r}")
         note(f"exception: {exc!r}")

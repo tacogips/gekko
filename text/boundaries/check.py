@@ -47,6 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import fault_controls
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -408,6 +409,13 @@ def gate_replay_negative_control(r: Runner) -> None:
     say(f"REPLAY_NEG_CONTROL ok step={chosen_step} fields=units,calls")
 
 
+HARD_BREAK_ANCHOR = "\t\tif is_hard_break(r) {\n\t\t\treturn .Hard_Break\n\t\t}\n"
+
+IMPORT_ANCHOR = 'import text "../.."'
+
+RETURN_ANCHOR = "return caret_stop_units(text, &table, native, allocator)"
+
+
 def gate_semantic_mutation(r: Runner) -> None:
     mut_root = r.evidence / "mut"
     ws = mut_root / "workspace"
@@ -497,7 +505,7 @@ main :: proc() {
 
     boundaries_copy = ws / "text" / "boundaries.odin"
     orig_src = boundaries_copy.read_text()
-    anchor = "return caret_stop_units(text, &table, native, allocator)"
+    anchor = RETURN_ANCHOR
     if orig_src.count(anchor) != 1:
         raise CheckError(f"mutation anchor occurred {orig_src.count(anchor)} times in boundaries.odin")
 
@@ -627,7 +635,7 @@ def gate_regression_mutations(r: Runner) -> None:
     consumer_dir = mut_root / "consumer"
     consumer_dir.mkdir()
     consumer_src = (PKG_DIR / "consumer" / "main.odin").read_text()
-    import_anchor = 'import text "../.."'
+    import_anchor = IMPORT_ANCHOR
     if consumer_src.count(import_anchor) != 1:
         raise CheckError(f"consumer import anchor occurred {consumer_src.count(import_anchor)} times")
     (consumer_dir / "main.odin").write_text(
@@ -647,12 +655,12 @@ def gate_regression_mutations(r: Runner) -> None:
     _, out_orig, _, _ = build_and_run("original")
     parse_consumer_output(out_orig, "regmut original")
 
-    return_anchor = "return caret_stop_units(text, &table, native, allocator)"
+    return_anchor = RETURN_ANCHOR
     if orig_boundaries.count(return_anchor) != 1:
         raise CheckError(
             f"regression mutation anchor occurred {orig_boundaries.count(return_anchor)} times in boundaries.odin"
         )
-    hard_break_anchor = "\t\tif is_hard_break(r) {\n\t\t\treturn .Hard_Break\n\t\t}\n"
+    hard_break_anchor = HARD_BREAK_ANCHOR
     if orig_index.count(hard_break_anchor) != 1:
         raise CheckError(
             f"regression mutation anchor occurred {orig_index.count(hard_break_anchor)} times in index.odin"
@@ -1118,9 +1126,17 @@ def main() -> int:
         gate_tools(r)
         gate_lean_differential(r)
         gate_replay_negative_control(r)
-        gate_semantic_mutation(r)
         gate_regression(r)
-        gate_regression_mutations(r)
+
+        def controls():
+            gate_semantic_mutation(r)
+            gate_regression_mutations(r)
+
+        fault_controls.gate("verify:window-text", len(r.report["regression"]), [
+            fault_controls.Anchor("semantic and regression", "text/boundaries.odin", RETURN_ANCHOR),
+            fault_controls.Anchor("hard break", "text/index.odin", HARD_BREAK_ANCHOR),
+            fault_controls.Anchor("staged consumer", "text/boundaries/consumer/main.odin", IMPORT_ANCHOR),
+        ], controls, root=REPO)
         bench_bin = gate_benchmark(r)
         gate_no_shaping_guard(r, bench_bin)
 

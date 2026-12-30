@@ -20,6 +20,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import fault_controls
 PKG = "window/fixture"
 POLICY_REL = "window/fixture/policy/policy.odin"
 
@@ -199,6 +201,52 @@ def build_and_run_vectors(tree, label):
     return out
 
 
+def mutation_checks(tree, policy_path, pristine, pristine_hash, lean_rows):
+    pinned_sets = {}
+    for name, old, new in MUTATIONS:
+        text = policy_path.read_text()
+        if text.count(old) != 1:
+            fail(f"mutation {name}: snippet occurs {text.count(old)} times (want 1)")
+        policy_path.write_text(text.replace(old, new))
+        out = build_and_run_vectors(tree, name)
+        mismatches = compare_vectors(f"mutant-{name}", out, lean_rows, mut=name)
+        pinned_sets[name] = mismatches
+        note(f"mutant {name}: intended rejection mismatches={len(mismatches)} (build/run exit 0)")
+        # The same single-site mutation must also break production
+        # transition behavior: replay --directed (which drives
+        # policy.transition/observe) must reject, proving the mutated
+        # predicates are wired into the transition, not dead code.
+        # A build failure, crash, usage error (exit 2), memory-leak
+        # report (exit 3) or timeout is not an intended rejection:
+        # only the replay checker's own exit 1 counts.
+        rc, _ = run(f"replay-mutant-{name}-build",
+                    [pinned_tool("odin"), "build", "window/fixture/replay",
+                     "-vet", "-o:none", f"-out:../replay-mutant-{name}"], cwd=tree)
+        if rc != 0:
+            fail(f"replay mutant build {name} failed (exit {rc})")
+        rc, _ = run(f"replay-mutant-{name}",
+                    [f"../replay-mutant-{name}", "--directed"], cwd=tree)
+        if rc == 0:
+            fail(f"replay --directed survived mutant {name} (predicate not wired into transition)")
+        if rc != 1:
+            fail(f"replay --directed mutant {name} did not reject with exit 1 (exit {rc}: crash, usage or other failure is not an intended rejection)")
+        note(f"mutant {name}: replay --directed intended rejection exit {rc}")
+        for k in sorted(mismatches):
+            note(f"mutant {name} key {' '.join(str(x) for x in k)}")
+        policy_path.write_bytes(pristine)
+        if hashlib.sha256(policy_path.read_bytes()).hexdigest() != pristine_hash:
+            fail(f"mutation {name}: staged policy not restored byte-for-byte")
+    names = list(pinned_sets)
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            if pinned_sets[names[i]] == pinned_sets[names[j]]:
+                fail(f"mutations {names[i]} and {names[j]} have identical mismatch sets")
+
+    out = build_and_run_vectors(tree, "restored")
+    compare_vectors("restored", out, lean_rows)
+    note("restored: staged policy passes clean differential again")
+
+
 def main():
     before = hash_inputs()
     note(f"inputs hashed: {len(before)} files")
@@ -248,49 +296,9 @@ def main():
             fail(f"replay {mode} failed (exit {rc})")
         note(f"replay {mode}: {out2.strip().splitlines()[-1] if out2.strip() else ''}")
 
-    pinned_sets = {}
-    for name, old, new in MUTATIONS:
-        text = policy_path.read_text()
-        if text.count(old) != 1:
-            fail(f"mutation {name}: snippet occurs {text.count(old)} times (want 1)")
-        policy_path.write_text(text.replace(old, new))
-        out = build_and_run_vectors(tree, name)
-        mismatches = compare_vectors(f"mutant-{name}", out, lean_rows, mut=name)
-        pinned_sets[name] = mismatches
-        note(f"mutant {name}: intended rejection mismatches={len(mismatches)} (build/run exit 0)")
-        # The same single-site mutation must also break production
-        # transition behavior: replay --directed (which drives
-        # policy.transition/observe) must reject, proving the mutated
-        # predicates are wired into the transition, not dead code.
-        # A build failure, crash, usage error (exit 2), memory-leak
-        # report (exit 3) or timeout is not an intended rejection:
-        # only the replay checker's own exit 1 counts.
-        rc, _ = run(f"replay-mutant-{name}-build",
-                    [pinned_tool("odin"), "build", "window/fixture/replay",
-                     "-vet", "-o:none", f"-out:../replay-mutant-{name}"], cwd=tree)
-        if rc != 0:
-            fail(f"replay mutant build {name} failed (exit {rc})")
-        rc, _ = run(f"replay-mutant-{name}",
-                    [f"../replay-mutant-{name}", "--directed"], cwd=tree)
-        if rc == 0:
-            fail(f"replay --directed survived mutant {name} (predicate not wired into transition)")
-        if rc != 1:
-            fail(f"replay --directed mutant {name} did not reject with exit 1 (exit {rc}: crash, usage or other failure is not an intended rejection)")
-        note(f"mutant {name}: replay --directed intended rejection exit {rc}")
-        for k in sorted(mismatches):
-            note(f"mutant {name} key {' '.join(str(x) for x in k)}")
-        policy_path.write_bytes(pristine)
-        if hashlib.sha256(policy_path.read_bytes()).hexdigest() != pristine_hash:
-            fail(f"mutation {name}: staged policy not restored byte-for-byte")
-    names = list(pinned_sets)
-    for i in range(len(names)):
-        for j in range(i + 1, len(names)):
-            if pinned_sets[names[i]] == pinned_sets[names[j]]:
-                fail(f"mutations {names[i]} and {names[j]} have identical mismatch sets")
-
-    out = build_and_run_vectors(tree, "restored")
-    compare_vectors("restored", out, lean_rows)
-    note("restored: staged policy passes clean differential again")
+    fault_controls.gate("verify:window-text", len(lean_rows),
+                        [fault_controls.Anchor(name, POLICY_REL, old) for name, old, _ in MUTATIONS],
+                        lambda: mutation_checks(tree, policy_path, pristine, pristine_hash, lean_rows), root=ROOT)
 
     after = hash_inputs()
     if after != before:

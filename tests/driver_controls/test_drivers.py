@@ -27,6 +27,7 @@ DRIVERS = Path(os.environ.get("DRIVER_ROOT") or ROOT).resolve()
 sys.path.insert(0, str(DRIVERS / "scripts"))
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+import check_runner  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 import raven_output  # noqa: E402
@@ -228,9 +229,18 @@ class Case(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix="driver-controls.")
         self.addCleanup(scratch.cleanup)
         self.tmp = Path(scratch.name).resolve()
+        slots = self.tmp / "check-runner" / "slots"
+        slots.parent.mkdir()
+        slots.write_text("2\n")
+        self.enterContext(mock.patch.dict(os.environ, {"ODIN_BUILD_ROOT": str(self.tmp)}))
+        os.environ.pop("CHECK_UNDER_RUNNER", None)
+        self.enterContext(mock.patch.object(check_runner, "_own_slot", []))
+        self.addCleanup(lambda: check_runner.close_all(check_runner._own_slot))
         home = mock.patch.object(raven_output, "home", return_value=self.tmp)
         home.__enter__()
         self.addCleanup(home.__exit__, None, None, None)
+        self.subprocess_patches = []
+        self.slots = slots
         self.cwd = os.getcwd()
         os.chdir(DRIVERS)
 
@@ -258,6 +268,7 @@ class Case(unittest.TestCase):
             patch = mock.patch.object(subprocess, name, value)
             patch.start()
             self.addCleanup(patch.stop)
+            self.subprocess_patches.append(patch)
         return stub
 
     def judge(self, driver, stub, deadlines=()):
@@ -275,8 +286,12 @@ class Case(unittest.TestCase):
         for release in ("", "1"):
             with self.subTest(release=release or "0"), mock.patch.dict(os.environ,
                                                                         {check_modes.VARIABLE: release}):
-                check()
-                mock.patch.stopall()
+                try:
+                    check()
+                finally:
+                    for patch in reversed(self.subprocess_patches):
+                        patch.stop()
+                    self.subprocess_patches.clear()
 
 
 class Drivers(Case):
@@ -294,6 +309,14 @@ class Drivers(Case):
             self.judge("motion", stub, deadlines=(motion.SCENARIO_TIMEOUT,))
 
         self.both_modes(check)
+
+    def test_draw_helper_builds_with_one_machine_slot(self):
+        self.slots.write_text("1\n")
+        with mock.patch.dict(os.environ, {check_modes.VARIABLE: ""}):
+            draw = load("tests/draw_helpers/check.py")
+            stub = self.stubbed(draw)
+            draw.gate_tests(self.harness(draw))
+        self.assertEqual(stub.max_live, 1)
 
     def test_draw_helpers(self):
         def check():
@@ -396,6 +419,7 @@ class Drivers(Case):
             rows = h.evidence / "lean" / "rows.txt"
             rows.write_text("ROW range len=100 at=101 n=1 | x\n")
             codec.gate_tests(h, rows)
+            codec.missing_row_control(h, rows)
             codec.gate_controls(h, rows)
             self.judge("image_codec", stub)
 
@@ -422,7 +446,8 @@ class Drivers(Case):
             h.run = run
             with mock.patch.object(blur, "replay_count", lambda *a: None):
                 blur.gate_tests(h, rows)
-                blur.gate_controls(h, rows, replay, directed)
+                blur.input_tests(h, rows, replay, directed)
+                blur.gate_controls(h, rows)
             self.judge("region_blur", stub)
 
         self.both_modes(check)
@@ -466,8 +491,10 @@ class Drivers(Case):
                         surface.run_tests(h, mode, oracle, f"unit-{mode}")
                     else:
                         surface.run_tests(h, mode, oracle, f"unit-{mode}")
+                surface.input_tests(h, oracle, {"directed": (traces, 3)})
                 surface.gate_controls(h, oracle, {"directed": (traces, 3)})
-            self.assertEqual(len(h.coverage["controls"]), 13)
+            self.assertEqual(len(h.coverage["controls"]), 10)
+            self.assertEqual(len(h.coverage["input_tests"]), 3)
             self.judge("surface", stub)
 
         self.both_modes(check)
@@ -665,7 +692,7 @@ class HiddenImports(unittest.TestCase):
 class SceneLane(unittest.TestCase):
     """The default scene_paint invocation never reaches the visible smoke."""
 
-    def lane(self, *argv):
+    def lane(self, *argv, controls=""):
         scene = load("scene_paint/check.py")
         reached, commands, made = [], [], []
 
@@ -674,9 +701,12 @@ class SceneLane(unittest.TestCase):
             coverage, evidence, index, manifest = {}, "e", "i", "m"
 
             def __init__(self, *index):
+                self.coverage = {}
                 made.append(1)
 
             def run(self, name, argv, **kwargs):
+                if name == "background-smoke-contract" and threading.current_thread() is not threading.main_thread():
+                    raise AssertionError("the process supervisor must run on the main thread")
                 commands.append([str(a) for a in argv])
 
             def finish(self, *args):
@@ -691,10 +721,23 @@ class SceneLane(unittest.TestCase):
                      "gate_setup_tests"):
             if hasattr(scene, name):
                 patches[name] = stage(name)
+        def tests(h, *args):
+            h.coverage["tests_debug"] = 1
+
+        patches["gate_tests_and_replay"] = tests
+        patches["control_itf"] = stage("control_itf", "itf-expectation")
+        patches["control_oracle_row"] = stage("control_oracle_row", "missing-oracle-row")
         patches["gate_proof"] = stage("gate_proof")
         patches["gate_quint"] = stage("gate_quint")
-        with mock.patch.multiple(scene, **patches), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+        toggles = {check_modes.VARIABLE: "", check_modes.CONTROLS_VARIABLE: controls}
+        with mock.patch.multiple(scene, **patches), mock.patch("sys.stdout") as output, \
+                mock.patch("sys.stderr") as errors, mock.patch.dict(os.environ, toggles):
             code = scene.main(*argv)
+        if code == 1:
+            self.fail(f"scene driver failed: {errors.mock_calls}")
+        if code == 0 and not any("--smoke" in arg for arg in argv):
+            self.assertEqual(any("fault controls left out" in str(call) for call in output.mock_calls),
+                             controls == "")
         return code, reached, commands, made
 
     def test_default_is_headless(self):
@@ -705,6 +748,15 @@ class SceneLane(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("gate_bench", reached)
             self.assertFalse([c for c in commands if "--smoke" in c])
+
+    def test_main_runs_mutants_only_when_requested(self):
+        _, default, _, _ = self.lane()
+        _, controls, _, _ = self.lane(controls="1")
+        self.assertNotIn("gate_controls", default)
+        self.assertIn("gate_controls", controls)
+        for reached in (default, controls):
+            self.assertIn("control_itf", reached)
+            self.assertIn("control_oracle_row", reached)
 
     def test_smoke_task_runs_behind_the_headless_contract(self):
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
@@ -742,6 +794,11 @@ class SceneLane(unittest.TestCase):
         stages = {name: (lambda *a, **k: None) for name in
                   ("gate_tools", "check_hygiene", "odin_root", "gate_proof", "gate_quint", "gate_builds",
                    "gate_tests_and_replay", "gate_controls", "gate_smoke", "gate_setup_tests")}
+        def tests(h, *args):
+            h.coverage["tests_debug"] = 1
+
+        stages.update(gate_tests_and_replay=tests, control_itf=lambda *a: "itf-expectation",
+                      control_oracle_row=lambda *a: "missing-oracle-row")
         with mock.patch.multiple(scene, create=True, LOG_INDEX=headless_index, SMOKE_INDEX=smoke_index,
                                  gate_bench=bench, stdout_is_index=lambda *a: False, **stages), \
                 mock.patch.object(scene.Harness, "run", run), mock.patch.object(subprocess, "run", tool), \
@@ -781,7 +838,7 @@ class SceneLane(unittest.TestCase):
 class TextGraph(unittest.TestCase):
     """How often one invocation runs the text task, the caret proof and its Quint check."""
 
-    def trace(self, task):
+    def trace(self, task=None):
         """Expands `mise run task` from mise.toml. A nested `mise run` is a new invocation, with
         its own dependencies; the caret verifier runs with a recording command runner."""
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
@@ -831,23 +888,32 @@ class TextGraph(unittest.TestCase):
 
             execute(name)
 
-        invoke(task)
+        if task is None:
+            with mock.patch.object(caret, "run", command), \
+                    mock.patch.object(caret, "effective_environment", lambda: {
+                        "RAVEN_TOOL_" + name.upper(): "/fixture/" + name for name in caret.PINNED}), \
+                    mock.patch.object(caret, "digest", lambda name: "fixture:" + name):
+                with (folder / "riela.log").open("w") as log:
+                    caret.verify(folder, log, True)
+        else:
+            invoke(task)
+        shutil.rmtree(folder)
         return counts
 
     def test_the_aggregate_and_the_standalone_task_do_each_step_once(self):
-        once = {"text": 1, "proof": 1, "check": 1}
+        once = {"text": 1, "proof": 0, "check": 0}
         self.assertEqual(self.trace("test"), once)
         self.assertEqual(self.trace("verify:window-text"), once)
+        self.assertEqual(self.trace(), {"text": 0, "proof": 1, "check": 1})
 
-    def test_the_suite_lists_both_tasks_and_runs_the_window_check_last(self):
+    def test_the_suite_shares_text_and_allows_the_window_check_to_overlap(self):
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
         suite, window = tasks["test"], tasks["verify:window-text"]
         for name in ("test:text", "verify:window-text"):
             self.assertIn(name, suite["depends"])
         self.assertNotIn("run", suite, "a nested invocation repeats shared dependencies")
         self.assertEqual(window["depends"], ["build:raven", "test:text"])
-        self.assertEqual(sorted(window["wait_for"]),
-                         sorted(set(suite["depends"]) - {"verify:window-text", *window["depends"]}))
+        self.assertNotIn("wait_for", window)
 
 
 class GeometryTraces(unittest.TestCase):
