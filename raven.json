@@ -14,16 +14,24 @@
     "window/fixture/scale.qnt": {"verify": ["safe"]}
   },
   "replays": {
+    "gputest/replay": {"inputs": []},
+    "ime/replay": {"inputs": []},
+    "tests/close_request/replay": {"inputs": []},
+    "tests/dialogs/replay": {"inputs": []},
+    "tests/file_sheet/replay": {"inputs": []},
+    "text/boundaries/replay": {"inputs": []},
+    "text_field/replay": {"inputs": []},
+    "window/replay": {"inputs": []},
     "atlas/replay": {"models": ["atlas/lifecycle.qnt"], "flags": ["-define:ATLAS_TEST_HOOKS=true"]},
-    "ime/multiline_replay": {"models": ["ime/multiline.qnt"]},
-    "layout/replay": {"models": ["layout/directed.qnt", "layout/random.qnt"]},
+    "ime/multiline_replay": {"inputs": [], "models": ["ime/multiline.qnt"]},
+    "layout/replay": {"inputs": [], "models": ["layout/directed.qnt", "layout/random.qnt"]},
     "pixel_buffer/pass/lifetime/pool_replay": {"models": ["pixel_buffer/pass/lifetime/pool.qnt"]},
     "pixel_buffer/pass/lifetime/replay": {"models": ["pixel_buffer/pass/lifetime/scope.qnt"]},
     "pixel_buffer/replay": {"models": ["pixel_buffer/lifecycle.qnt"]},
     "quad_store/replay": {"models": ["quad_store/lifecycle.qnt"], "flags": ["-define:QUAD_STORE_TEST_HOOKS=true"]},
     "scene_paint/replay": {"models": ["scene_paint/painter.qnt"], "flags": ["-define:SCENE_PAINT_TEST_HOOKS=true"]},
     "surface/replay": {"models": ["surface/producer.qnt"], "flags": ["-define:SURFACE_TEST_HOOKS=true"]},
-    "tests/unattended_window/replay": {"models": ["tests/unattended_window/lifecycle.qnt"], "flags": ["-define:WINDOW_UNATTENDED_MODEL=true"]}
+    "tests/unattended_window/replay": {"inputs": [], "models": ["tests/unattended_window/lifecycle.qnt"], "flags": ["-define:WINDOW_UNATTENDED_MODEL=true"]}
   },
   "skip": {
     "accessibility/replay": "It takes a random and a directed trace directory. tests/accessibility/verify_press.sh runs it.",
