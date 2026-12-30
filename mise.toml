@@ -566,6 +566,7 @@ run = [
   "python3 -B tests/check_modes/test_check.py",
   "python3 -B tests/check_modes/check.py",
   "python3 -B scripts/test_gate_verdicts.py",
+  "python3 -B scripts/test_owned_group.py",
   "python3 -B tests/driver_controls/test_drivers.py",
   "python3 -B tests/build_once/test_build_once.py",
 ]

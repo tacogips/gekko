@@ -48,6 +48,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import check_runner  # noqa: E402
+import owned_group  # noqa: E402
 
 PKG = "scene_paint"
 PKG_NAME = "gekko_scene_paint"
@@ -152,24 +153,10 @@ def kill_owned_group(pid):
         try:
             if not child_exited(pid):
                 raise error
-            result = subprocess.run(
-                ["/bin/ps", "-axo", "pgid=,pid=,state="],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=2, check=True,
-                text=True,
-            )
-            if not result.stdout.strip():
+            members = owned_group.read_members(pid)
+            if members and members != [(pid, owned_group.ZOMBIE)]:
                 raise error
-            members = []
-            for line in result.stdout.splitlines():
-                fields = line.split()
-                if (len(fields) != 3 or not fields[0].isdigit() or
-                        not fields[1].isdigit()):
-                    raise error
-                if int(fields[0]) == pid:
-                    members.append((int(fields[1]), fields[2]))
-            if len(members) > 1 or any(member_pid != pid or not state.startswith("Z") for member_pid, state in members):
-                raise error
-        except (OSError, subprocess.SubprocessError, UnicodeError, ValueError) as inspection_error:
+        except (OSError, AttributeError) as inspection_error:
             if inspection_error is error:
                 raise
             raise error from inspection_error
@@ -220,20 +207,25 @@ def cleanup_owned_session(leader):
 
 def run_contract_suite(argv, cwd, env, timeout):
     """Keep the suite leader unreaped until its entire process group is stopped."""
-    with tempfile.TemporaryFile(dir=env.get("TMPDIR")) as out, tempfile.TemporaryFile(dir=env.get("TMPDIR")) as err:
-        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=err, start_new_session=True)
+    with (tempfile.TemporaryFile(dir=env.get("TMPDIR")) as out,
+          tempfile.TemporaryFile(dir=env.get("TMPDIR")) as err,
+          contextlib.ExitStack() as handlers):
         expired = False
         received = None
         cleanup_error = None
-        previous = {}
+
         def interrupt(signum, _frame):
             nonlocal received
             if received is None:
                 received = signum
+
+        # A child can signal us before Popen returns its handle.
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.signal(signum, interrupt)
+            handlers.callback(signal.signal, signum, previous)
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=err, start_new_session=True)
         try:
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                previous[signum] = signal.signal(signum, interrupt)
             deadline = time.monotonic() + timeout
             while not child_exited(proc.pid):
                 if received is not None:
@@ -283,8 +275,6 @@ def run_contract_suite(argv, cwd, env, timeout):
                     pass
                 finally:
                     proc.wait()
-                    for signum, handler in previous.items():
-                        signal.signal(signum, handler)
         out.seek(0)
         err.seek(0)
         stdout, stderr = out.read(), err.read()

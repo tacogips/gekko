@@ -2,6 +2,8 @@
 package gekko_svg_markup
 
 import "../../container"
+import "base:intrinsics"
+import "core:simd"
 import "core:unicode/utf8"
 
 @(private) MAX_DEPTH :: 64
@@ -114,8 +116,20 @@ fragment :: proc "contextless" (value: string) -> bool {
 @(private)
 safe_value :: proc "contextless" (s: string, css: bool, attribute: bool, doc: ^Document = nil, paint := false) -> bool {
 	for i := 0; i < len(s); i += 1 {
+		if len(s)-i >= 16 {
+			block := intrinsics.unaligned_load(cast(^simd.u8x16)raw_data(s[i:]))
+			special := simd.lanes_eq(block, simd.u8x16('\\')) | simd.lanes_eq(block, simd.u8x16('&')) |
+			           simd.lanes_eq(simd.bit_or(block, simd.u8x16(32)), simd.u8x16('u'))
+			if css {
+				special |= simd.lanes_eq(block, simd.u8x16('@')) | simd.lanes_eq(block, simd.u8x16('/'))
+			}
+			if simd.reduce_or(special) == 0 {
+				i += 15
+				continue
+			}
+		}
 		c := s[i]
-		if c == '\\' || (css && (c == '@' || starts(s, i, "/*"))) {return false}
+		if c == '\\' || (css && (c == '@' || (c == '/' && starts(s, i, "/*")))) {return false}
 		if c == '&' {
 			if css || !attribute {return false}
 			matched := false
@@ -172,6 +186,14 @@ quoted :: proc "contextless" (s: string, at: ^int) -> (string, container.Error) 
 	at^ += 1
 	start := at^
 	for at^ < len(s) && s[at^] != quote {
+		if len(s)-at^ >= 16 {
+			block := intrinsics.unaligned_load(cast(^simd.u8x16)raw_data(s[at^:]))
+			if simd.reduce_or(simd.lanes_eq(block, simd.u8x16(quote)) |
+			                  simd.lanes_eq(block, simd.u8x16('<'))) == 0 {
+				at^ += 16
+				continue
+			}
+		}
 		if s[at^] == '<' {return "", .Malformed}
 		at^ += 1
 	}
@@ -311,6 +333,21 @@ read :: proc "contextless" (doc: ^Document, expanded := false) -> container.Erro
 	max_attributes := MAX_ATTRIBUTES+2 if expanded else MAX_ATTRIBUTES
 	if len(s) > max_bytes {return .Too_Large}
 	for at := 0; at < len(s); {
+		// Printable ASCII needs no decoding. Inspect controls and non-ASCII
+		// with the same scalar rules, including UTF-8 boundaries.
+		if len(s)-at >= 16 {
+			block := intrinsics.unaligned_load(cast(^simd.u8x16)raw_data(s[at:]))
+			if simd.reduce_or(simd.lanes_lt(block, simd.u8x16(32)) |
+			                  simd.lanes_ge(block, simd.u8x16(128))) == 0 {
+				at += 16
+				continue
+			}
+		}
+		if c := s[at]; c < 128 {
+			if c < 32 && !space(c) {return .Malformed}
+			at += 1
+			continue
+		}
 		r, size := utf8.decode_rune_in_string(s[at:])
 		if (r == 0xfffd && size == 1) || (r < 32 && !space(s[at])) || r == 0xfffe || r == 0xffff {
 			return .Malformed

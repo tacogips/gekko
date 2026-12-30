@@ -33,7 +33,8 @@ import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
 CONSUMER = "tests/draw_helpers/consumer"
 MODES = check_modes.modes()
-SCENARIOS = ("visibility", "rows")
+SCENARIOS = ("visibility", "cover", "rows")
+COVER_RUNS = 10
 SCENARIO_TIMEOUT = 20
 POOL = shared_build.WIDTH
 LEAN = "ui/Areas.lean"
@@ -276,14 +277,23 @@ def scenario(h, label, exe, name):
 
 
 def gate_native(h):
+    counts = {}
     for mode in MODES:
         exe = build_example(h, REPO, mode, f"consumer-{mode}")
+        count = 0
         for name in SCENARIOS:
-            passed, rc, out = scenario(h, f"native-{mode}-{name}", exe, name)
-            if not passed:
-                heard = [line for line in out.splitlines() if line.startswith("CHECK FAILED")]
-                raise Gate(f"native {mode} {name}: exit {rc} without a passing final line: {heard[:3]}")
-    h.coverage["scenarios"] = {mode: len(SCENARIOS) for mode in MODES}
+            runs = COVER_RUNS if name == "cover" and mode == "none" else 1
+            for run in range(1, runs + 1):
+                label = f"native-{mode}-{name}"
+                if runs > 1:
+                    label += f"-{run:02d}"
+                passed, rc, out = scenario(h, label, exe, name)
+                if not passed:
+                    heard = [line for line in out.splitlines() if line.startswith("CHECK FAILED")]
+                    raise Gate(f"{label}: exit {rc} without a passing final line: {heard[:3]}")
+                count += 1
+        counts[mode] = count
+    h.coverage["scenarios"] = counts
 
 
 # name: (package, file, anchor, replacement, named test or None for the native scenario)
@@ -305,6 +315,8 @@ CONTROLS = {
                    "window.visibility_sequences"),
     "hidden-native": ("window", "window/visibility_darwin.odin",
                       '!intrinsics.objc_send(bool, win, "isVisible") || ', "", None),
+    "ordinary-level": ("tests", f"{CONSUMER}/driver.odin",
+                       "native->setLevel(AK.FloatingWindowLevel)", "native->setLevel(AK.NormalWindowLevel)", None),
     "rows-selected": ("accessibility", "accessibility/element_darwin.odin",
                       "s.bridge != nil && s.box.selected", "s.bridge != nil && s.box.selected && false",
                       "accessibility.row_roles_on_native_elements"),
@@ -343,13 +355,16 @@ def control(h, name):
     if test is None:
         root = copy_tree(h, name, NATIVE_COPY)
         exe = build_example(h, root, "none", f"{label}-baseline")
-        if not scenario(h, f"{label}-baseline-run", exe, "visibility")[0]:
+        scenario_name = "cover" if name == "ordinary-level" else "visibility"
+        if not scenario(h, f"{label}-baseline-run", exe, scenario_name)[0]:
             raise Gate(f"control {name}: the unchanged copy failed")
         mutate(root, name, rel, old, new)
         exe = build_example(h, root, "none", f"{label}-mutant")
-        passed, rc, out = scenario(h, f"{label}-mutant-run", exe, "visibility")
+        passed, rc, out = scenario(h, f"{label}-mutant-run", exe, scenario_name)
         if passed or rc != 1 or "Covered was heard" not in out:
             raise Gate(f"control {name}: the scenario must fail hearing Covered, exit {rc}")
+        if name == "ordinary-level" and "cover helper above target" not in out.splitlines():
+            raise Gate(f"control {name}: Covered arrived without the helper above the test window")
         return name
     root = copy_tree(h, name, (package,))
     base = build_test(h, root, package, f"{label}-baseline", ["-o:none"])
@@ -367,8 +382,8 @@ def control(h, name):
 def gate_controls(h):
     done = parallel([lambda n=n: control(h, n) for n in CONTROLS])
     h.coverage["controls"] = done
-    if len(done) != 13:
-        raise Gate(f"expected 13 controls, ran {len(done)}")
+    if len(done) != 14:
+        raise Gate(f"expected 14 controls, ran {len(done)}")
 
 
 def pinned_sources():
