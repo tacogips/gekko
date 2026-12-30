@@ -2,6 +2,8 @@
 
 Run from the checkout root via mise exec -- python -B tests/backdrop_model.py.
 The production specification stays unchanged. All output goes to Raven home.
+Veil cannot translate the backdrop's shared state updates at the pinned revision.
+The graph check still uses TLC with Java scoped to that command.
 """
 from pathlib import Path
 import hashlib
@@ -89,7 +91,8 @@ def main():
         raise ValueError("missing or duplicate configuration witness")
     print(f"{len(names)} directed cases passed", flush=True)
     result = check("graph", separate_initial_action(source),
-                   [raven, "quint", "verify", "appearance.qnt", "--backend", "tlc", "--invariant", "safe"])
+                   ["mise", "exec", "java@temurin-21.0.13.1+2.0.LTS", "--",
+                    raven, "quint", "verify", "appearance.qnt", "--backend", "tlc", "--invariant", "safe"])
     graph = re.search(r"([1-9]\d*) distinct states found, 0 states left on queue\.", result)
     if not graph or "[ok] No violation found" not in result or model.read_text() != source:
         raise ValueError("incomplete exploration or changed model")

@@ -29,6 +29,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 TEST_DEFINES = [
@@ -122,13 +123,7 @@ class Harness:
     def __init__(self):
         self.started = time.time()
         os.chdir(REPO)
-        # Raven resolves Lean through mise (vendor/raven/cli/lean.odin use_mise_lean). A bare `lean` on
-        # PATH may be an elan shim without a toolchain, so put the pinned mise toolchain first.
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "otool"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

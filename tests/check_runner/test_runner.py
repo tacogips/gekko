@@ -17,6 +17,12 @@ class Scheduler(Case):
         self.assertEqual(sorted(self.runs()), ["a", "b", "c", "d"])
         self.assertEqual((self.runs()[0], self.runs()[-1]), ("a", "d"))
 
+    def test_dependency_only_task_completes(self):
+        repo = self.repo({"build": ([self.mark("build")], []), "prepare": ([], ["build"]),
+                          "verify": ([self.mark("verify")], ["prepare"])}, suite=["verify"])
+        self.run_check(repo)
+        self.assertEqual(self.runs(), ["build", "verify"])
+
     def stamp(self, name, seconds=1.5):
         code = ("import time,sys;s=time.time();time.sleep(%s);"
                 "open(sys.argv[1],'a').write('%%f %%f\\n'%%(s,time.time()))" % seconds)

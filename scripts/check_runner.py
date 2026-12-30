@@ -490,7 +490,8 @@ class Context:
         self.mise = load_mise(root)
         caller = os.environ
         self.base_env = {k: v for k, v in caller.items()
-                         if k in ("HOME", "USER", "LOGNAME", "LANG", "ODIN_BUILD_ROOT", "MISE_TRUSTED_CONFIG_PATHS")
+                         if k in ("HOME", "USER", "LOGNAME", "LANG", "ODIN_BUILD_ROOT", "RAVEN_BUILD_ROOT",
+                                  "MISE_TRUSTED_CONFIG_PATHS")
                          or k.startswith("LC_") or (k.startswith("MISE_") and k.endswith("_DIR"))}
         self.base_env["TERM"] = "dumb"
         release = caller.get(RELEASE, "")
@@ -626,7 +627,48 @@ def listable(tree, files):
     return full, listed - full
 
 
-def sandbox_profile(tree, files):
+RAVEN_OUTPUT_SLOTS = (".raven", "_apalache-out")
+
+
+def raven_output_paths(tree, ignored_dirs, env):
+    root = tree.root
+
+    def is_ignored_output(path):
+        if path == root or not path.is_relative_to(root):
+            return False
+        if path.exists() and not path.is_dir():
+            return False
+        name = path.relative_to(root).as_posix()
+        if name in tree.files or name in tree.all_dirs:
+            return False
+        if any(path.is_relative_to(directory) for directory in ignored_dirs):
+            return True
+        # An ignored directory may not have been created when the profile is made.
+        return subprocess.run(["git", "-C", str(root), "check-ignore", "-q", "--", name + "/"],
+                              capture_output=True).returncode == 0
+
+    slots = [root / name for name in RAVEN_OUTPUT_SLOTS]
+    targets = {slot.resolve() for slot in slots if slot.is_dir()}
+    outputs = {target for target in targets if is_ignored_output(target)}
+    override = env.get("RAVEN_BUILD_ROOT")
+    if override and not os.path.lexists(slots[0]):
+        home = env.get("HOME") or str(Path.home())
+        if override == "~" or override.startswith("~/"):
+            override = home + override[1:]
+        try:
+            parent = (root / Path(override).expanduser()).resolve()
+        except (OSError, RuntimeError, ValueError):
+            return outputs
+        if is_ignored_output(parent):
+            # Match checkout_dir in Raven's cli/build_paths.odin so siblings stay denied.
+            slug = re.sub(r"[^a-zA-Z0-9_.-]+", "-", root.name)[:64].strip(".-") or "project"
+            target = parent / f"{slug}-{sha(os.fsencode(root))[:16]}"
+            if not target.is_symlink() and is_ignored_output(target):
+                outputs.add(target)
+    return outputs
+
+
+def sandbox_profile(tree, files, env):
     """Deny every read under the checkout except the derived inputs; a denied read kills."""
     root = tree.root
 
@@ -645,7 +687,12 @@ def sandbox_profile(tree, files):
         if path.is_dir():
             metadata.update(os.path.relpath(c.path, root) for c in os.scandir(path)
                             if c.is_dir(follow_symlinks=False))
+    ignored = git(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory").split("\0")
+    ignored_dirs = [root / name for name in ignored if name.endswith("/")]
+    outputs = raven_output_paths(tree, ignored_dirs, env)
     literals = [""] + [n for n in (".gitmodules", "mise.toml", CONFIG_FILE)]
+    # The task can publish these links after the profile has been generated.
+    literals += [name for name in RAVEN_OUTPUT_SLOTS if name not in tree.all_dirs and name not in tree.files]
     literals += [c.name for c in os.scandir(root) if c.is_symlink()]
     literals += [f for f in files if not any(f.startswith(d + "/") for d in top)]
     allow = [f"(subpath {q(root / d)})" for d in sorted(top)]
@@ -659,13 +706,17 @@ def sandbox_profile(tree, files):
                  f"(literal {q(root / d) if d else q(root)})" for d in sorted(metadata)) + ")",
              "(allow file-read* " + " ".join(allow) + ")"]
     denied = []
-    for name in git(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory").split("\0"):
+    for name in ignored:
         clean = name.rstrip("/")
         if clean and "__pycache__" not in clean and clean not in files \
                 and any(clean.startswith(d + "/") for d in top):
             denied.append(f"({'subpath' if name.endswith('/') else 'literal'} {q(root / clean)})")
     if denied:
         lines.append("(deny file-read* (with send-signal SIGKILL) " + " ".join(denied) + ")")
+    if outputs:
+        parents = {p for path in outputs for p in path.parents if p.is_relative_to(root)}
+        lines.append("(allow file-read-metadata " + " ".join(f"(literal {q(p)})" for p in sorted(parents)) + ")")
+        lines.append("(allow file-read* " + " ".join(f"(subpath {q(path)})" for path in sorted(outputs)) + ")")
     lines.append(f'(allow file-read* (regex #"^{re.escape(str(root))}/.*__pycache__(/.*)?$"))')
     return "\n".join(lines) + "\n"
 
@@ -817,6 +868,7 @@ def supervise(spec_path):
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, lambda *_: asked.append(True))
     start, status, code = time.time(), "passed", 0
+    child = None
     with open(spec["log"], "ab") as log:
         for entry in spec["run"]:
             log.write(f"$ {entry}\n".encode())
@@ -841,7 +893,8 @@ def supervise(spec_path):
                 status = "failed"
                 break
         found, left = stop_processes(os.getpid(), spec["env"][TOKEN], include_leader=False)
-        child.poll()
+        if child is not None:
+            child.poll()
         if status == "passed" and found:
             log.write(f"check runner: stopped leftover processes {sorted(found)}\n".encode())
         if left:
@@ -1095,7 +1148,7 @@ class Runner:
         profile = None
         if not node.inputs.whole:
             profile = self.logs / f"{stem}.sb"
-            profile.write_text(sandbox_profile(self.tree, node.inputs.files))
+            profile.write_text(sandbox_profile(self.tree, node.inputs.files, env))
         node.log, node.result = self.logs / f"{stem}.log", self.logs / f"{stem}.result"
         spec = {"run": task.run, "shell": task.shell, "env": env, "cwd": str(self.ctx.root),
                 "log": str(node.log), "result": str(node.result), "profile": str(profile) if profile else None,

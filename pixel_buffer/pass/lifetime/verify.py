@@ -189,7 +189,7 @@ def verify(out, mutations_only=False):
     if b"axiom audit ok:" not in audit:
         raise ValueError("missing Raven theorem audit")
     print(audit.decode().strip())
-    print(run("python", "-B", "vendor/raven/lean-odin/audit_axioms.py", "defs",
+    print(run(".raven/raven", "lean", "audit-file", "defs",
               MODEL.relative_to(ROOT), env=env).decode().strip())
     run(lean, "-DwarningAsError=true", "-o", out / "PassLifetime.olean", MODEL.relative_to(ROOT))
     data = run(lean, "-DwarningAsError=true", "--run", HERE / "Oracle.lean",

@@ -185,8 +185,7 @@ def run_lean(evidence):
         path = f'pixel_buffer/pass/{model}.lean'
         commands.append((['mise', 'exec', '--', '.raven/raven', 'lean', 'prove', path],
                          [rf'^axiom audit ok: {re.escape(path)} \(\d+ declarations, [1-9]\d* theorems, only propext/Classical\.choice/Quot\.sound\)$']))
-        commands.append((['mise', 'exec', '--', 'python', '-B',
-                          'vendor/raven/lean-odin/audit_axioms.py', 'defs', path],
+        commands.append((['mise', 'exec', '--', '.raven/raven', 'lean', 'audit-file', 'defs', path],
                          [rf'^definition audit ok: {re.escape(path)} \(\d+ declarations, only propext/Classical\.choice/Quot\.sound\)$']))
     return run_stage(evidence, 'lean', commands)
 

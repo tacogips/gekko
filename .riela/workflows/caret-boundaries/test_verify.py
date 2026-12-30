@@ -83,7 +83,6 @@ def tool(name, *arguments):
 
 if args[:2] == ['lean', 'prove']:
     tool('lean', 'prove')
-    tool('python', 'audit')
     if open(os.path.join(os.environ.get('RAVEN_LEAN_SRC', '.'), 'text/Index.lean')).read() != 'index':
         sys.exit(1)
     print('axiom audit ok: ' + args[2] + ' (2 declarations, 1 theorem)')
@@ -288,7 +287,7 @@ else:
             verify.verify(self.root, self.log, False)
 
     def test_a_missing_input_stops_the_proof(self):
-        for path in (self.imported, self.root / 'lean-odin/audit_axioms.py'):
+        for path in (self.imported, self.root / verify.AUDIT_SOURCE):
             original = path.read_text()
             path.unlink()
             with patch.object(verify, 'run') as run:

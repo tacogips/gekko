@@ -20,8 +20,9 @@ PKG = 'text/boundaries'
 DESIGN = ('design.md', 'Caret.lean', 'boundary.qnt')
 INPUTS = ('pixel_buffer', 'window', 'scene_paint', 'ui', 'text', 'gpu', 'metal', 'gputest', 'vendor/raven', 'scripts', 'mise.toml',
           '.agents/skills/odin-package-design', '.riela/workflows/caret-boundaries')
-# The files that fix the proof tools: the pinned versions, the prover binary and its audit helper.
-TOOLS = ('mise.toml', '.raven/raven', 'lean-odin/audit_axioms.py', 'lean-odin/Audit.lean')
+# Raven embeds the audit. Record both the executable and the pinned audit source.
+AUDIT_SOURCE = 'vendor/raven/lean-odin/Audit.lean'
+TOOLS = ('mise.toml', '.raven/raven', AUDIT_SOURCE)
 # Local mise files that could select other tools than the pinned mise.toml.
 MISE_OVERRIDES = ('mise.local.toml', '.mise.toml', '.mise.local.toml', '.tool-versions',
                   '.mise/config.toml', 'mise/config.toml', '.config/mise.toml')

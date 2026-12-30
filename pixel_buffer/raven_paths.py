@@ -4,16 +4,25 @@ from pathlib import Path
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/raven/cli"))
-try:
-    from build_paths import active_home
-finally:
-    sys.path.pop(0)
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def active_home(project):
+    """Read Raven's output location without preparing or moving it."""
+    try:
+        result = subprocess.run([ROOT / ".raven/raven", "home", "--project", project],
+                                cwd=ROOT, text=True, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Raven home lookup timed out") from error
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != 1 or not Path(lines[0]).is_absolute():
+        raise ValueError(result.stderr.strip() or "invalid Raven home")
+    return Path(lines[0])
 
 
 def project_tool(name):
     """Resolve the pinned binary before entering a trace or mutation directory."""
-    selected = subprocess.check_output(["mise", "which", name], cwd=Path(__file__).resolve().parents[1], text=True, timeout=30)
+    selected = subprocess.check_output(["mise", "which", name], cwd=ROOT, text=True, timeout=30)
     tool = Path(selected.rstrip("\r\n"))
     if not tool.is_absolute() or not tool.is_file() or not os.access(tool, os.X_OK):
         raise ValueError(f"invalid mise executable for {name}: {tool}")

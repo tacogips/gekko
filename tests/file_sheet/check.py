@@ -55,6 +55,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
 TESTS = REPO / "tests" / "file_sheet"
 PKG = "dialogs/file_sheet"
@@ -162,11 +163,7 @@ class Harness:
         self.logs.mkdir()
         self.summary = []
         self.notes = {}
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            root = where.stdout.strip()
-            if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "python3", "otool"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

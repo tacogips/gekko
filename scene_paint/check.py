@@ -47,6 +47,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 import check_runner  # noqa: E402
 
 PKG = "scene_paint"
@@ -309,12 +310,7 @@ class Harness:
         self.previous_record = None
         if log_index.exists():
             self.previous_record = log_index.read_text()
-        # Raven resolves Lean through mise; a bare `lean` may be an elan shim without a toolchain.
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        check_tools.use_pinned_lean(REPO, os.environ)
         self.evidence = Path(tempfile.mkdtemp(prefix="scene-paint-check.", dir=".raven")).resolve()
         self.run_id = self.evidence.name
         self.manifest = self.evidence / "manifest.json"

@@ -727,8 +727,6 @@ class SceneLane(unittest.TestCase):
         def tool(argv, **kwargs):
             if argv[-1] == "scripts/odin_paths.py":
                 return subprocess.CompletedProcess(argv, 0, str(folder / "scratch") + "\n", "")
-            if argv[0] == "mise":
-                return subprocess.CompletedProcess(argv, 1, "", "")
             return real_run(argv, **kwargs)
 
         stages = {name: (lambda *a, **k: None) for name in
@@ -737,6 +735,7 @@ class SceneLane(unittest.TestCase):
         with mock.patch.multiple(scene, create=True, LOG_INDEX=headless_index, SMOKE_INDEX=smoke_index,
                                  gate_bench=bench, stdout_is_index=lambda *a: False, **stages), \
                 mock.patch.object(scene.Harness, "run", run), mock.patch.object(subprocess, "run", tool), \
+                mock.patch.object(scene.check_tools, "use_pinned_lean", lambda repo, env: None), \
                 mock.patch.object(shutil, "which", lambda t: t), mock.patch.dict(os.environ), \
                 mock.patch("sys.stdout"), mock.patch("sys.stderr"):
             codes.append(scene.main([]))

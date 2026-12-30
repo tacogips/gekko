@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import signal
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -117,13 +116,9 @@ def main():
             capture_selections(run, env, names)
             run('lean', ['.raven/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
             run('quint-check', ['.raven/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
-            with socket.socket() as listener:
-                listener.bind(('127.0.0.1', 0))
-                port = listener.getsockname()[1]
-            model = str(ROOT / 'window/capture/lifecycle.qnt')
-            run('quint-verify', [str(ROOT / '.raven/raven'), 'quint', 'verify', model,
-                                 '--backend', 'tlc', '--max-steps', '10', '--invariant', 'safe',
-                                 '--server-endpoint', f'localhost:{port}'], env=env)
+            model = 'window/capture/lifecycle.qnt'
+            run('quint-verify', ['.raven/raven', 'quint', 'verify', model,
+                                 '--main', 'capture_lifecycle', '--step', 'step', '--invariant', 'safe'], env=env)
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
             declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)

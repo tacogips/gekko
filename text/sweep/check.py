@@ -54,6 +54,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 SWEEP_DIR = REPO / "text" / "sweep"
 CONTRACT_FILES = ("design.md", "Sweep.lean", "sweep.qnt")
 REF_COMMIT = "9a6769ce57bb3d4916bf6a625ff30b7a8f2f1fe9"
@@ -144,15 +145,7 @@ class Runner:
         env["TMPDIR"] = str(self.run_tmp)
         env["TMP"] = str(self.run_tmp)
         env["TEMP"] = str(self.run_tmp)
-        if shutil.which("mise") is not None:
-            where = subprocess.run(
-                ["mise", "where", "github:leanprover/lean4"],
-                capture_output=True,
-                text=True,
-            )
-            lean_root = where.stdout.strip()
-            if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                env["PATH"] = f"{lean_root}/bin{os.pathsep}{env.get('PATH', '')}"
+        check_tools.use_pinned_lean(REPO, env)
         self.env = env
         self.counter = 0
         self.commands: list[dict] = []

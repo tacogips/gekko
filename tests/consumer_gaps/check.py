@@ -7,7 +7,7 @@ text and image_codec tests (each selected mode (-o:none; -o:speed only in the re
 thread, exact counts) plus the whole text package. The two accessibility groups share one test
 binary per mode and select their tests at run time. Mutation controls on private
 copies; unchanged pinned sources. A failed step is never retried. The popup work is
-covered by verify:popup. The press decision and FIFO tests, the press model (TLC, traces and
+covered by verify:popup. The press decision and FIFO tests, the press model (Veil, traces and
 witnesses) with its replay and two replay mutants run here as well.
 
 Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
@@ -307,7 +307,7 @@ def gate_tests(h):
 
 
 def gate_press(h):
-    """The press model (TLC, seeded traces and directed witnesses) against production, then the
+    """The press model (Veil, seeded traces and directed witnesses) against production, then the
     same traces against mutated copies of the press package."""
     run = h.evidence / "press-run"
     run.mkdir()

@@ -37,6 +37,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import check_tools  # noqa: E402
 PKG = "text"
 DIR = "text/emphasis"
 QUINT_SEED = 12345
@@ -72,13 +73,7 @@ class Harness:
     def __init__(self):
         os.chdir(REPO)
         Path(".raven").mkdir(exist_ok=True)
-        # Raven resolves Lean through mise; a bare `lean` on PATH may be an elan shim.
-        if shutil.which("mise") is not None:
-            where = subprocess.run(["mise", "where", "github:leanprover/lean4"],
-                                   capture_output=True, text=True)
-            root = where.stdout.strip()
-            if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+        check_tools.use_pinned_lean(REPO, os.environ)
         for tool in ("odin", "quint", "lean", "otool", "python3", "mise"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")

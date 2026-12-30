@@ -27,7 +27,7 @@ ALIASES = ("raven-ir", "raven-lean", "raven-quint")
 # name: (anchor, replacement) in scripts/build_once.py
 DAMAGE = {
     "no-lock": ("fcntl.flock(lock, fcntl.LOCK_EX)", "pass"),
-    "in-place": ("staged = Path(private) / dest.name", "staged = dest"),
+    "in-place": ("staged = Path(private) / dest.name", "dest.parent.mkdir(exist_ok=True)\n        staged = dest"),
 }
 
 # The fake compiler logs each call, writes half an image, waits for the gate and
@@ -46,6 +46,7 @@ with open(state / "calls", "a") as log:
 source = Path(package, "main.odin").read_text().strip()
 image = """#!/bin/sh
 case "$1" in
+  builds) echo "$2" >> "$FAKE_STATE/placement" && mkdir -p .raven ;;
   install) mkdir -p "$2" && cp "$0" "$2/raven.new.$$" && mv "$2/raven.new.$$" "$2/raven" && "$2/raven" self-link "$2" ;;
   self-link) for a in raven-ir raven-lean raven-quint; do ln -sf raven "$2/$a"; done ;;
   wait) touch "$2.ready"; while [ ! -e "$2" ]; do sleep 0.02; done; echo "waited VERSION" ;;
@@ -92,7 +93,10 @@ class BuildOnce(unittest.TestCase):
         self.addCleanup(holder.cleanup)
         self.project = Path(holder.name).resolve()
         self.state = self.project / "state"
-        for part in ("state", "tools", "scripts", "vendor/raven/cli", "vendor/raven/ir/args"):
+        for part in ("state", "tools", "scripts", "vendor/raven/cli", "vendor/raven/formal",
+                     "vendor/raven/support", "vendor/raven/quint-odin", "vendor/raven/ir/args",
+                     "vendor/raven/ir/cmd", "vendor/raven/ir/kernel", "vendor/raven/lean-odin",
+                     "vendor/raven/tests/parity_native/spec"):
             (self.project / part).mkdir(parents=True, exist_ok=True)
         builder = (ROOT / "scripts/build_once.py").read_text()
         if self.damage:
@@ -100,16 +104,21 @@ class BuildOnce(unittest.TestCase):
             self.assertEqual(builder.count(anchor), 1, anchor)
             builder = builder.replace(anchor, replacement)
         (self.project / "scripts/build_once.py").write_text(builder)
-        for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
-            (self.project / "vendor/raven/cli" / name).write_text("vendor-v1\n")
-        (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
+        shutil.copyfile(ROOT / "scripts/odin_paths.py", self.project / "scripts/odin_paths.py")
+        for name in ("cli/main.odin", "cli/raven-builds.md", "formal/formal.odin", "support/support.odin",
+                     "quint-odin/replay.odin", "ir/ir.odin", "ir/args/args.odin", "ir/cmd/cmd.odin",
+                     "ir/kernel/kernel.odin", "lean-odin/Audit.lean", "lean-odin/runtime.c",
+                     "tests/parity_native/spec/spec.odin"):
+            (self.project / "vendor/raven" / name).write_text("vendor-v1\n")
         tool = self.project / "tools/odin"
         tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
         tool.chmod(0o755)
         (self.project / "tools/sitecustomize.py").write_text(OBSERVE_LOCK)
         self.env = dict(os.environ, FAKE_STATE=str(self.state), PYTHONPATH=str(tool.parent),
+                        ODIN_BUILD_ROOT=str(self.project / "scratch"),
                         PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}")
         self.env.pop("FAKE_FAIL", None)
+        self.env.pop("GEKKO_RAVEN_PLACEMENT", None)
         self.tasks = tomllib.loads((ROOT / "mise.toml").read_text())["tasks"]
         self.started = []
         self.addCleanup(self.reap)
@@ -236,6 +245,11 @@ class BuildOnce(unittest.TestCase):
         self.assertEqual((self.calls(), self.launch()), (2, "late-v2"))
         self.build()
         self.assertEqual(self.calls(), 2)
+
+    def test_migrate_bootstraps_before_publishing_the_cli(self):
+        self.build(GEKKO_RAVEN_PLACEMENT="migrate")
+        self.assertEqual((self.state / "placement").read_text().splitlines(), ["migrate"])
+        self.assertEqual(self.launch(), "vendor-v1")
 
     def test_clean_bootstrap_links_aliases_and_restores_a_missing_one(self):
         self.assertFalse((self.project / ".raven").exists())

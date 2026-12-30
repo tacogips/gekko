@@ -61,7 +61,8 @@ hidden directories. Use the compiler closure check below for indirect imports.
    mise exec -- python .agents/skills/odin-package-design/scripts/deps.py counter
    ```
 
-   The helper checks the configured Raven output directory before compiling.
+   Run `mise run build:raven` first. The helper uses the pinned Raven CLI
+   to check the configured output directory before compiling.
    It prepares both `.raven` and `_apalache-out` through Raven. If either
    conflicts with the configuration, inspect both entries and resolve the
    conflict before retrying. The helper never migrates existing data.

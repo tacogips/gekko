@@ -1,7 +1,6 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-java = "temurin-21.0.13.1+2.0.LTS"
 
 [tools."github:quint-co/quint"]
 version = "0.35.0"
@@ -28,12 +27,19 @@ linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
 [tasks."build:raven"]
-depends = ["builds:prepare"]
-# The image and its alias links are published under one lock and only when an input changed: overwriting a running image in place gets it killed on macOS.
-run = [
-  "mkdir -p .raven",
-  "python3 -B scripts/build_once.py --out .raven/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}",
-]
+description = "Build the pinned Raven CLI and prepare its output directory"
+# Build and atomically publish the CLI and its aliases under one lock.
+run = '''
+python3 -B scripts/build_once.py --out .raven/raven --install \
+  --placement "${GEKKO_RAVEN_PLACEMENT:-prepare}" \
+  --input 'vendor/raven/cli/*.odin' --input vendor/raven/cli/raven-builds.md \
+  --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/support/*.odin' \
+  --input 'vendor/raven/quint-odin/*.odin' --input 'vendor/raven/ir/*.odin' \
+  --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/ir/cmd/*.odin' \
+  --input 'vendor/raven/ir/kernel/*.odin' --input vendor/raven/lean-odin/Audit.lean \
+  --input vendor/raven/lean-odin/runtime.c --input 'vendor/raven/tests/parity_native/spec/*.odin' \
+  -- odin build vendor/raven/cli -o:none -out:{out}
+'''
 
 [tasks."test:metal"]
 depends = ["build:raven"]
@@ -171,13 +177,13 @@ depends = ["build:raven"]
 run = "python -B tests/consumer_gaps/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text"]
+depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:quint-models", "verify:check-runner", "verify:safety", "verify:check-modes"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -197,9 +203,9 @@ run = [
 ]
 
 [tasks."verify:scene"]
-description = "Explore the finite focus, capture and hit testing model with TLC"
+description = "Explore the finite focus, capture and hit testing model with Veil"
 depends = ["build:raven"]
-run = ".raven/raven quint verify ui/scene.qnt --backend tlc --max-steps 4 --invariant safe"
+run = ".raven/raven quint verify ui/scene.qnt --main scene --step step --invariant safe"
 
 [tasks."test:bridge"]
 depends = ["build:raven"]
@@ -427,10 +433,14 @@ depends = ["build:raven"]
 run = ["python -B pixel_buffer/test_check.py", "python -B pixel_buffer/pass/test_stages.py StageTests.test_debug_requires_tracked_nonzero_test_count_and_success StageTests.test_speed_requires_optimized_tracked_successful_nonzero_tests", "python -B pixel_buffer/check.py"]
 
 [tasks."builds:prepare"]
-run = "python -B vendor/raven/cli/build_paths.py --project ."
+depends = ["build:raven"]
+description = "Prepare Raven output for this checkout"
+run = ".raven/raven builds prepare"
 
 [tasks."builds:migrate"]
-run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+description = "Move existing Raven outputs while no verification is running"
+env = { GEKKO_RAVEN_PLACEMENT = "migrate" }
+run = "mise run build:raven"
 
 [tasks."verify:pass-lifetime"]
 description = "Check scoped encoder lifetime against Lean and Quint"
@@ -500,6 +510,25 @@ depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B image_codec/check.py"
 
+# Exhaustive checks and reachability controls supplement the package replay gates.
+[tasks."verify:quint-models"]
+description = "Check Quint invariants and reachability with Veil and Rust"
+depends = ["build:raven"]
+run = [
+  ".raven/raven quint refute popup/owner.qnt noChoice --main owner --step step",
+  ".raven/raven quint refute popup/owner.qnt noKeep --main owner --step step",
+  ".raven/raven quint refute popup/owner.qnt noNested --main owner --step step",
+  ".raven/raven quint refute popup/owner.qnt noPassive --main owner --step step",
+  ".raven/raven quint refute tests/check_runner/locks.qnt progressControl --main locks --step stepBuilderWaitsForSlot",
+  ".raven/raven quint verify ime/multiline.qnt --invariant safe --main multiline --step step",
+  ".raven/raven quint verify layout/directed.qnt --invariant safe --main directed --step step",
+  ".raven/raven quint verify pasteboard/pasteboard.qnt --invariant safe --main pasteboard --step step",
+  ".raven/raven quint verify tests/check_runner/locks.qnt --invariant progress --main locks --step step",
+  ".raven/raven quint verify tests/check_runner/locks.qnt --invariant safe --main locks --step step",
+  ".raven/raven quint verify text/sweep/sweep.qnt --invariant safe --main sweep --step step",
+  ".raven/raven quint verify window/fixture/scale.qnt --invariant safe --main scale --step step",
+]
+
 [tasks.check]
 description = "Run the suite concurrently, reuse passes whose inputs are unchanged, and report what ran (-- --force, --all, --affected, --jobs N, TASK)"
 run = "python -B scripts/check_runner.py run"
@@ -507,7 +536,7 @@ run = "python -B scripts/check_runner.py run"
 [tasks."verify:check-runner"]
 description = "Verify the check runner: scheduling, machine-wide slots, reuse, compile store, test selection, lock model and mutation controls"
 depends = ["build:raven"]
-run = "python -B tests/check_runner/check.py"
+run = ["python -B tests/check_runner/test_check_tools.py", "python -B tests/check_runner/check.py"]
 
 [tasks."verify:check-modes"]
 description = "Check that only the release setting compiles optimized checks, with rejected controls"
