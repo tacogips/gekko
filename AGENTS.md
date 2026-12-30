@@ -5,6 +5,7 @@ Read the pinned Raven sources under vendor/raven in this checkout.
 Build the pinned CLI at `bin/raven` with `mise run build:raven`.
 Keep generated binaries and traces in the directory printed by `bin/raven home`.
 Run the suite with `mise run check` (docs/migration/check-runner.md); `mise run test` reuses nothing.
+See "When to verify" for when to run it.
 Checks compile with `-o:none`. Only the release check, `mise run test:release` (`ODIN_CHECK_RELEASE=1`), adds `-o:speed`.
 Take the modes from `scripts/check_modes.py`, never from a list in a script; `mise run verify:check-modes` enforces this.
 The coordinator independently runs any commands unavailable to workers.
@@ -18,6 +19,31 @@ Run `mise run verify:safety` after changing Odin code.
 
 For Odin package boundaries and dependency checks, use the
 [odin-package-design skill](.agents/skills/odin-package-design/SKILL.md).
+
+## When to verify
+
+Check the idea early and the whole project once. Do not run the complete
+`mise run check` after every change.
+
+1. **Design.** For a new or changed state machine, write the Quint model and its
+   invariant, simulate it, then model check it. For a verified algorithm, write
+   the Lean theorem to be proved. Do this before writing the Odin code: a wrong
+   model costs minutes here and a rewrite later.
+2. **While coding.** Run `odin check` on the changed package, its own tests, and
+   the safety or package checks of this file that apply.
+3. **When a part is finished.** Run only the models and proofs of that part, and
+   replay its traces against the real Odin code.
+4. **Final version, before a merge or release.** Run the complete `mise run check`
+   once. Repeat it if anything it checks changes afterwards; a change to prose
+   alone needs no repeat.
+
+An intermediate review runs the checks of the change, not the complete test. Name
+the checks left for stage 4 in the report. If a change reaches shared code, also
+run the tests of the packages that import it.
+
+Use models and proofs where they pay off: several states, concurrency, recovery
+after a crash, and calculations that must be exact. Plain commands, formatting
+and configuration need ordinary tests only.
 
 ## Temporary files
 
