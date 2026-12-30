@@ -8,7 +8,7 @@ bad memory fails, one test thread) the gpu, region_blur and device tests plus th
 public-API consumer; mutation controls on private copies; unchanged sources.
 
 Evidence (logs, binaries, rows, traces, mutation copies, manifest.json) stays in a
-unique .raven/region-blur-check.* directory. Nothing here writes to git or edits sources.
+unique `region-blur-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
 import hashlib
@@ -28,6 +28,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODES = check_modes.modes()
 HOOKS = "-define:REGION_BLUR_TEST_HOOKS=true"
 DEFINES = [
@@ -77,14 +84,13 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         build_root = subprocess.run(
             [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="region-blur-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("region-blur-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(
@@ -136,9 +142,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     h.run("quint-version", ["quint", "--version"])
     h.run("lean-version", ["lean", "--version"])
 
@@ -167,12 +173,12 @@ def gate_proof(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "region_blur/Plan.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "region_blur/Plan.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
     h.coverage["lean_theorems"] = int(m.group(2))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "region_blur/Plan.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "region_blur/Plan.lean"], env=env)
     rows = lean_dir / "rows.txt"
     h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "region_blur/PlanDriver.lean"],
           env=env, stdout_to=rows)
@@ -191,7 +197,7 @@ def replay_count(out, expected, label):
 
 def gate_quint(h):
     spec = "region_blur/lifetime.qnt"
-    h.run("quint-check", [".raven/raven", "quint", "check", spec])
+    h.run("quint-check", ["bin/raven", "quint", "check", spec])
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", spec, "--backend", "rust", "--out-itf",
@@ -200,7 +206,7 @@ def gate_quint(h):
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
     env = dict(h.env, RAVEN_RUNNER="region_blur/replay")
-    out = h.run("quint-random", [".raven/raven", "quint", "test", spec, "safe", TRACES, STEPS, SEED], env=env)
+    out = h.run("quint-random", ["bin/raven", "quint", "test", spec, "safe", TRACES, STEPS, SEED], env=env)
     replay_count(out, TRACES, "random")
     exe = h.evidence / "bin" / "replay"
     h.run("replay-build", ["odin", "build", "region_blur/replay", "-vet", f"-out:{exe}"])

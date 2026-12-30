@@ -20,7 +20,14 @@ import audit  # noqa: E402
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
 
-RAVEN = ROOT / ".raven/raven"
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
+RAVEN = raven_output.RAVEN
 ALLOWED_FRAMEWORKS = ("Metal", "Foundation", "CoreGraphics", "CoreFoundation", "CoreVideo", "IOSurface")
 ALLOWED_SYSTEM_LIBS = ("/usr/lib/libSystem.B.dylib", "/usr/lib/libobjc.A.dylib")
 FRAMEWORK_RE = re.compile(r"^/System/Library/Frameworks/(\w+)\.framework/Versions/[A-Z]/\1$")
@@ -66,11 +73,7 @@ def snapshot_inputs():
 
 
 def resolve_raven_home():
-    res = subprocess.run([str(RAVEN), "home"], cwd=ROOT, text=True, capture_output=True, timeout=60)
-    require(res.returncode == 0 and res.stdout.strip(), f".raven/raven home failed: {res.stderr.strip()}")
-    home = Path(res.stdout.strip())
-    require(home.is_absolute() and home.is_dir(), "resolved Raven home is not an existing absolute directory")
-    return home.resolve(strict=True)
+    return raven_output.home()
 
 
 def validate_evidence_dir(raw_arg, raven_home):
@@ -80,18 +83,12 @@ def validate_evidence_dir(raw_arg, raven_home):
     require(not any(part in ("", ".", "..") for part in raw.split("/")[1:]),
             "evidence directory path must not contain empty or dot components")
 
-    local_alias = ROOT.resolve(strict=True) / ".raven"
-    bases = (local_alias, raven_home) if local_alias.exists() else (raven_home,)
-    matched = None
-    for base in bases:
-        if path.is_relative_to(base) and path != base:
-            current = raven_home
-            for part in path.relative_to(base).parts:
-                current = current / part
-                require(not current.is_symlink(), f"symlink escape component in evidence path: {part}")
-            matched = current
-            break
-    require(matched is not None, "evidence directory must reside strictly under Raven home")
+    require(path.is_relative_to(raven_home) and path != raven_home,
+            "evidence directory must reside strictly under Raven home")
+    matched = raven_home
+    for part in path.relative_to(raven_home).parts:
+        matched /= part
+        require(not matched.is_symlink(), f"symlink escape component in evidence path: {part}")
 
     if matched.exists():
         require(matched.is_dir() and not matched.is_symlink(), "evidence target exists and is not a directory")

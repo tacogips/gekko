@@ -22,7 +22,7 @@ Gates, in order (every one must pass, a missing check is a failure):
   compiles); a passing unmodified baseline, then the targeted semantic controls on private copies.
 
 Evidence (complete logs, binaries, manifest, oracle, actuals, ITF traces, control copies and
-manifest.json) stays in a unique `.raven/quad_store.<id>/` directory printed at the start and again
+manifest.json) stays in a unique `quad_store.<id>` directory under Raven home printed at the start and again
 at the end, including on failure. Scratch space lives under `$ODIN_BUILD_ROOT/<checkout>-<hash>/run.*`
 and only that run directory is removed on exit. Nothing here writes to git or edits sources: every
 control is applied to a private copy.
@@ -45,6 +45,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import raven_output  # noqa: E402
 import check_runner  # noqa: E402
 
 MODES = check_modes.modes()
@@ -284,7 +285,7 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
@@ -293,8 +294,7 @@ class Harness:
         ).stdout.strip()
         if not scratch_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="quad_store.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("quad_store.")
         Path(scratch_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=scratch_root)).resolve()
         self.env = dict(
@@ -570,9 +570,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
         raise Gate("missing pinned vendor/raven sources")
     versions = {"odin": version.strip(), "quint": h.run("quint-version", ["quint", "--version"]).strip(),
@@ -605,7 +605,7 @@ def gate_proof(h):
     driver_src = REPO / "quad_store/BoundsDriver.lean"
     digests = {p: sha256(p) for p in (source, driver_src)}
     prove_env = dict(h.env, RAVEN_LEAN_OLEAN=str(disposable))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "quad_store/Bounds.lean"], env=prove_env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "quad_store/Bounds.lean"], env=prove_env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
@@ -613,7 +613,7 @@ def gate_proof(h):
         raise Gate("Lean proof compiled with warnings")
     h.coverage["lean_theorems"] = int(m.group(2))
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "quad_store/Bounds.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "quad_store/Bounds.lean"], env=env)
     if not (olean / "quad_store" / "Bounds.olean").is_file():
         raise Gate("the audited quad_store/Bounds.olean was not published")
     raw = lean_dir / "oracle.raw.jsonl"
@@ -695,7 +695,7 @@ def check_trace(path, script=None):
 def gate_quint(h):
     spec = "quad_store/lifecycle.qnt"
     scripts = parse_scripts()
-    h.run("quint-check", [".raven/raven", "quint", "check", spec])
+    h.run("quint-check", ["bin/raven", "quint", "check", spec])
     qdir = h.evidence / "quint"
     ddir = qdir / "directed"
     ddir.mkdir()
@@ -723,9 +723,9 @@ def gate_quint(h):
         raise Gate(f"directed traces cover ops {sorted(ops)}, need {sorted(REPLAY_OPS)}")
     if not DIRECTED_RESULTS <= results:
         raise Gate(f"directed traces cover results {sorted(results)}, need {sorted(DIRECTED_RESULTS)}")
-    out = h.run("quint-simulate", [".raven/raven", "quint", "simulate", spec, "safe", RANDOM_TRACES, RANDOM_STEPS,
+    out = h.run("quint-simulate", ["bin/raven", "quint", "simulate", spec, "safe", RANDOM_TRACES, RANDOM_STEPS,
                                    RANDOM_SEED], seed=RANDOM_SEED)
-    m = re.search(rf"ITF directory (\S+) \(seed {RANDOM_SEED}\)", out)
+    m = re.search(rf"ITF directory (.+) \(seed {RANDOM_SEED}\)", out)
     if not m:
         raise Gate("simulate did not report its trace directory")
     src = (REPO / m.group(1)).resolve()
@@ -1016,7 +1016,7 @@ def mutation_copy(h, case):
     root.mkdir(parents=True)
     shutil.copytree(REPO / "quad_store", root / "quad_store",
                     ignore=shutil.ignore_patterns("__pycache__", "*.olean", "*.md"))
-    for name in ("gpu", "metal", "vendor", "lean-odin"):
+    for name in ("gpu", "metal", "vendor"):
         (root / name).symlink_to(REPO / name)
     return root
 

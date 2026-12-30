@@ -2,7 +2,7 @@
 package ui
 
 // Odin tests for geometry, clips, picking, capture and focus, the frame
-// transaction, ownership and effect delivery. Run: odin test ui -out:.raven/ui-test
+// transaction, ownership and effect delivery. Run: odin test ui -out:"$(bin/raven home)/ui-test"
 
 import "core:log"
 import "core:mem"

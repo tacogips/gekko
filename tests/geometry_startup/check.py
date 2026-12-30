@@ -3,17 +3,17 @@
 
 Run as
 
-    mise exec -- .raven/raven builds run -- python -B tests/geometry_startup/check.py
+    mise exec -- bin/raven builds run -- python -B tests/geometry_startup/check.py
 
 from the checkout root. It needs the managed output directory (RAVEN_RUN_DIR) that
-`raven builds run` provides; it writes only there and under `.raven`. One PASS or FAIL line
+`raven builds run` provides; it writes only there and under Raven home. One PASS or FAIL line
 is printed per exact check or control, every check always runs, and the exit status is
 nonzero if any check failed, was skipped or produced a missing or malformed trace.
 
 Checks, in order:
   frozen-models        window/geometry/{Geometry.lean,geometry.qnt} are unmodified
-  lean-prove           .raven/raven lean prove window/geometry/Geometry.lean
-  quint-check          .raven/raven quint check window/geometry/geometry.qnt
+  lean-prove           bin/raven lean prove window/geometry/Geometry.lean
+  quint-check          bin/raven quint check window/geometry/geometry.qnt
   itf:<name>           quint test exports the four startup traces and the race and failure
                        scripts, each with its full exact ops
   window-tests         the focused geometry_startup_* window tests and the replay pass
@@ -36,11 +36,18 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import gate_verdicts  # noqa: E402
-RAVEN = REPO / ".raven" / "raven"
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+RAVEN = raven_output.RAVEN
 LEAN_FILE = "window/geometry/Geometry.lean"
 QNT_FILE = "window/geometry/geometry.qnt"
 FROZEN = [LEAN_FILE, QNT_FILE]
-PIN_FILE = REPO / ".raven" / "geometry-frozen.sha256"
+PIN_FILE = "geometry-frozen.sha256"
 TIMEOUT = 1800
 
 COLS = ["phase", "token", "dirty", "failed", "rev", "stale", "live", "gen", "fronts", "samples",
@@ -115,7 +122,7 @@ def rel(path):
     p = Path(path)
     run = state["run_dir"]
     try:
-        return str(Path(".raven") / run.name / p.relative_to(run))
+        return str(p.resolve())
     except (ValueError, AttributeError):
         pass
     try:
@@ -188,14 +195,15 @@ def check_frozen():
         rc = subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *FROZEN], cwd=REPO).returncode
         report("frozen-models", rc == 0, "tracked content compared with HEAD" if rc == 0 else "differs from HEAD")
         return
-    # Untracked models: compare with the digests recorded under .raven at the first run.
+    # Untracked models: compare with the digests recorded under Raven home at the first run.
     digests = {f: sha256(REPO / f) for f in FROZEN}
-    if PIN_FILE.is_file():
-        pinned = dict(line.split("  ", 1)[::-1] for line in PIN_FILE.read_text().splitlines() if "  " in line)
+    pin_file = raven_output.home() / PIN_FILE
+    if pin_file.is_file():
+        pinned = dict(line.split("  ", 1)[::-1] for line in pin_file.read_text().splitlines() if "  " in line)
         bad = [f for f in FROZEN if pinned.get(f) != digests[f]]
         report("frozen-models", not bad, "unmodified against recorded digests" if not bad else f"changed: {bad}")
     else:
-        PIN_FILE.write_text("".join(f"{digests[f]}  {f}\n" for f in FROZEN))
+        pin_file.write_text("".join(f"{digests[f]}  {f}\n" for f in FROZEN))
         report("frozen-models", True, "untracked: digests recorded now (first run, no earlier baseline to compare)")
 
 
@@ -472,14 +480,14 @@ def main():
     os.chdir(REPO)
     hint = os.environ.get("RAVEN_RUN_DIR", "")
     if not hint or not Path(hint).is_dir():
-        print("FAIL managed-output: run under `.raven/raven builds run --` (RAVEN_RUN_DIR is not set)")
+        print("FAIL managed-output: run under `bin/raven builds run --` (RAVEN_RUN_DIR is not set)")
         return 1
     state["run_dir"] = Path(hint)
     for sub in ("logs", "traces", "controls", "bin"):
         (state["run_dir"] / sub).mkdir(exist_ok=True)
     print(f"geometry startup check, output {rel(state['run_dir'])}")
     if not RAVEN.is_file():
-        report("raven-cli", False, ".raven/raven is missing (mise run build:raven)")
+        report("raven-cli", False, "bin/raven is missing (mise run build:raven)")
     else:
         report("raven-cli", True)
     check_frozen()

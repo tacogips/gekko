@@ -1,7 +1,7 @@
 /-
   Row emitter for the audited definitions in scene_paint/Contract.lean. check.py runs it with
   `lean -DwarningAsError=true --run scene_paint/ContractDriver.lean` after
-  `.raven/raven lean olean scene_paint/Contract.lean` published the audited module under
+  `bin/raven lean olean scene_paint/Contract.lean` published the audited module under
   RAVEN_LEAN_OLEAN (also LEAN_PATH). It prints nothing but keyed decision rows on stdout:
 
     ROW <kind> <k=v ...> | <out=v ...>

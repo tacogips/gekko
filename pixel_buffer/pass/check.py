@@ -124,7 +124,7 @@ def run_provenance(evidence):
     log = run_stage(evidence, 'provenance', [
         (['mise', 'exec', '--', 'odin', 'version'], [r'\bodin\b']),
         (['mise', 'exec', '--', 'quint', '--version'], [r'\d+\.\d+']),
-        (['mise', 'exec', '--', '.raven/raven', '--version'], [r'\S']),
+        (['mise', 'exec', '--', 'bin/raven', '--version'], [r'\S']),
     ])
     inventories = {name: fingerprint_tree(ROOT / name)
                    for name in ('gpu', 'pixel_buffer', 'gputest', 'vendor/raven')}
@@ -183,10 +183,9 @@ def run_lean(evidence):
     commands = []
     for model in ('ScopedClip', 'PassLifetime'):
         path = f'pixel_buffer/pass/{model}.lean'
-        commands.append((['mise', 'exec', '--', '.raven/raven', 'lean', 'prove', path],
+        commands.append((['mise', 'exec', '--', 'bin/raven', 'lean', 'prove', path],
                          [rf'^axiom audit ok: {re.escape(path)} \(\d+ declarations, [1-9]\d* theorems, only propext/Classical\.choice/Quot\.sound\)$']))
-        commands.append((['mise', 'exec', '--', 'python', '-B',
-                          'vendor/raven/lean-odin/audit_axioms.py', 'defs', path],
+        commands.append((['mise', 'exec', '--', 'bin/raven', 'lean', 'audit-file', 'defs', path],
                          [rf'^definition audit ok: {re.escape(path)} \(\d+ declarations, only propext/Classical\.choice/Quot\.sound\)$']))
     return run_stage(evidence, 'lean', commands)
 
@@ -224,7 +223,7 @@ def run_quint(evidence):
         declared = re.findall(r'^  run (\w+)\s*=', (ROOT / path).read_text(), re.MULTILINE)
         if declared != list(tests):
             raise ValueError(f'{model} directed test inventory changed: {declared}')
-        commands.append((['mise', 'exec', '--', '.raven/raven', 'quint', 'check', path], []))
+        commands.append((['mise', 'exec', '--', 'bin/raven', 'quint', 'check', path], []))
         for test in tests:
             commands.append((['mise', 'exec', '--', 'quint', 'test', path,
                               '--backend', 'rust', '--seed', '41', '--match',

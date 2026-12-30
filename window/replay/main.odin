@@ -11,9 +11,9 @@ package main
 // independent counters, and `matches` compares every column on every row, including
 // init and the previous-value and effect columns.
 //
-// Build/run: RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe N S SEED
-// Direct:    odin build window/replay -out:.raven/window_replay && .raven/window_replay TRACE...
-// Negative:  .raven/window_replay --negative   (a mutated expected column must be rejected)
+// Build/run: RAVEN_RUNNER=window/replay bin/raven quint test window/lifecycle.qnt safe N S SEED
+// Direct:    odin build window/replay -out:"$(bin/raven home)/window_replay" && "$(bin/raven home)/window_replay" TRACE...
+// Negative:  "$(bin/raven home)/window_replay" --negative   (a mutated expected column must be rejected)
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "core:fmt"

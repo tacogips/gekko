@@ -9,11 +9,18 @@ import subprocess
 import sys
 import time
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 ROOT = Path(__file__).resolve().parents[2]
 PKG = ROOT / "pixel_buffer"
 OPT = PKG / "optimization"
 REGION = PKG / "region"
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_output.RAVEN
 
 sys.path.insert(0, str(PKG))
 try:

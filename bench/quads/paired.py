@@ -6,6 +6,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 BASE = "ca6d94b32d09d98da66b5eeb4b89c0aa26f8a068"
 CASES = {"solid": (0, 1, 32, 126, 127, 128, 1024, 4096, 16384),
          "clipped": (128, 1024, 4096, 16384), "culled": (16384,)}
@@ -33,8 +40,7 @@ def validate(text):
 
 
 def main():
-    Path(".raven").mkdir(exist_ok=True)
-    out = Path(tempfile.mkdtemp(dir=".raven", prefix="quad-pair.")).absolute()
+    out = raven_output.fresh("quad-pair.")
     print(f"baseline {BASE} artifacts {out}", flush=True)
     (out / "metal").mkdir()
     for name in ("renderer.odin", "geometry.odin", "shaders.metal"):

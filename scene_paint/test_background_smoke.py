@@ -225,7 +225,7 @@ os._exit(9)
             kwargs['stdout'].write(b'captured out')
             kwargs['stderr'].write(b'captured err')
             return proc
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as scratch:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as scratch:
             real_file = tempfile.TemporaryFile
             with mock.patch.object(check.tempfile, 'TemporaryFile', wraps=real_file) as files, \
                  mock.patch.object(check.subprocess, 'Popen', side_effect=launch), \
@@ -321,7 +321,7 @@ os._exit(9)
     def test_contract_interruption_record(self, _cleanup):
         from types import SimpleNamespace
         for signum in (signal.SIGINT, signal.SIGTERM):
-            with self.subTest(signum=signum), tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+            with self.subTest(signum=signum), tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
                 evidence = Path(tmp)
                 (evidence / 'logs').mkdir()
                 index = []
@@ -340,7 +340,7 @@ os._exit(9)
 
     def test_negative_control_rejects_timeout_exit(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             h = SimpleNamespace(evidence=evidence, counter=0, env=dict(os.environ),
@@ -352,7 +352,7 @@ os._exit(9)
 
     def test_gate_timeout_preserves_partial_output(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             h = SimpleNamespace(evidence=evidence, counter=0, env=dict(os.environ),
@@ -369,7 +369,7 @@ os._exit(9)
     def test_real_helper_timeout(self):
         from types import SimpleNamespace
         from smoke_diagnostics import LIMIT
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             base = Path(tmp)
             driver = base / 'driver'
             driver.mkdir()
@@ -422,7 +422,7 @@ while True: time.sleep(.1)
     @unittest.skipUnless(hasattr(os, 'waitid'), 'requires waitid')
     def test_live_gate_timeout(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             base = Path(tmp)
             (base / 'background_smoke.py').write_text('''import os, signal, sys, time
 from pathlib import Path
@@ -486,7 +486,7 @@ while True: time.sleep(.05)
     @unittest.skipUnless(hasattr(os, 'waitid'), 'requires waitid')
     def test_forced_preparation_group(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             base = Path(tmp)
             (base / 'background_smoke.py').write_text("""import os, signal, sys, time
 from pathlib import Path
@@ -542,11 +542,11 @@ os.kill(os.getpid(), signal.SIGSTOP)
         result = subprocess.run([sys.executable, '-B', str(launcher), str(launcher), '/'],
                                 capture_output=True, timeout=5)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b'directory must be inside .raven', result.stderr)
+        self.assertIn(b'directory must be inside Raven home', result.stderr)
         self.assertEqual(result.stdout, b'')
 
     def test_interrupted_preparation_kills_and_reaps_command(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             def prepare(*args, run, **kwargs):
                 run([sys.executable, '-c', 'import time; time.sleep(10)'], timeout=0.2, check=True)
@@ -556,7 +556,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             self.assertIsNone(json.loads((root / 'result.json').read_text())['wait_kind'])
 
     def test_truncated_preparation_fails_before_open(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             def prepare(*args, run, **kwargs):
                 run([sys.executable, '-c', "import sys; sys.stdout.write('x' * (1024 * 1024 + 1))"],
@@ -571,7 +571,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             self.assertIsNone(result['wait_kind'])
 
     def test_failed_open_publishes_failure_without_child_evidence(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             with mock.patch('background_smoke.smoke_bundle.prepare', return_value='/unused.app'):
                 self.assertEqual(background_smoke.launch(root / 'smoke', root,
@@ -584,7 +584,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
 
     def test_failed_launcher_drains_excess_diagnostics(self):
         from smoke_diagnostics import LIMIT
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             stub = root / 'open-stub'
             stub.write_text(f'#!{sys.executable}\nimport os\nos.write(2, b"x" * {LIMIT * 3})\nraise SystemExit(37)\n')
@@ -605,7 +605,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             self.assertIsNone(result['wait_kind'])
 
     def test_preparation_cap_prevents_launcher_invocation(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             with mock.patch('background_smoke.socket.socket') as listener, \
                  mock.patch('background_smoke.smoke_bundle.prepare', return_value='/unused.app'), \
@@ -623,7 +623,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
     def test_near_limit_preparation_preserves_hello_window(self):
         from smoke_diagnostics import LIMIT
         for late in (False, True):
-            with self.subTest(late=late), tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+            with self.subTest(late=late), tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
                 root = Path(tmp)
                 now = [0.0]
                 stub = root / 'open-stub'
@@ -665,7 +665,7 @@ s.close()
                 self.assertEqual(len((root / 'launcher.log').read_bytes()), LIMIT)
 
     def test_unavailable_listener_publishes_failed_evidence_without_launch(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             with mock.patch('background_smoke.socket.socket') as listener, \
                  mock.patch('background_smoke.signal.signal'), \
@@ -688,7 +688,7 @@ class NativeSupervisorTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin supervisor')
     def test_live_disconnect_and_silent_deadline_reap_child(self):
         import signal
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             macos = root / 'Contents' / 'MacOS'
             resources = root / 'Contents' / 'Resources'
@@ -829,7 +829,7 @@ int main(int argc, char **argv) {
     return 0;
 #endif
 }'''
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             base = Path(tmp)
             source = base / 'fixture.c'
             source.write_text(fixture)
@@ -899,7 +899,7 @@ int main(int argc, char **argv) {
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin supervisor')
     def test_forged_ack_never_starts_child(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             macos = root / 'Contents' / 'MacOS'
             resources = root / 'Contents' / 'Resources'
@@ -944,7 +944,7 @@ int main(int argc, char **argv) {
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin supervisor')
     def test_queued_ack_and_disconnect_before_spawn(self):
         import signal
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             macos = root / 'Contents' / 'MacOS'
             resources = root / 'Contents' / 'Resources'
@@ -996,7 +996,7 @@ int main(int argc, char **argv) {
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin supervisor')
     def test_invalid_configuration_never_starts_child(self):
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             macos = root / 'Contents' / 'MacOS'
             resources = root / 'Contents' / 'Resources'
@@ -1064,7 +1064,7 @@ class GateEvidenceTests(unittest.TestCase):
 
     def test_launcher_diagnostics_cannot_supply_smoke_evidence(self, _waitid):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             root = evidence / 'smoke-run-debug'
@@ -1095,7 +1095,7 @@ class GateEvidenceTests(unittest.TestCase):
     def test_interrupted_gate_kills_and_reaps_launcher_group(self, _waitid):
         from types import SimpleNamespace
         import signal
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             h = SimpleNamespace(evidence=evidence, counter=0, env={}, commands=[], note_index=lambda _: None)
@@ -1125,7 +1125,7 @@ class GateEvidenceTests(unittest.TestCase):
 
     def test_signal_error_records_status(self, _waitid):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             notes = []
@@ -1148,7 +1148,7 @@ class GateEvidenceTests(unittest.TestCase):
 
     def test_missing_result_is_recorded_in_index(self, _waitid):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             notes = []
@@ -1165,7 +1165,7 @@ class GateEvidenceTests(unittest.TestCase):
 
     def test_timeout_without_result_is_written_to_manifest(self, _waitid):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             evidence = Path(tmp)
             (evidence / 'logs').mkdir()
             notes = []
@@ -1198,7 +1198,7 @@ class GateEvidenceTests(unittest.TestCase):
                                                          (0, 2, 9, True, 'child signal 9'),
                                                          (1, 2, 9, True, 'supervisor timeout'),
                                                          (1, 2, 9, False, 'supervisor timeout')):
-            with self.subTest(expected=expected), tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
                 evidence = Path(tmp)
                 (evidence / 'logs').mkdir()
                 root = evidence / 'smoke-run-debug'
@@ -1227,7 +1227,7 @@ class GateEvidenceTests(unittest.TestCase):
         banner = b'2026-12-21 01:17:24.875 smoke[78695:52875665] Metal API Validation Enabled\n'
         for stderr, accepted in ((banner, True), (banner + b'MTLDebug error\n', False),
                                  (banner.replace(b'smoke[', b'other['), False)):
-            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+            with self.subTest(stderr=stderr), tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
                 evidence = Path(tmp)
                 (evidence / 'logs').mkdir()
                 root = evidence / 'smoke-run-debug'
@@ -1305,7 +1305,7 @@ class GateEvidenceTests(unittest.TestCase):
     def test_gate_rejects_incomplete_or_inconsistent_child_evidence(self, _waitid):
         from types import SimpleNamespace
         for defect in ('none', 'incomplete', 'size', 'status', 'launcher', 'boolean_reason', 'boolean_kind', 'error_type', 'unknown_reason', 'missing_status', 'missing_terminal'):
-            with self.subTest(defect=defect), tempfile.TemporaryDirectory(dir=background_smoke.EVIDENCE) as tmp:
+            with self.subTest(defect=defect), tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
                 evidence = Path(tmp)
                 (evidence / 'logs').mkdir()
                 root = evidence / 'smoke-run-debug'
@@ -1554,7 +1554,7 @@ class HandshakeTests(unittest.TestCase):
 
 class BundleTests(unittest.TestCase):
     def test_preparation_preserves_only_owned_temporary_environment(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             smoke = root / 'input'
             smoke.write_bytes(b'x')
@@ -1568,7 +1568,7 @@ class BundleTests(unittest.TestCase):
                                                'TMPDIR': tmp, 'TMP': tmp, 'TEMP': tmp})
 
     def test_bundle_layout_and_signing_order(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             smoke = root / 'input'
             smoke.write_bytes(b'smoke executable')
@@ -1595,7 +1595,7 @@ class BundleTests(unittest.TestCase):
     def test_each_preparation_command_failure_stops_the_pipeline(self):
         for failure_index in range(5):
             with self.subTest(failure_index=failure_index), tempfile.TemporaryDirectory(
-                    dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+                    dir=background_smoke.raven_output.home()) as tmp:
                 root = Path(tmp)
                 smoke = root / 'input'
                 smoke.write_bytes(b'x')
@@ -1610,7 +1610,7 @@ class BundleTests(unittest.TestCase):
                 self.assertEqual(len(calls), failure_index + 1)
 
     def test_preparation_stops_when_command_finishes_after_deadline(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             smoke = root / 'input'
             smoke.write_bytes(b'x')
@@ -1622,7 +1622,7 @@ class BundleTests(unittest.TestCase):
             self.assertEqual(len(calls), 1)
 
     def test_nonfinite_deadline_is_rejected_before_preparation(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             for cutoff in (float('nan'), float('inf'), float('-inf')):
                 with self.subTest(cutoff=cutoff), self.assertRaises(smoke_bundle.BundleError):
@@ -1631,7 +1631,7 @@ class BundleTests(unittest.TestCase):
             self.assertFalse((root / 'SceneCheck.app').exists())
 
     def test_invalid_configuration_and_failed_signing_fail_closed(self):
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=background_smoke.raven_output.home()) as tmp:
             root = Path(tmp)
             smoke = root / 'input'
             smoke.write_bytes(b'x')

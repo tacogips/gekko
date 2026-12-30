@@ -6,6 +6,11 @@ import subprocess
 import tempfile
 import time
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import raven_output
+
 
 def unique(pairs):
     result = {}
@@ -24,7 +29,7 @@ setup = subprocess.run(["mise", "run", "builds:prepare"], env=dict(os.environ, M
 if setup.returncode:
     print(json.dumps(dict(passed=False, error=setup.stdout)))
     raise SystemExit(1)
-base = (root / ".raven").resolve(strict=True)
+base = raven_output._home(root)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/check.py']]
 regression = ['mise', 'run', 'verify:pixel-buffer']

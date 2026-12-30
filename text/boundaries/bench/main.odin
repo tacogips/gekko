@@ -8,8 +8,8 @@ package main
 //   - mixed_grapheme: mixed RTL, Latin, emoji, ZWJ, flags, modifiers, ligatures
 //
 // Build and run (optimized native binary on one machine):
-//   odin build text/boundaries/bench -vet -o:speed -out:.raven/boundaries-bench
-//   .raven/boundaries-bench [--pairs N] [--warmup N]
+//   odin build text/boundaries/bench -vet -o:speed -out:"$(bin/raven home)/boundaries-bench"
+//   "$(bin/raven home)/boundaries-bench" [--pairs N] [--warmup N]
 
 import "core:fmt"
 import "core:mem"

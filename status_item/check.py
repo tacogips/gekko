@@ -10,7 +10,7 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
 
   tools and hygiene            versions, reviewed imports, forbidden dependencies, required
                                theorem and test names, package-private seams
-  Lean                         `.raven/raven lean prove` (axiom audit, warnings fatal), the
+  Lean                         `bin/raven lean prove` (axiom audit, warnings fatal), the
                                published olean, then the executable Lean oracle on a common corpus
   oracle                       the Odin driver of the PRODUCTION state decisions, compared
                                exactly with Lean in each selected mode
@@ -27,8 +27,8 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
                                stale-token guard seen by the replay
 
 Evidence (every child's argv, seed, exit status, timeout and complete log) lives in a unique
-`.raven/status-item.XXXXXXXX` directory; `summary.log` there is published atomically as
-`.raven/status-item-check.log` on every outcome. Scratch space is a private run directory under
+`status-item.XXXXXXXX` directory under Raven home; `summary.log` there is published atomically as
+`status-item-check.log` in Raven home on every outcome. Scratch space is a private run directory under
 the odin_paths build root; only that run is removed.
 """
 
@@ -49,6 +49,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import raven_output  # noqa: E402
 import check_runner  # noqa: E402
 import owned_group  # noqa: E402
 
@@ -170,27 +171,26 @@ class Harness:
         self.started = time.time()
         os.chdir(REPO)
         self.prior_summary = None
-        old = REPO / ".raven" / "status-item-check.log"
+        old = raven_output.home() / "status-item-check.log"
         if old.is_file():
             # Retry discipline: read the previous summary (and its logs) before replacing it.
             self.prior_summary = old.read_text()
-            print("previous .raven/status-item-check.log (tail):", flush=True)
+            print("previous status-item-check.log (tail):", flush=True)
             print("".join(self.prior_summary.splitlines(True)[-12:]), flush=True)
         self.prior_media = None
-        media_log = REPO / ".raven" / "status-media-check.log"
+        media_log = raven_output.home() / "status-media-check.log"
         if media_log.is_file():
             # The coordinator's foreground transcript: read on retries, never written or replaced here.
             self.prior_media = media_log.read_text(errors="replace")
-            print("previous .raven/status-media-check.log (tail):", flush=True)
+            print("previous status-media-check.log (tail):", flush=True)
             print("".join(self.prior_media.splitlines(True)[-12:]), flush=True)
         # The unique run directory exists before any probe: every artifact below is run-local.
-        Path(".raven").mkdir(exist_ok=True)
-        self.run_dir = Path(tempfile.mkdtemp(prefix="status-item.", dir=".raven")).resolve()
+        self.run_dir = raven_output.fresh("status-item.")
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
@@ -324,9 +324,9 @@ class Harness:
         manifest = {"overall_exit": 0 if ok else 1, "error": error, "commands": self.commands,
                     "coverage": self.coverage, "notes": self.notes, "evidence": str(self.run_dir)}
         (self.run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
-        tmp = REPO / ".raven" / f"status-item-check.log.{os.getpid()}"
+        tmp = raven_output.home() / f"status-item-check.log.{os.getpid()}"
         shutil.copyfile(self.run_dir / "summary.log", tmp)
-        os.replace(tmp, REPO / ".raven" / "status-item-check.log")
+        os.replace(tmp, raven_output.home() / "status-item-check.log")
         return ok, error
 
 
@@ -420,9 +420,9 @@ def gate_tools(h):
     out, _ = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in out:
         raise Gate(f"Odin dev-2026-12 required, got {out.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: the coordinator must run `mise run build:raven` first")
+        raise Gate("missing bin/raven: the coordinator must run `mise run build:raven` first")
     if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
         raise Gate("missing pinned vendor/raven sources")
     q, _ = h.run("quint-version", ["quint", "--version"])
@@ -900,7 +900,7 @@ def gate_lean(h, rows):
     digests = {p: sha256(p) for p in (source, evalsrc)}
     prove_olean = lean_dir / "prove-olean"
     prove_olean.mkdir()
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "status_item/Contract.lean"],
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "status_item/Contract.lean"],
                      env=dict(h.env, RAVEN_LEAN_OLEAN=str(prove_olean)))
     text = out + err
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
@@ -912,7 +912,7 @@ def gate_lean(h, rows):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "status_item/Contract.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "status_item/Contract.lean"], env=env)
     if not (olean / "status_item" / "Contract.olean").is_file():
         raise Gate("the audited status_item/Contract.olean was not published")
     raw = lean_dir / "oracle.raw.txt"
@@ -1329,7 +1329,7 @@ def control_lean(h):
     olean = root / "olean"
     olean.mkdir()
     out, err = h.run("control-lean-false-conclusion",
-                     [".raven/raven", "lean", "prove", target], expect_fail=True,
+                     ["bin/raven", "lean", "prove", target], expect_fail=True,
                      env=dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=str(root)))
     text = out + err
     hits = [int(m.group(1)) for m in re.finditer(r"Contract\.lean:(\d+):\d+", text)]
@@ -1664,7 +1664,7 @@ def main():
             if error:
                 print(f"FAIL: {error}", file=sys.stderr)
             print(f"evidence: {h.run_dir}")
-            print(f"summary: {REPO / '.raven' / 'status-item-check.log'}")
+            print(f"summary: {raven_output.home() / 'status-item-check.log'}")
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

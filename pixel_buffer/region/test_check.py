@@ -14,7 +14,7 @@ os.environ[check.check_modes.VARIABLE] = "1"
 
 
 class EvidenceGateTest(unittest.TestCase):
-    def test_accept_raven_alias_and_real_directory_only(self):
+    def test_accept_real_directory_only(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
             home = project / "external drive"
@@ -25,12 +25,12 @@ class EvidenceGateTest(unittest.TestCase):
             (home / "alias").symlink_to(run, target_is_directory=True)
             (home / "real" / "nested").mkdir(parents=True)
             (home / "indirect").symlink_to(home / "real", target_is_directory=True)
-            with mock.patch.object(check, "ROOT", project):
-                for base in (local, home):
-                    self.assertEqual(check.validate_evidence(str(base / "run")), run)
-                    for bad in (base / "indirect" / "nested", base / "alias", base / "run" / ".." / "run", base):
-                        with self.assertRaises(ValueError):
-                            check.validate_evidence(str(bad))
+            with mock.patch.object(check, "ROOT", project), mock.patch("raven_paths.active_home", return_value=home):
+                self.assertEqual(check.validate_evidence(str(run)), run)
+                for bad in (local / "run", home / "indirect" / "nested", home / "alias",
+                            run / ".." / "run", home):
+                    with self.assertRaises(ValueError):
+                        check.validate_evidence(str(bad))
 
     def test_invalid_destinations_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -77,7 +77,7 @@ class EvidenceGateProcessTest(unittest.TestCase):
                 env=env, capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("use a fresh directory under .raven", result.stderr)
+            self.assertIn("use a fresh directory under Raven home", result.stderr)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_process_rejects_missing_and_invalid_environment(self):

@@ -11,7 +11,7 @@ covered by verify:popup. The press decision and FIFO tests, the press model (TLC
 witnesses) with its replay and two replay mutants run here as well.
 
 Evidence (logs, binaries, mutation copies, manifest.json) stays in a unique
-.raven/consumer-gaps-check.* directory. Nothing here writes to git or edits sources.
+`consumer-gaps-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
 import concurrent.futures
@@ -34,6 +34,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 CONSUMER = "tests/consumer_gaps/consumer"
 RUNNER = "vendor/raven/quint-odin"
 MODES = check_modes.modes()
@@ -106,8 +113,7 @@ class Harness:
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="consumer-gaps-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("consumer-gaps-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))

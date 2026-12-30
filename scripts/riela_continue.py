@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+import raven_output
+
 
 def worker_timeout(name, events):
     """Retry only a terminated local agent. Never advance past an unfinished step."""
@@ -103,7 +105,7 @@ def follow(name, pid):
         raise ValueError("unsupported workflow")
     has_proof_gate = any(step["id"] == "prove" for step in graph["steps"])
     original = signature(source)
-    state = Path(".raven") / ("continue-" + name)
+    state = raven_output.home() / ("continue-" + name)
     state.mkdir(exist_ok=True)
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

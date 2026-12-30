@@ -7,8 +7,8 @@ package main
 // emphasized bitmap extends the color-only one outward. Exit status 0 means every
 // check passed. Build and run from the checkout root (check.py does this with -vet):
 //
-//   odin build text/emphasis/consumer -vet -out:.raven/emphasis-consumer
-//   .raven/emphasis-consumer
+//   odin build text/emphasis/consumer -vet -out:"$(bin/raven home)/emphasis-consumer"
+//   "$(bin/raven home)/emphasis-consumer"
 
 import "core:fmt"
 import "core:os"

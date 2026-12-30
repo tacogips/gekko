@@ -2,7 +2,7 @@
 package main
 
 // Runnable demo of the reusable window session. Building never opens a window; run the
-// binary explicitly (.raven/window-demo). The demo owns only sample geometry (a card, a
+// binary explicitly ("$(bin/raven home)/window-demo"). The demo owns only sample geometry (a card, a
 // scroll stripe, a hover marker) and counters; the library owns the native shell.
 //
 // Interactive (default): drag the card with the primary button (it keeps following the

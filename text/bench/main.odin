@@ -5,8 +5,8 @@ package main
 // text.encode) against text.encode_composite on the same device, queue, targets, quads
 // and uploaded sprites. No window or drawable. Build and run from the checkout root:
 //
-//   odin build text/bench -o:speed -out:.raven/composite-bench
-//   .raven/composite-bench [--scale 1|2] [--quads N] [--draws N] [--pairs N] [--warmup N]
+//   odin build text/bench -o:speed -out:"$(bin/raven home)/composite-bench"
+//   "$(bin/raven home)/composite-bench" [--scale 1|2] [--quads N] [--draws N] [--pairs N] [--warmup N]
 //                          [--pattern default|unique|repeated|alternating|clipped]
 //                          [--clip default|uniform|mixed]
 //

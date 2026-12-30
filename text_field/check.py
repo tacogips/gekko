@@ -8,7 +8,7 @@ mutation controls on private copies; unchanged sources. A failing lane does not 
 the others.
 
 Evidence (logs, binaries, traces, mutation copies, manifest.json) stays in a unique
-.raven/text-field-check.* directory. Nothing here writes to git or edits sources, and
+`text-field-check.*` directory under Raven home. Nothing here writes to git or edits sources, and
 no test touches the system pasteboard.
 """
 
@@ -31,6 +31,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODES = check_modes.modes()
 SEED, TRACES, STEPS = 12345, 100, 60
 SPEC = "text_field/slot.qnt"
@@ -77,14 +84,13 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         build_root = subprocess.run(
             [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="text-field-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("text-field-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))
@@ -131,9 +137,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
 
 
 def gate_hygiene(h):
@@ -161,12 +167,12 @@ def lane_raven(h):
     lean_dir = h.evidence / "lean" / "olean"
     lean_dir.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(lean_dir), LEAN_PATH=str(lean_dir))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "text_field/History.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "text_field/History.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
     h.coverage["lean_theorems"] = int(m.group(2))
-    h.run("quint-check", [".raven/raven", "quint", "check", SPEC])
+    h.run("quint-check", ["bin/raven", "quint", "check", SPEC])
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--out-itf",
@@ -179,7 +185,7 @@ def lane_raven(h):
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
     env = dict(h.env, RAVEN_RUNNER="text_field/replay")
-    out = h.run("quint-random", [".raven/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
+    out = h.run("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
     replay_count(out, TRACES, "random")
     h.coverage.update(directed_traces=len(files), random_traces=TRACES)
     return exe, directed

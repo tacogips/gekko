@@ -6,7 +6,7 @@
 Fails closed: a missing prerequisite, missing Metal device, skipped or empty suite, bad
 memory, timeout or incomplete log is a failure. Every foreground command is recorded with
 its argv, environment overrides, exit status and the absolute path of its complete log under
-a fresh .raven/images-* directory. Mutation checks run only after a fully passing baseline.
+a fresh `images-*` directory under Raven home. Mutation checks run only after a fully passing baseline.
 """
 import json
 import os
@@ -21,6 +21,13 @@ import time
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 SEED = int(os.environ.get("IMAGES_SEED", "1"))
 OPT_LEVELS = check_modes.modes()
 ALLOWED_PACKAGE_RELATIVE = {"../metal"}
@@ -66,7 +73,7 @@ def require_root():
         "images/Decisions.lean",
         "images/images.metal",
         "images/consumer/main.odin",
-        ".raven/raven",
+        "bin/raven",
         "scripts/odin_paths.py",
         ".agents/skills/odin-package-design/scripts/deps.py",
     ]
@@ -83,7 +90,7 @@ class Run:
     """One artifact directory plus one private temporary run directory."""
 
     def __init__(self):
-        raven = ROOT / ".raven"
+        raven = raven_output.home()
         raven.mkdir(exist_ok=True)
         self.art = Path(tempfile.mkdtemp(prefix="images-", dir=raven)).resolve()
         root_out = subprocess.run(
@@ -297,7 +304,7 @@ def check_lean(run):
     code, _, _ = run_cmd(
         run,
         "lean-prove",
-        [".raven/raven", "lean", "prove", "images/Decisions.lean"],
+        ["bin/raven", "lean", "prove", "images/Decisions.lean"],
         extra_env={"RAVEN_LEAN_OLEAN": str(olean)},
         timeout=1800,
     )

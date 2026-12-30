@@ -70,7 +70,7 @@ if sys.argv[1:3] == ['exec', '--']:
     def recording_raven(self):
         """Selects its tools and import root from the environment, as the pinned Raven does."""
         self.record = self.root / 'raven.jsonl'
-        self.script(self.root / '.raven/raven', f'''#!{sys.executable}
+        self.script(self.root / 'bin/raven', f'''#!{sys.executable}
 import json, os, shutil, subprocess, sys
 args = sys.argv[1:]
 with open({str(self.record)!r}, 'a') as record:
@@ -169,7 +169,7 @@ else:
             self.assertEqual(run.call_count, 2)
             verify.verify(self.root, self.log, False)
             commands = [call.args[1] for call in run.call_args_list[2:]]
-            self.assertIn(['.raven/raven', 'quint', 'test', verify.PKG+'/boundary.qnt', 'safe', '100', '60', '12345'], commands)
+            self.assertIn(['bin/raven', 'quint', 'test', verify.PKG+'/boundary.qnt', 'safe', '100', '60', '12345'], commands)
             self.assertEqual(commands[-1][:3], ['python', '-B', verify.PKG+'/check.py'])
             controls = Path(commands[-1][-1])
             self.assertEqual(controls.name, 'controls')
@@ -288,7 +288,7 @@ else:
             verify.verify(self.root, self.log, False)
 
     def test_a_missing_input_stops_the_proof(self):
-        for path in (self.imported, self.root / 'lean-odin/audit_axioms.py'):
+        for path in (self.imported, self.root / 'vendor/raven/lean-odin/Audit.lean'):
             original = path.read_text()
             path.unlink()
             with patch.object(verify, 'run') as run:
@@ -299,7 +299,7 @@ else:
 
     def test_a_change_during_a_stage_is_not_published_or_accepted(self):
         stamp = self.root / 'caret-boundaries-contract.json'
-        tool = self.root / '.raven/raven'
+        tool = self.root / 'bin/raven'
 
         def replace_tool(*_args, **_kwargs):
             tool.write_text('replaced')
@@ -308,7 +308,7 @@ else:
             with self.assertRaisesRegex(ValueError, 'repeat'):
                 verify.verify(self.root, self.log, True)
         self.assertFalse(stamp.exists())
-        tool.write_text('.raven/raven')
+        tool.write_text('bin/raven')
         with patch.object(verify, 'run'):
             verify.verify(self.root, self.log, True)
         with patch.object(verify, 'run', side_effect=replace_tool):

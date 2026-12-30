@@ -4,6 +4,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 spec = importlib.util.spec_from_file_location(
     'scope_verify_traces', Path(__file__).with_name('verify_traces.py'))
 module = importlib.util.module_from_spec(spec)
@@ -76,7 +83,7 @@ class ReplaySummaryAuditTest(unittest.TestCase):
             '{"#meta":{"status":"ok"},"states":[{"act":{"op":"end","op":"draw"}}]}',
             '{"#meta":{"status":"ok"},"states":[{"act":{"op":"end","\\u006fp":"draw"}}]}',
         )
-        with tempfile.TemporaryDirectory(dir=module.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
             path = Path(tmp) / 'trace.json'
             for sample in samples:
                 with self.subTest(sample=sample):
@@ -85,14 +92,14 @@ class ReplaySummaryAuditTest(unittest.TestCase):
                         module.load(path)
 
     def test_trace_accepts_unique_keys(self):
-        with tempfile.TemporaryDirectory(dir=module.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
             path = Path(tmp) / 'trace.json'
             path.write_text('{"#meta":{"status":"ok"},"states":[{"act":{"op":"end"}}]}',
                             encoding='utf-8')
             self.assertEqual(module.load(path), [{'act': {'op': 'end'}}])
 
     def test_trace_rejects_nonstandard_numeric_constants(self):
-        with tempfile.TemporaryDirectory(dir=module.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
             path = Path(tmp) / 'trace.json'
             for value in ('NaN', 'Infinity', '-Infinity'):
                 with self.subTest(value=value):
@@ -102,7 +109,7 @@ class ReplaySummaryAuditTest(unittest.TestCase):
                         module.load(path)
 
     def test_numeric_constant_rejection_is_structural_not_textual(self):
-        with tempfile.TemporaryDirectory(dir=module.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
             path = Path(tmp) / 'trace.json'
             path.write_text('{"#meta":{"status":"ok"},"states":[{"value":"NaN"}]}',
                             encoding='utf-8')
@@ -115,7 +122,7 @@ class ReplaySummaryAuditTest(unittest.TestCase):
                         module.load(path)
 
     def test_trace_rejects_unsuccessful_generation(self):
-        with tempfile.TemporaryDirectory(dir=module.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
             path = Path(tmp) / 'trace.json'
             path.write_text('{"#meta":{"status":"error"},"states":[{"act":{}}]}',
                             encoding='utf-8')

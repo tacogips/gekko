@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-mkdir -p .raven
-base=$(mktemp -d "$PWD/.raven/quad-base.XXXXXX")
+out=$(bin/raven home --create) || exit 1
+base=$(mktemp -d "$out/quad-base.XXXXXX")
 mkdir -p "$base/metal"
 # Rename only the old package to avoid duplicate Odin linker symbols.
 for src in renderer.odin geometry.odin shaders.metal

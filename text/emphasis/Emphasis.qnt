@@ -15,7 +15,7 @@
 // codes (Error enum): 0 None, 6 Allocation, 7 Native, 8 Inconsistent_Ranges.
 //
 // ---- exact commands (check.py adapts these; run from the repository root) ---------------------
-//   typecheck : .raven/raven quint check text/emphasis/Emphasis.qnt
+//   typecheck : bin/raven quint check text/emphasis/Emphasis.qnt
 //   directed  : quint test text/emphasis/Emphasis.qnt --backend rust --seed 12345 \
 //                 --max-samples 1 --out-itf <dir>/{test}.itf.json
 //   random    : quint run text/emphasis/Emphasis.qnt --backend rust --invariant safe \

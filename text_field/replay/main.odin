@@ -9,7 +9,7 @@ package main
 // to keyEnd run inside interpretKeyEvents:, so a key event really is open. Columns
 // are read from the public API and the slot, never from the expected row.
 //
-// Build/run: RAVEN_RUNNER=text_field/replay .raven/raven quint test text_field/slot.qnt safe N S SEED
+// Build/run: RAVEN_RUNNER=text_field/replay bin/raven quint test text_field/slot.qnt safe N S SEED
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "base:intrinsics"

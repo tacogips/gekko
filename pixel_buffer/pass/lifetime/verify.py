@@ -12,6 +12,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODEL = HERE.parent / "PassLifetime.lean"
 MAX = 2**64 - 1
 FAMILIES = {
@@ -114,7 +121,7 @@ def isolated_work(prefix):
     import subprocess as _sp
     base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
     evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else raven_output.home()
     try:
         scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
     except OSError:
@@ -185,11 +192,11 @@ def verify(out, mutations_only=False):
 
     lean = Path(run("mise", "where", "github:leanprover/lean4").decode().strip()) / "bin/lean"
     env = dict(os.environ, RAVEN_TOOL_LEAN=str(lean))
-    audit = run(".raven/raven", "lean", "prove", MODEL.relative_to(ROOT), env=env)
+    audit = run("bin/raven", "lean", "prove", MODEL.relative_to(ROOT), env=env)
     if b"axiom audit ok:" not in audit:
         raise ValueError("missing Raven theorem audit")
     print(audit.decode().strip())
-    print(run("python", "-B", "vendor/raven/lean-odin/audit_axioms.py", "defs",
+    print(run("bin/raven", "lean", "audit-file", "defs",
               MODEL.relative_to(ROOT), env=env).decode().strip())
     run(lean, "-DwarningAsError=true", "-o", out / "PassLifetime.olean", MODEL.relative_to(ROOT))
     data = run(lean, "-DwarningAsError=true", "--run", HERE / "Oracle.lean",

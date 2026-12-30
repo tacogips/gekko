@@ -16,17 +16,15 @@ class MediaGate(unittest.TestCase):
             root = Path(d)
             home = root / "media proof output"
             home.mkdir()
-            (root / ".raven").symlink_to(home, target_is_directory=True)
             self.addCleanup(os.chdir, Path.cwd())
             os.chdir(root)
-            for target in (home, root):
-                result = subprocess.CompletedProcess([], 0, str(target) + "\n", "")
-                with patch.object(subprocess, "run", return_value=result):
-                    if target == home:
-                        self.assertEqual(active_home(), home.resolve())
-                    else:
-                        with self.assertRaisesRegex(ValueError, "home mismatch"):
-                            active_home()
+            import raven_output
+            self.addCleanup(raven_output._home.cache_clear)
+            raven_output._home.cache_clear()
+            result = subprocess.CompletedProcess([], 0, str(home) + "\n", "")
+            with patch.object(subprocess, "run", return_value=result) as run:
+                self.assertEqual(active_home(), home.resolve())
+                self.assertEqual(run.call_args.kwargs["cwd"], raven_output.ROOT)
 
     def test_window_and_text_use_fresh_private_contracts(self):
         self.addCleanup(os.chdir, Path.cwd())

@@ -3,9 +3,6 @@ set -eu
 : "${RAVEN_RUN_DIR:?RAVEN_RUN_DIR must name the parent Raven run directory}"
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 export TMPDIR="$RAVEN_RUN_DIR" TMP="$RAVEN_RUN_DIR" TEMP="$RAVEN_RUN_DIR"
-mkdir "$RAVEN_RUN_DIR/press-proof"
-cd "$RAVEN_RUN_DIR/press-proof"
-"$root/.raven/raven" quint verify "$root/tests/accessibility/Press.qnt" --backend tlc --max-steps 5 --invariant safe
 # Generate trace data only inside the owned Raven run; accessibility/replay replays
 # it using Raven's ITF reader against the production decision and queue.
 mkdir "$RAVEN_RUN_DIR/press-traces"

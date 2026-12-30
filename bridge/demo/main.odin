@@ -2,7 +2,7 @@
 package main
 
 // Runnable demo of the ui.Window -> metal.Quad bridge on the reusable window session.
-// Building never opens a window; run the binary explicitly (.raven/bridge-demo). The window
+// Building never opens a window; run the binary explicitly ("$(bin/raven home)/bridge-demo"). The window
 // package owns the native shell, submission and GPU drain; the demo owns the model in
 // model.odin, translates window events into it and encodes its quads.
 //

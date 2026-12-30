@@ -6,9 +6,9 @@ package main
 // region) and end-to-end synchronous capture time, for unchanged scenes and for scenes
 // whose first label changes every iteration, at 1x and 2x. Cold setup is timed separately.
 //
-//   odin build scene_paint/bench -o:speed -out:.raven/scene-paint-bench
-//   odin build scene_paint/bench -o:speed -define:SCENE_PAINT_TEST_HOOKS=true -out:.raven/scene-paint-bench-counted
-//   .raven/scene-paint-bench [--iters N] [--warmup N]
+//   odin build scene_paint/bench -o:speed -out:"$(bin/raven home)/scene-paint-bench"
+//   odin build scene_paint/bench -o:speed -define:SCENE_PAINT_TEST_HOOKS=true -out:"$(bin/raven home)/scene-paint-bench-counted"
+//   "$(bin/raven home)/scene-paint-bench" [--iters N] [--warmup N]
 //
 // The plain build measures speed (no instrumentation). The counted build additionally
 // asserts the warm-path contract from the painter's event counters and exits nonzero on

@@ -240,15 +240,17 @@ itf :: proc(paths: []string) -> int {
 }
 
 main :: proc() {
-	if len(os.args) < 3 || (os.args[1] != "vectors" && os.args[1] != "itf") {
-		fmt.eprintfln("usage: %s vectors CORPUS | itf TRACE...", os.args[0])
+	word := os.args[1] if len(os.args) > 1 else ""
+	named := word == "vectors" || word == "itf"
+	if len(os.args) < 2 || (named && len(os.args) < 3) {
+		fmt.eprintfln("usage: %s vectors CORPUS | [itf] TRACE...", os.args[0])
 		os.exit(2)
 	}
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)
 
-	code := vectors(os.args[2]) if os.args[1] == "vectors" else itf(os.args[2:])
+	code := vectors(os.args[2]) if word == "vectors" else itf(os.args[2 if named else 1:])
 	if code == 0 {
 		parts: strings.Builder
 		strings.builder_init(&parts)

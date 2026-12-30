@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 from shared_build import CHILD_SECONDS as TIMEOUT  # noqa: E402
 
-TASK, DEST = "build:raven", ".raven/raven"
+TASK, DEST = "build:raven", "bin/raven"
 ALIASES = ("raven-ir", "raven-lean", "raven-quint")
 # name: (anchor, replacement) in scripts/build_once.py
 DAMAGE = {
@@ -100,9 +100,16 @@ class BuildOnce(unittest.TestCase):
             self.assertEqual(builder.count(anchor), 1, anchor)
             builder = builder.replace(anchor, replacement)
         (self.project / "scripts/build_once.py").write_text(builder)
-        for name in ("main.odin", "run_dir.py", "raven-builds.md", "build_paths.py"):
-            (self.project / "vendor/raven/cli" / name).write_text("vendor-v1\n")
-        (self.project / "vendor/raven/ir/args/args.odin").write_text("args\n")
+        inputs = (
+            "cli/main.odin", "cli/raven-builds.md", "ir/types.odin", "ir/args/args.odin",
+            "ir/cmd/command.odin", "ir/kernel/kernel.odin", "support/support.odin",
+            "formal/formal.odin", "quint-odin/quint.odin", "lean-odin/Audit.lean",
+            "lean-odin/runtime.c", "tests/parity_native/spec/spec.odin",
+        )
+        for name in inputs:
+            source = self.project / "vendor/raven" / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_text("vendor-v1\n")
         tool = self.project / "tools/odin"
         tool.write_text(FAKE_ODIN.replace("{python}", sys.executable).replace("{timeout}", str(TIMEOUT)))
         tool.chmod(0o755)
@@ -241,11 +248,11 @@ class BuildOnce(unittest.TestCase):
         self.assertFalse((self.project / ".raven").exists())
         self.build()
         for name in ALIASES:
-            self.assertTrue(os.path.samefile(self.project / ".raven" / name, self.project / DEST), name)
+            self.assertTrue(os.path.samefile(self.project / "bin" / name, self.project / DEST), name)
         for name in ALIASES:
-            (self.project / ".raven" / name).unlink()
+            (self.project / "bin" / name).unlink()
             self.build()
-            self.assertTrue(os.path.samefile(self.project / ".raven" / name, self.project / DEST), name)
+            self.assertTrue(os.path.samefile(self.project / "bin" / name, self.project / DEST), name)
         self.assertEqual(self.calls(), 1)
 
 

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Verification of scripts/check_runner.py (run: mise run verify:check-runner).
 
-The lock model (Quint check, `safe` and `progress` on three seeds, and a control that must
-be violated), the three test files side by side, then the mutation controls: one exact edit
+The lock model type check and its refutation control, the three test files side by side, then the mutation controls: one exact edit
 to a copy of the runner makes one named test fail by assertion while it passes unchanged.
-At most three workers. Evidence stays under .raven/check-runner-verify.*.
+At most three workers. Evidence stays in check-runner-verify.* under Raven home.
 """
 
 import os
@@ -15,12 +14,18 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 RUNNER = ROOT / "scripts" / "check_runner.py"
 SPEC = "tests/check_runner/locks.qnt"
 FILES = ("test_runner.py", "test_inputs.py", "test_store.py")
-SEEDS = (17, 101, 2026)
 TIMEOUT = 1800
 WORKERS = 3
 
@@ -72,6 +77,9 @@ CONTROLS = {
     "M14 release setting not forwarded": (
         "self.base_env[RELEASE] = release", "pass",
         "test_inputs.Reuse.test_release_setting_is_part_of_the_key"),
+    "M15 tools omitted from sandbox": (
+        '    allow += [f"(subpath {q(root / d)})" for d in tools]', '    pass',
+        "test_inputs.Reuse.test_tool_directory_requires_a_producer"),
 }
 
 
@@ -97,14 +105,11 @@ def run(evidence, name, argv, cwd=ROOT, env=None, fail=False):
 
 
 def model(evidence):
-    run(evidence, "quint-check", [".raven/raven", "quint", "check", SPEC])
-    simulate = ["quint", "run", SPEC, "--backend", "rust", "--max-samples", "2000", "--max-steps", "40"]
-    for seed in SEEDS:
-        for invariant in ("safe", "progress"):
-            run(evidence, f"quint-{invariant}-{seed}", [*simulate, "--seed", seed, "--invariant", invariant])
-    output = run(evidence, "quint-control", [*simulate, "--seed", SEEDS[0], "--step", "stepBuilderWaitsForSlot",
-                                             "--invariant", "progressControl"], fail=True)
-    if "[violation]" not in output:
+    run(evidence, "quint-check", ["bin/raven", "quint", "check", SPEC])
+    output = run(evidence, "quint-control",
+                 ["bin/raven", "quint", "refute", SPEC, "progressControl",
+                  "--step", "stepBuilderWaitsForSlot"])
+    if not re.search(r"^violated progressControl:", output, re.M):
         raise Failure("the builder that waits for a slot under the key lock was not caught")
 
 
@@ -133,8 +138,7 @@ def control(evidence, number, name, old, new, test):
 
 
 def main():
-    (ROOT / ".raven").mkdir(exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix="check-runner-verify.", dir=ROOT / ".raven"))
+    evidence = Path(tempfile.mkdtemp(prefix="check-runner-verify.", dir=raven_output.home()))
     print(f"evidence: {evidence}", flush=True)
     declared = sum(len(re.findall(r"^\s*def test_\w+", (HERE / f).read_text(), re.M)) for f in FILES)
     try:

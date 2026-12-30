@@ -14,6 +14,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import raven_output  # noqa: E402
 import gate_verdicts  # noqa: E402
 
 TESTS = (
@@ -145,7 +146,7 @@ def main():
         [sys.executable, "-B", REPO / "scripts/odin_paths.py"],
         cwd=REPO, check=True, capture_output=True, text=True, timeout=TIMEOUT,
     ).stdout.strip()
-    evidence_root = REPO / ".raven"
+    evidence_root = raven_output.home()
     evidence_root.mkdir(exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="gekko-input.", dir=evidence_root))
     print(f"evidence: {evidence}", flush=True)

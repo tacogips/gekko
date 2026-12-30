@@ -52,7 +52,7 @@ def verify(base, log, prove):
         raise ValueError('contract changed since proof gate, repeat design and review')
     out = Path(tempfile.mkdtemp(dir=base, prefix='copy-stalls.'))
     print('Evidence', out, file=log, flush=True)
-    raven = '.raven/raven'
+    raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
     run(log, [raven, 'lean', 'prove', source],
         r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
@@ -78,8 +78,7 @@ def main(prove):
     result = dict(passed=False)
     try:
         base, build = prepare_raven()
-        if not base.samefile('.raven'):
-            raise ValueError('Raven home mismatch')
+
         path = base / ('copy-stalls-prove.log' if prove else 'copy-stalls-verify.log')
         result['log'] = str(path)
         with path.open('w') as log:

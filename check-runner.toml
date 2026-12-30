@@ -4,8 +4,8 @@ suite = "test"
 # Added by --all.
 extra = ["verify:scene", "verify:resident-unattended", "verify:dialogs",
          "verify:picking", "verify:accessibility"]
-# Their files under .raven are used by every dependant.
-producers = ["builds:prepare", "build:raven"]
+producers = ["build:raven"]
+tools = ["bin"]
 containers = ["tests", "scripts", "docs", "docs/migration", ".agents", ".agents/skills", ".riela",
               ".riela/workflows"]
 timeout_minutes = 90
@@ -57,11 +57,9 @@ reads = ["."]
 [tasks."verify:packages"]
 reads = ["."]
 
-# Coverage keys and forbidden package names that are also directory names; the reference copies under
-# .raven are optional inputs.
+# Coverage keys and forbidden package names that are also directory names.
 [tasks."test:layout"]
 ignore = ["text", "window", "bench", "metal", "bridge", "gpu", "ime"]
-reads = [".raven/layout-reference"]
 
 # darwin_imports.py scans the whole tree.
 [tasks."verify:file-sheet"]
@@ -92,4 +90,12 @@ reads = ["."]
 
 # Mutation copies link the other top-level packages.
 [tasks."verify:text-panes"]
+reads = ["."]
+
+[tasks."verify:formal"]
+reads = ["."]
+# 38 minutes alone; about 137 on a machine with load 65.
+timeout_minutes = 180
+
+[tasks."verify:raven-output"]
 reads = ["."]

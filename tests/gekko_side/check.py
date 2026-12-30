@@ -15,6 +15,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 
 CONSUMER = "tests/gekko_side/consumer"
@@ -125,7 +126,7 @@ def main():
     modes = check_modes.modes()
     scratch = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], cwd=REPO, check=True,
                              text=True, capture_output=True, timeout=SECONDS).stdout.strip()
-    evidence_root = REPO / ".raven"
+    evidence_root = raven_output.home()
     evidence_root.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="gekko-side.", dir=evidence_root))
     print(f"evidence: {out}", flush=True)

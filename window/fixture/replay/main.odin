@@ -8,7 +8,7 @@ package main
 // copied into the implementation state.
 //
 // Build/run via the Raven runner:
-//   RAVEN_RUNNER=window/fixture/replay .raven/raven quint test \
+//   RAVEN_RUNNER=window/fixture/replay bin/raven quint test \
 //     window/fixture/scale.qnt safe 100 60 12345
 // Directed: --directed   Negative: --negative
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.

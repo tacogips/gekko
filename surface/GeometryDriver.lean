@@ -1,7 +1,7 @@
 /-
   Row emitter for the audited definitions in surface/Geometry.lean. check.py runs it with
   `lean -DwarningAsError=true --run surface/GeometryDriver.lean` after
-  `.raven/raven lean olean surface/Geometry.lean` published the audited module under
+  `bin/raven lean olean surface/Geometry.lean` published the audited module under
   RAVEN_LEAN_OLEAN (also LEAN_PATH). It prints nothing but keyed decision rows on stdout:
 
     ROW <kind> <k=v ...> | <out=v ...>

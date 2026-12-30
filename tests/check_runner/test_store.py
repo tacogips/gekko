@@ -149,7 +149,7 @@ class RealOdin(Case):
             subprocess.run(argv, cwd=directory, check=True, capture_output=True)
 
     def test_collection_sources_are_inputs(self):
-        for index, where in enumerate((self.project / "vendor/col", self.project / ".raven/col",
+        for index, where in enumerate((self.project / "vendor/col", self.project / "output/col",
                                        self.base / "outside/col")):
             name = f"app{index}"
             (where / "lib").mkdir(parents=True)

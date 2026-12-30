@@ -12,7 +12,7 @@ package main
 // transition with tracked zero-leak cleanup.
 //
 // Run via Raven:
-//   RAVEN_RUNNER=text/sweep/replay .raven/raven quint test text/sweep/sweep.qnt safe 100 60 12345
+//   RAVEN_RUNNER=text/sweep/replay bin/raven quint test text/sweep/sweep.qnt safe 100 60 12345
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "base:runtime"

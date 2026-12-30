@@ -69,6 +69,6 @@ and targeted mutations for premature renderer release and missing late
 completion. Run clean, mutated and restored builds with full logs. Only
 an intended assertion failure counts. Preserve timeouts and allocation
 failure controls. Print RETIREMENT_CONTROLS_OK on its own line only on
-success. Inspect .raven/window-retirement-verify.log on retries. Final
+success. Inspect "$(bin/raven home)/window-retirement-verify.log" on retries. Final
 Neon review covers all changes since 8fb9f78, including production use,
 lifetime proofs, evidence and missing obligations.

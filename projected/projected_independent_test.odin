@@ -2893,7 +2893,7 @@ test_ind_allocation_two_handle_isolation :: proc(t: ^testing.T) {
 }
 
 // ---- regression: attempt-6 verify abort (exit -6) --------------------------
-// The attempt-6 log (.raven/projected-pass-verify.log, exit -6) shows
+// The attempt-6 log ("$(bin/raven home)/projected-pass-verify.log", exit -6) shows
 // `newSharedTextureWithDescriptor: Requested storage mode is not allowed
 // for Shared Textures` aborting the whole test process before any test
 // reported. Both shareable fixtures then set .Shared storage. The fix
@@ -3121,7 +3121,7 @@ test_ind_replay_poll_obs_tamper :: proc(t: ^testing.T) {
 }
 
 // ---- regression: attempt-7 controls Lean mutation --------------------------
-// The attempt-7 verify log (.raven/projected-pass-verify.log) passes Lean,
+// The attempt-7 verify log ("$(bin/raven home)/projected-pass-verify.log") passes Lean,
 // Quint, deps.py, 58 unit tests in both modes, the consumer in both modes
 // and 100 replay traces; only controls.py fails. Its scratch #eval copy
 // kept the pinned `vector_values := by decide` theorem, so mutating a

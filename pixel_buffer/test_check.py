@@ -19,6 +19,13 @@ import check_native  # noqa: E402
 import gate_verdicts  # noqa: E402
 import region_evidence  # noqa: E402
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 PACKAGES = {"pixel_buffer/decisions": "gekko_pixel_buffer_decisions", "pixel_buffer": "gekko_pixel_buffer"}
 
 
@@ -82,7 +89,7 @@ class Inventory(unittest.TestCase):
     def readers(self, extra="", success=SUCCESS):
         """The verdict of each of the three ordinary readers on the same child output."""
         def parent_package():
-            with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as directory:
+            with tempfile.TemporaryDirectory(dir=check.raven_output.home()) as directory:
                 run, invoke = self.fake_run(directory, extra, success)
                 with patch.object(subprocess, "run", side_effect=invoke):
                     check.odin_test(run)
@@ -131,7 +138,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(printed, {line.split()[0] for line in BENCHMARK_LINES})
 
     def test_ordinary_run_selects_the_functional_tests(self):
-        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output.home()) as directory:
             run, invoke = self.fake_run(directory)
             with patch.object(subprocess, "run", side_effect=invoke) as called:
                 check.odin_test(run)
@@ -144,7 +151,7 @@ class Inventory(unittest.TestCase):
             self.assertNotIn("test_benchmark_", json.dumps([c.args[0] for c in called.call_args_list]))
 
     def test_benchmark_record_in_ordinary_output_is_refused(self):
-        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output.home()) as directory:
             run, invoke = self.fake_run(directory, "BENCH path=direct\n")
             with patch.object(subprocess, "run", side_effect=invoke), self.assertRaises(check.Fail):
                 check.odin_test(run)
@@ -166,7 +173,7 @@ class Inventory(unittest.TestCase):
                 region_evidence.audit("debug", text)
 
     def test_an_added_test_needs_no_number_edit(self):
-        with tempfile.TemporaryDirectory(dir=check.ROOT / ".raven") as directory:
+        with tempfile.TemporaryDirectory(dir=check.raven_output.home()) as directory:
             root = Path(directory)
             for package in PACKAGES:
                 shutil.copytree(check.ROOT / package, root / package, dirs_exist_ok=True,
@@ -184,7 +191,7 @@ class RandomTraces(unittest.TestCase):
     def test_requires_success_and_exact_count(self):
         for status, count in ((1, 100), (0, 99), (0, 101), (0, 100)):
             with self.subTest(status=status, count=count), tempfile.TemporaryDirectory(
-                dir=check.ROOT / ".raven", prefix="trace gate."
+                dir=check.raven_output.home(), prefix="trace gate."
             ) as directory:
                 art = Path(directory)
                 run = SimpleNamespace(art=art, env={}, log=lambda line: None, commands=[])

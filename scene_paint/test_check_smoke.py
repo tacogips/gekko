@@ -6,6 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 spec = importlib.util.spec_from_file_location('scene_check', Path(__file__).with_name('check.py'))
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
@@ -39,7 +46,7 @@ class TestLogBannerTests(unittest.TestCase):
         banner = '2026-12-21 01:38:34.065 consumer-debug[28393:53111387] Metal API Validation Enabled\n'
         success = 'Finished 1 test. The test was successful.\n'
         for diagnostic in ('', 'MTLDebug validation error\n'):
-            with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory(dir=Path('.raven').resolve()) as tmp:
+            with self.subTest(diagnostic=diagnostic), tempfile.TemporaryDirectory(dir=raven_output.home().resolve()) as tmp:
                 h = SimpleNamespace(evidence=Path(tmp), coverage={}, run=unittest.mock.Mock(
                     side_effect=[success, banner + 'CONSUMER ok checks=30\n' + diagnostic]))
                 (h.evidence / 'bin').mkdir()
@@ -80,7 +87,7 @@ class TestLogBannerTests(unittest.TestCase):
 
 class SmokeEvidenceTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir=Path('.raven').resolve())
+        self.tmp = tempfile.TemporaryDirectory(dir=raven_output.home().resolve())
         root = Path(self.tmp.name)
         (root / 'logs').mkdir()
         self.h = SimpleNamespace(evidence=root, counter=0, env={}, commands=[], note_index=lambda line: None)

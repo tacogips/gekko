@@ -12,6 +12,13 @@ from verify_pool import ROOT, audit_quint_output, require, run
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 SPEC = Path(__file__).with_name('two_pool.qnt').resolve()
 
 def isolated_work(prefix):
@@ -19,7 +26,7 @@ def isolated_work(prefix):
     import subprocess as _sp
     base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
     evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else raven_output.home()
     try:
         scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
     except OSError:
@@ -30,7 +37,7 @@ def isolated_work(prefix):
 
 
 def generate(work, log):
-    run(log, [ROOT / '.raven/raven', 'quint', 'check', SPEC])
+    run(log, [raven_output.RAVEN, 'quint', 'check', SPEC])
     directed = {'crossPoolTest': 18, 'independentRetirementTest': 14, 'peerInitRollbackTest': 15,
                 'peerImportRollbackTest': 16}
     files = []

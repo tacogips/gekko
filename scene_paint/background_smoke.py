@@ -15,8 +15,12 @@ from smoke_diagnostics import Diagnostics
 from smoke_handshake import HandshakeError, accept_hello, native_clock
 from smoke_protocol import Decoder, ProtocolError
 
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import raven_output
+
 OPEN = '/usr/bin/open'
-EVIDENCE = Path(__file__).resolve().parents[1] / '.raven'
 SOURCE = Path(__file__).with_name('smoke_supervisor.c')
 
 
@@ -248,8 +252,9 @@ def main():
         sys.exit('usage: background_smoke.py SMOKE EVIDENCE_DIRECTORY')
     executable = Path(sys.argv[1]).resolve(strict=True)
     root = Path(sys.argv[2]).resolve()
-    if not root.is_relative_to(EVIDENCE.resolve()) or root == EVIDENCE.resolve():
-        sys.exit('smoke evidence directory must be inside .raven')
+    home = raven_output.home()
+    if not root.is_relative_to(home) or root == home:
+        sys.exit('smoke evidence directory must be inside Raven home')
     root.mkdir(mode=0o700)
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, interrupt)

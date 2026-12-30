@@ -14,6 +14,13 @@ import check_modes  # noqa: E402
 sys.path.insert(0, str(ROOT / "pixel_buffer/region"))
 from check_traces import audit_quint_output, inspect_trace, require
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 SPEC = Path(__file__).with_name("pool.qnt")
 NAMES = ("parentTest", "retryTest", "discardTest", "submitTest", "rollbackTest",
          "capacityEpochTest", "acquireGateTest", "importFailuresTest", "epochExhaustionTest",
@@ -36,7 +43,7 @@ def check(work, log):
     require(tuple(m.group(1) for m in matches) == NAMES, "directed inventory changed")
     lengths = {m.group(1): source[m.end():matches[i+1].start() if i+1 < len(matches) else len(source)].count('.then(')
                for i, m in enumerate(matches)}
-    run(log, [ROOT / '.raven/raven', 'quint', 'check', SPEC])
+    run(log, [raven_output.RAVEN, 'quint', 'check', SPEC])
     files = {}
     for name in NAMES:
         output = run(log, ['quint', 'test', SPEC, '--backend', 'rust', '--seed', '41',
@@ -90,7 +97,7 @@ def check(work, log):
 if __name__ == '__main__':
     base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
     _evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-    _parent = Path(_evidence) if _evidence and Path(_evidence).is_dir() else ROOT / '.raven'
+    _parent = Path(_evidence) if _evidence and Path(_evidence).is_dir() else raven_output.home()
     try:
         _scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
     except OSError:
@@ -98,7 +105,7 @@ if __name__ == '__main__':
     with _scratch as scratch:
         os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch, MISE_JOBS='1')
         evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-        parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+        parent = Path(evidence) if evidence and Path(evidence).is_dir() else raven_output.home()
         work = Path(tempfile.mkdtemp(prefix='pass-pool.', dir=parent))
         print(work, flush=True)
         with (work / 'check.log').open('x') as log:

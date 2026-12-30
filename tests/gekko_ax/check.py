@@ -16,6 +16,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 import shared_build
 
@@ -178,7 +179,7 @@ def main():
     build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"],
                                 cwd=REPO, check=True, text=True, capture_output=True,
                                 timeout=shared_build.CHILD_SECONDS).stdout.strip()
-    output_root = REPO / ".raven"
+    output_root = raven_output.home()
     output_root.mkdir(exist_ok=True)
     evidence = Path(tempfile.mkdtemp(dir=output_root, prefix="gekko-ax-check."))
     print(f"Gekko AX evidence: {evidence}", flush=True)

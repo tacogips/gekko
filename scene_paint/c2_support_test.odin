@@ -8,7 +8,8 @@ package gekko_scene_paint
 // Fixture family are defined by fixture_test.odin.
 //
 // Evidence: each paired comparison saves both raw images and a JSON record under the
-// directory in SCENE_PAINT_EVIDENCE (default .raven/scene-paint-evidence.<ns>):
+// directory in SCENE_PAINT_EVIDENCE. The fallback is scene-paint-evidence.<ns> under
+// RAVEN_RUN_DIR, TMPDIR, or /tmp, in that order.
 //
 //   <test>.<tag>.<a_name>.bgra, <test>.<tag>.<b_name>.bgra, <test>.<tag>.json
 //
@@ -258,7 +259,13 @@ c2_evidence_dir :: proc() -> string {
 	d := os.get_env_alloc("SCENE_PAINT_EVIDENCE", context.allocator)
 	if len(d) == 0 {
 		delete(d)
-		d = fmt.aprintf(".raven/scene-paint-evidence.%d", i64(time.now()._nsec))
+		parent := os.get_env_alloc("RAVEN_RUN_DIR", context.allocator)
+		if len(parent) == 0 {
+			delete(parent)
+			parent = os.get_env_alloc("TMPDIR", context.allocator)
+		}
+		d = fmt.aprintf("%s/scene-paint-evidence.%d", parent if len(parent) > 0 else "/tmp", i64(time.now()._nsec))
+		delete(parent)
 	}
 	_ = os.make_directory_all(d)
 	ev_dir = d

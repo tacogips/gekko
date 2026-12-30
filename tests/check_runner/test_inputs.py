@@ -253,12 +253,25 @@ class Reuse(Case):
         self.commit(repo)
         self.expect(repo, ["command", "options", "python", "shell"])
 
+    def test_tool_directory_requires_a_producer(self):
+        tasks = (
+            '[tasks.build]\nrun = "cat bin/raven"\n'
+            '[tasks.with_tool]\ndepends = ["build"]\nrun = "cat bin/raven"\n'
+            '[tasks.without_tool]\nrun = "cat bin/raven"\n'
+        )
+        repo = self.repo(tasks, config='producers = ["build"]\ntools = ["bin"]\n',
+                         files={".gitignore": "/bin/\n"}, suite=["with_tool", "without_tool"])
+        (repo / "bin").mkdir()
+        (repo / "bin/raven").write_text("tool payload\n")
+        self.run_check(repo, "with_tool")
+        self.assertIn("a process was killed", self.run_check(repo, "without_tool", code=1))
+
     def producers(self):
         tasks = (f'[tasks.c]\nrun = "{self.mark("c")}"\n'
                  f'[tasks.p]\ndepends = ["c"]\nrun = "{self.mark("p")} && cat p.txt > /dev/null && '
-                 'true -out:.raven/demo"\n'
+                 'true -out:$out/demo"\n'
                  f'[tasks.d]\ndepends = ["p"]\nrun = "{self.mark("d")} && cat d.txt > /dev/null && '
-                 'true .raven/demo"\n')
+                 'true $out/demo"\n')
         repo = self.repo(tasks, config='producers = ["c"]\n', files={"p.txt": "1\n", "d.txt": "1\n"},
                          suite=["p", "d"])
         self.run_check(repo)

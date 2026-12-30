@@ -26,6 +26,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 ROOT = Path(__file__).resolve().parent.parent
 EXPECTED_VECTORS = [0, 384, 8388608, 0, 0, 0, 8192, 0, 3, 8, 0, 3, 3, 0, 4, 1]
 SCRATCH = None
@@ -189,10 +196,10 @@ def control_directed():
 
 
 def control_replay():
-    code, out = run('quint-simulate', [str(ROOT / '.raven' / 'raven'), 'quint', 'simulate',
+    code, out = run('quint-simulate', [str(raven_output.RAVEN), 'quint', 'simulate',
                                        'projected/lifetime.qnt', 'safe', '1', '60', '12345'])
     require(code == 0, 'quint simulate failed', out)
-    match = re.search(r'ITF directory (\S+)', out)
+    match = re.search(r'ITF directory (.+) \(seed \d+\)', out)
     require(match is not None, 'simulate printed no ITF directory', out)
     traces = sorted(Path(match.group(1)).glob('*.itf.json'))
     require(len(traces) == 1, f'simulate trace count {len(traces)}', out)

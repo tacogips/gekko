@@ -11,10 +11,10 @@ where that is acceptable.
 
 Gates, in order (each failure stops the run with the name of the gate and the log path):
 
-  tools        odin dev-2026-12, quint 0.35, lean, the local .raven/raven
+  tools        odin dev-2026-12, quint 0.35, lean, the local bin/raven
   hygiene      package closure checks (deps.py), no AppKit or Metal type in the public surface of
                window/resident.odin, no NSApplication run, Lean forbidden tokens, required theorems
-  lean         `.raven/raven lean prove` with its axiom audit, then the audited olean and
+  lean         `bin/raven lean prove` with its axiom audit, then the audited olean and
                `lean --run Eval.lean` on every trace
   quint        typecheck, `quint test --backend rust --out-itf` (directed runs with their own
                postconditions) and two seeded `quint run` random sets of the safe invariant
@@ -27,8 +27,8 @@ Gates, in order (each failure stops the run with the name of the gate and the lo
   controls     each negative control first passes its baseline, then the mutated copy must fail
                with the specific diagnostic
 
-Evidence: a unique `.raven/resident-window.XXXXXXXX` directory (logs, traces, binaries, manifest).
-`summary.log` there is published atomically as `.raven/resident-window-check.log` on every outcome.
+Evidence: a unique `resident-window.XXXXXXXX` directory under Raven home (logs, traces, binaries, manifest).
+`summary.log` there is published atomically as `resident-window-check.log` in Raven home on every outcome.
 Scratch space is a private run directory under the `scripts/odin_paths.py` build root (itself
 inside the evidence directory); only that run is removed. Every child runs in the foreground in its
 own process group with a timeout, and is reaped before the next one starts.
@@ -50,6 +50,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import owned_group  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTDIR = REPO / "tests" / "resident_window"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -136,19 +143,18 @@ class Harness:
         os.chdir(REPO)
         self.prior = None
         for name in ("resident-window-check.log", "resident-window-workflow.log"):
-            old = REPO / ".raven" / name
+            old = raven_output.home() / name
             if old.is_file():
                 # Retry discipline: read the previous outcome before replacing it.
                 text = old.read_text(errors="replace")
-                print(f"previous .raven/{name} (tail):", flush=True)
+                print(f"previous {old} (tail):", flush=True)
                 print("".join(text.splitlines(True)[-12:]), flush=True)
-        Path(".raven").mkdir(exist_ok=True)
-        self.run_dir = Path(tempfile.mkdtemp(prefix="resident-window.", dir=".raven")).resolve()
+        self.run_dir = raven_output.fresh("resident-window.")
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
@@ -236,9 +242,9 @@ class Harness:
         manifest = {"overall_exit": 0 if ok else 1, "error": error, "commands": self.commands,
                     "coverage": self.coverage, "notes": self.notes, "evidence": str(self.run_dir)}
         (self.run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1))
-        tmp = REPO / ".raven" / f"resident-window-check.log.{os.getpid()}"
+        tmp = raven_output.home() / f"resident-window-check.log.{os.getpid()}"
         shutil.copyfile(self.run_dir / "summary.log", tmp)
-        os.replace(tmp, REPO / ".raven" / "resident-window-check.log")
+        os.replace(tmp, raven_output.home() / "resident-window-check.log")
         return ok, error
 
 
@@ -313,9 +319,9 @@ def gate_tools(h):
     out, _ = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in out:
         raise Gate(f"Odin dev-2026-12 required, got {out.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: the coordinator must run `mise run build:raven` first")
+        raise Gate("missing bin/raven: the coordinator must run `mise run build:raven` first")
     q, _ = h.run("quint-version", ["quint", "--version"])
     lean_v, _ = h.run("lean-version", ["lean", "--version"])
     if not q.strip().startswith("0.35"):
@@ -513,7 +519,7 @@ def gate_lean(h):
     # Raven must not see an inherited LEAN_PATH; only the final `lean --run` gets the audited olean directory.
     clean = {k: v for k, v in h.env.items() if k != "LEAN_PATH"}
     env = dict(clean, RAVEN_LEAN_OLEAN=str(prove_olean))
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/resident_window/Contract.lean"], env=env)
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/resident_window/Contract.lean"], env=env)
     text = out + err
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
     if not m or int(m.group(2)) < len(REQUIRED_THEOREMS):
@@ -524,7 +530,7 @@ def gate_lean(h):
     olean = h.run_dir / "lean" / "olean"
     olean.mkdir()
     oenv = dict(clean, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".")
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "tests/resident_window/Contract.lean"], env=oenv)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "tests/resident_window/Contract.lean"], env=oenv)
     lenv = dict(oenv, LEAN_PATH=str(olean))
     if not (olean / "tests" / "resident_window" / "Contract.olean").is_file():
         raise Gate("the audited Contract.olean was not published")
@@ -672,7 +678,7 @@ def replay_inputs(h, traces):
 
 
 def mutated_itf(h, src, tag, edit=None, raw=None):
-    """A malformed copy of an ITF trace under .raven: `edit` changes the parsed document, `raw` the text."""
+    """A malformed copy of an ITF trace under Raven home: `edit` changes the parsed document, `raw` the text."""
     d = h.run_dir / "traces" / "neg"
     d.mkdir(exist_ok=True)
     dst = d / f"neg_{tag}.itf.json"
@@ -907,7 +913,7 @@ def gate_consumer(h):
 
 # ---- controls ---------------------------------------------------------------------------------------------
 
-STAGE_SKIP = {".git", ".raven", "_apalache-out", "vendor", "node_modules"}
+STAGE_SKIP = {".git", ".raven", "_apalache-out", "vendor", "node_modules", "bin"}
 
 
 def stage_copy(h, name):
@@ -924,9 +930,15 @@ def stage_copy(h, name):
         elif child.is_file():
             shutil.copy2(child, target)
     (dest / "vendor").symlink_to(REPO / "vendor")
-    (dest / ".raven").mkdir()
-    (dest / ".raven" / "raven").symlink_to(REPO / ".raven" / "raven")
+    (dest / "bin").mkdir()
+    (dest / "bin" / "raven").symlink_to(raven_output.RAVEN)
     return dest
+
+
+def stage_env(h, root, **extra):
+    """Trust the staged checkout's mise.toml for tool shims in the harness."""
+    trusted = [h.env.get("MISE_TRUSTED_CONFIG_PATHS", ""), str(root)]
+    return dict(h.env, MISE_TRUSTED_CONFIG_PATHS=os.pathsep.join(filter(None, trusted)), **extra)
 
 
 def mutate(root, rel, old, new):
@@ -1041,19 +1053,12 @@ def parse_from(rows, name):
 
 def control_lean(h):
     root = stage_copy(h, "lean-false")
-    env = dict({k: v for k, v in h.env.items() if k != "LEAN_PATH"},
-               RAVEN_BUILD_ROOT=str(h.run_dir / "control-raven-builds"),
-               MISE_TRUSTED_CONFIG_PATHS=os.pathsep.join(filter(None, [
-                   os.environ.get("MISE_TRUSTED_CONFIG_PATHS", ""), str(root)])),
-               RAVEN_LEAN_OLEAN=str(h.run_dir / "controls" / "lean-false-olean-base"))
-    # The staged directory is a checkout in its own right; prepare its Raven output
-    # under this run instead of using stage_copy's local executable directory.
-    (root / ".raven" / "raven").unlink()
-    (root / ".raven").rmdir()
-    h.run("control-lean-prepare", [REPO / ".raven" / "raven", "builds", "prepare"], env=env, cwd=root)
-    (root / ".raven" / "raven").symlink_to(REPO / ".raven" / "raven")
+    env = stage_env(h, root,
+                    RAVEN_BUILD_ROOT=str(h.run_dir / "control-raven-builds"),
+                    RAVEN_LEAN_OLEAN=str(h.run_dir / "controls" / "lean-false-olean-base"))
+    env.pop("LEAN_PATH", None)
     Path(env["RAVEN_LEAN_OLEAN"]).mkdir()
-    h.run("control-lean-baseline", [".raven/raven", "lean", "prove", "tests/resident_window/Contract.lean"],
+    h.run("control-lean-baseline", ["bin/raven", "lean", "prove", "tests/resident_window/Contract.lean"],
           env=env, cwd=root)
     # Falsify the conclusion of an EXISTING named theorem of Contract.lean: the terminal quit path ends with
     # three delivered Ended notifications, not four.
@@ -1076,7 +1081,7 @@ def control_lean(h):
         raise Gate("control lean: the edit did not change Contract.lean")
     env2 = dict(env, RAVEN_LEAN_OLEAN=str(h.run_dir / "controls" / "lean-false-olean-bad"))
     Path(env2["RAVEN_LEAN_OLEAN"]).mkdir()
-    out, err = h.run("control-lean-false", [".raven/raven", "lean", "prove", "tests/resident_window/Contract.lean"],
+    out, err = h.run("control-lean-false", ["bin/raven", "lean", "prove", "tests/resident_window/Contract.lean"],
                      env=env2, cwd=root, expect_fail=True)
     diagnostic = out + err
     errors = re.findall(r"Contract\.lean:(\d+):\d+: error:", diagnostic)
@@ -1141,7 +1146,7 @@ def control_held_window(h):
            '	check(a, witness_attach(nw, .Window), "witness NSWindow")\n	hold_object(nw)\n')
     bad = fresh(h.run_dir / "bin" / "control-held-window")
     h.run("control-held-window-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug", "-o:none",
-                                        HIDDEN_DEFINE, f"-out:{bad}"], cwd=root)
+                                        HIDDEN_DEFINE, f"-out:{bad}"], env=stage_env(h, root), cwd=root)
     env = dict(h.env, MTL_DEBUG_LAYER="1", METAL_DEVICE_WRAPPER_TYPE="1", MTL_SHADER_VALIDATION="1")
     out, err = h.run("control-held-window", [bad, "--scenario", "reopen"], env=env, timeout=HELD_TIMEOUT,
                      expect_fail=True)
@@ -1156,7 +1161,7 @@ def control_consumer_memory(h):
     root = stage_copy(h, "consumer-leak")
     exe = fresh(h.run_dir / "bin" / "control-consumer-base")
     h.run("control-consumer-leak-baseline-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug",
-                                                    "-o:none", f"-out:{exe}"], cwd=root)
+                                                    "-o:none", f"-out:{exe}"], env=stage_env(h, root), cwd=root)
     env = dict(h.env, MTL_DEBUG_LAYER="1")
     out, err = h.run("control-consumer-leak-baseline", [exe, "--scenario", "idle_quit"], env=env, timeout=NATIVE_TIMEOUT)
     check_consumer_output(out, err, "idle_quit")
@@ -1164,7 +1169,7 @@ def control_consumer_memory(h):
            "	ok := scenario_run(s)\n	_ = new(int)\n")
     bad = fresh(h.run_dir / "bin" / "control-consumer-leak")
     h.run("control-consumer-leak-build", ["odin", "build", "tests/resident_window/consumer", "-vet", "-debug", "-o:none",
-                                          f"-out:{bad}"], cwd=root)
+                                          f"-out:{bad}"], env=stage_env(h, root), cwd=root)
     out, err = h.run("control-consumer-leak", [bad, "--scenario", "idle_quit"], env=env, timeout=NATIVE_TIMEOUT,
                      expect_fail=True)
     if "memory error" not in out + err:
@@ -1300,7 +1305,7 @@ def main():
             if error:
                 print(f"FAIL: {error}", file=sys.stderr)
             print(f"evidence: {h.run_dir}")
-            print(f"summary: {REPO / '.raven' / 'resident-window-check.log'}")
+            print(f"summary: {raven_output.home() / 'resident-window-check.log'}")
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 

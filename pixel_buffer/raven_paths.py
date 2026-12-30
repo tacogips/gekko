@@ -1,14 +1,11 @@
-"""Allow the checkout's Raven alias, never aliases inside an evidence run."""
+"""Validate paths inside the checkout's Raven output directory."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "vendor/raven/cli"))
-try:
-    from build_paths import active_home
-finally:
-    sys.path.pop(0)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from raven_output import _home as active_home
 
 
 def project_tool(name):
@@ -25,23 +22,15 @@ def evidence_path(project, value):
     if not path.is_absolute() or any(p in ("", ".", "..") for p in value.split("/")[1:]):
         raise ValueError("evidence path must be absolute without dot components")
     project = project.resolve(strict=True)
-    local = project / ".raven"
     home = active_home(project)
-    # Reject a checkout alias retargeted since active_home selected the run.
-    bases = (home,)
-    if local.is_symlink() or local.exists():
-        if not local.is_dir() or not local.samefile(home):
-            raise ValueError("Raven home mismatch")
-        bases = (local, home)
-    for base in bases:
-        if path.is_relative_to(base) and path != base:
-            current = home
-            for part in path.relative_to(base).parts:
-                current = current / part
-                if current.is_symlink():
-                    raise ValueError("symlink component in evidence path")
-            return current
-    raise ValueError("evidence must be strictly under checkout .raven")
+    if not path.is_relative_to(home) or path == home:
+        raise ValueError("evidence must be strictly under Raven home")
+    current = home
+    for part in path.relative_to(home).parts:
+        current /= part
+        if current.is_symlink():
+            raise ValueError("symlink component in evidence path")
+    return current
 
 def benchmark_path(project, value):
     path = evidence_path(project, value)

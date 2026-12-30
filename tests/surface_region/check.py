@@ -16,6 +16,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 import shared_build
 
@@ -123,7 +124,7 @@ class Check:
         if not lean.is_file():
             raise gate_verdicts.Reject("the pinned Lean compiler is missing")
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean), RAVEN_TOOL_LEAN=str(lean))
-        raven = REPO / ".raven/raven"
+        raven = raven_output.RAVEN
         proof = self.run("lean-prove", [raven, "lean", "prove", PROOF], env=env)
         if not re.search(r"(?m)^axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", proof):
             raise gate_verdicts.Reject("missing Lean axiom audit with theorems")
@@ -200,7 +201,7 @@ def main():
     build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], cwd=REPO,
                                 check=True, text=True, capture_output=True,
                                 timeout=shared_build.CHILD_SECONDS).stdout.strip()
-    output_root = REPO / ".raven"
+    output_root = raven_output.home()
     output_root.mkdir(exist_ok=True)
     evidence = Path(tempfile.mkdtemp(dir=output_root, prefix="surface-region-check."))
     print(f"Surface region evidence: {evidence}", flush=True)

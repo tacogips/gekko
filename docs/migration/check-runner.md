@@ -18,7 +18,7 @@ python3 -B scripts/check_runner.py inputs verify:popup    # the derived inputs o
 
 `mise run test` is unchanged and is the plain path without reuse. Exit status: 0 all passed or
 reused; 1 a task failed, timed out, was blocked or stopped; 2 bad arguments, config or task
-definition; 128+n stopped by signal n. Logs and `summary.json` are in `.raven/check-runner/<run>/`.
+definition; 128+n stopped by signal n. Logs and `summary.json` are in `check-runner/<run>/` below the Odin build directory.
 
 ## Behaviour
 
@@ -108,7 +108,7 @@ is not scanned.
 * `mise.toml`, `.gitmodules` and `.git` are readable by every task. A script that reads the first two
   without naming them is not noticed, nor is a Git call built at run time or written as a shell
   string inside Python with another subcommand (`"git log"`).
-* Outside the checkout, only tool versions and the macOS build are inputs. `.raven` holds outputs;
+* Outside the checkout, only tool versions and the macOS build are inputs. Raven's build directory holds outputs;
   list a kept file in `reads`.
 * The checkout path and `HOME` are not in the key.
 * If the runner and a supervisor are both killed with `kill -9` before cleanup, the task's processes
@@ -170,5 +170,12 @@ check needs focus. The other `extra` tasks were not run.
 
 ## Verification
 
-`mise run verify:check-runner`: the lock model `tests/check_runner/locks.qnt` (`safe`, `progress`,
-and a control that must be violated), 44 tests on small repositories and with the real compiler, and 14 mutation controls.
+Raven exhaustively checks `safe` and `progress` in `tests/check_runner/locks.qnt`
+through `mise run verify:formal`. Run `mise run verify:check-runner` for the
+lock model's refutation control, 45 tests on small repositories and with the
+real compiler, and 15 mutation controls.
+
+The runner allows reads from configured tool directories such as `bin` when a
+task produces those tools or depends on a producer. Layout reference archives in Raven's output directory
+are verified against their recorded digests when the layout task runs. The
+runner cannot detect when a reference copy appears outside the checkout.

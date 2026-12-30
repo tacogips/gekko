@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "models": {
+    "ime/multiline.qnt": {"verify": ["safe"]},
+    "layout/directed.qnt": {"verify": ["safe"]},
+    "pasteboard/pasteboard.qnt": {"verify": ["safe"]},
+    "popup/owner.qnt": {"refute": ["noChoice", "noNested", "noKeep", "noPassive"]},
+    "scene_paint/painter.qnt": {"samples": 100},
+    "tests/accessibility/Press.qnt": {"verify": ["safe"]},
+    "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
+    "text/sweep/sweep.qnt": {"verify": ["safe"]},
+    "ui/scene.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 1945 states."}},
+    "window/capture/lifecycle.qnt": {"verify": ["safe"], "engine": {"name": "tlc", "reason": "Veil reached the three-minute limit; TLC visits all 3832 states."}},
+    "window/fixture/scale.qnt": {"verify": ["safe"]}
+  },
+  "replays": {
+    "atlas/replay": {"models": ["atlas/lifecycle.qnt"], "flags": ["-define:ATLAS_TEST_HOOKS=true"]},
+    "ime/multiline_replay": {"models": ["ime/multiline.qnt"]},
+    "layout/replay": {"models": ["layout/directed.qnt", "layout/random.qnt"]},
+    "pixel_buffer/pass/lifetime/pool_replay": {"models": ["pixel_buffer/pass/lifetime/pool.qnt"]},
+    "pixel_buffer/pass/lifetime/replay": {"models": ["pixel_buffer/pass/lifetime/scope.qnt"]},
+    "pixel_buffer/replay": {"models": ["pixel_buffer/lifecycle.qnt"]},
+    "quad_store/replay": {"models": ["quad_store/lifecycle.qnt"], "flags": ["-define:QUAD_STORE_TEST_HOOKS=true"]},
+    "scene_paint/replay": {"models": ["scene_paint/painter.qnt"], "flags": ["-define:SCENE_PAINT_TEST_HOOKS=true"]},
+    "surface/replay": {"models": ["surface/producer.qnt"], "flags": ["-define:SURFACE_TEST_HOOKS=true"]},
+    "tests/unattended_window/replay": {"models": ["tests/unattended_window/lifecycle.qnt"], "flags": ["-define:WINDOW_UNATTENDED_MODEL=true"]}
+  },
+  "skip": {
+    "accessibility/replay": "It takes a random and a directed trace directory. tests/accessibility/verify_press.sh runs it.",
+    "pasteboard/replay": "It compiles only in the staged copy that pasteboard/check.py makes, so that the user's pasteboard is never touched. test:pasteboard replays the traces there."
+  }
+}

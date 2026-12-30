@@ -16,7 +16,7 @@ def isolated_work(prefix):
     import subprocess as _sp
     base = _sp.check_output([sys.executable, '-B', 'scripts/odin_paths.py'], cwd=ROOT, text=True).strip()
     evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else raven_output.home()
     try:
         scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
     except OSError:
@@ -26,6 +26,13 @@ def isolated_work(prefix):
 
 sys.path.insert(0, str(ROOT / "pixel_buffer/region"))
 from check_traces import RAVEN, audit_quint_output, require, run
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 
 SPEC = Path(__file__).with_name("scope.qnt").resolve()
 DIRECTED = {"failureTest": 10, "borrowTest": 22, "rendererDamageTest": 15,

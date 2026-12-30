@@ -2,7 +2,7 @@
 package main
 
 // Runnable AppKit + Metal quad demo on the reusable window session. Building never opens a
-// window; run the binary explicitly (.raven/metal-demo). The window package owns the native
+// window; run the binary explicitly ("$(bin/raven home)/metal-demo"). The window package owns the native
 // shell, submission and GPU drain; the demo only builds quads.
 //
 // `--smoke` runs unattended: render and present, observe a completed GPU submission,

@@ -66,6 +66,6 @@ directed Quint witnesses, a corrupted replay rejected at the intended
 field and a pixel oracle negative control. Require the original case to
 pass, identify the exact mismatch under one targeted mutation, restore and
 rerun. Keep complete logs and print PROJECTED_CONTROLS_OK only on success.
-Read .raven/projected-pass-verify.log on retries. Neon checks actual
+Read "$(bin/raven home)/projected-pass-verify.log" on retries. Neon checks actual
 commands, evidence and all failure paths before explicit approval. Use
 relative paths in committed reports. Keep review findings until addressed.

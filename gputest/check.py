@@ -4,7 +4,7 @@
     python3 -B gputest/check.py
 
 Fails closed. Every command runs in the foreground, to termination, with its argv, environment
-overrides, exit status and complete log path recorded under a fresh .raven/gputest-* directory.
+overrides, exit status and complete log path recorded under a fresh `gputest-*` directory under Raven home.
 Negative controls run only after a fully clean baseline. A control whose mutated copy does not
 compile is a failure, never a kill, and baseline binaries are hash-verified across all controls.
 
@@ -26,6 +26,13 @@ import time
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 SEED = int(os.environ.get("GPUTEST_SEED", "47"))
 OPTS = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
@@ -98,7 +105,7 @@ def sha256(path):
 
 class Run:
     def __init__(self):
-        raven = ROOT / ".raven"
+        raven = raven_output.home()
         raven.mkdir(exist_ok=True)
         self.art = Path(tempfile.mkdtemp(prefix="gputest-", dir=raven)).resolve()
         # Probe binaries embed source paths. Their directory name must not mention the package
@@ -143,7 +150,7 @@ def run_cmd(run, name, argv, env=None, timeout=900, expect_nonzero=False, expect
 def require_root():
     need = ["AGENTS.md", "gputest/design.md", "gputest/Readback.lean", "gputest/lifecycle.qnt",
             "gputest/consumer/main.odin", "gputest/replay/main.odin", "gputest/vectors/main.odin",
-            ".raven/raven", "scripts/odin_paths.py", DEPS]
+            "bin/raven", "scripts/odin_paths.py", DEPS]
     missing = [n for n in need if not (ROOT / n).exists()]
     if missing:
         print("missing prerequisites (run from the Gekko root after mise run build:raven):", missing)
@@ -157,7 +164,7 @@ def versions(run):
     out = {}
     for label, argv in (("odin", ODIN + ["version"]), ("lean", ["mise", "exec", "--", "lean", "--version"]),
                         ("quint", ["mise", "exec", "--", "quint", "--version"]),
-                        ("raven", [".raven/raven", "--help"])):
+                        ("raven", ["bin/raven", "--help"])):
         code, text, _ = run_cmd(run, f"version-{label}", argv, timeout=120)
         out[label] = text.strip().splitlines()[0] if text.strip() else "UNAVAILABLE"
     return out
@@ -571,7 +578,7 @@ def check_lean(run):
     olean.mkdir()
     env = {"RAVEN_LEAN_OLEAN": str(olean)}
     digest = sha256(ROOT / "gputest/Readback.lean")
-    code, text, _ = run_cmd(run, "lean-prove", [".raven/raven", "lean", "prove", "gputest/Readback.lean"],
+    code, text, _ = run_cmd(run, "lean-prove", ["bin/raven", "lean", "prove", "gputest/Readback.lean"],
                             env=env, timeout=1800)
     if code != 0:
         return None
@@ -683,7 +690,7 @@ def load_states(path):
 
 def run_quint(run):
     spec = "gputest/lifecycle.qnt"
-    code, _, _ = run_cmd(run, "quint-check", [".raven/raven", "quint", "check", spec])
+    code, _, _ = run_cmd(run, "quint-check", ["bin/raven", "quint", "check", spec])
     if code != 0:
         return None
     qdir = run.art / "quint"
@@ -727,8 +734,8 @@ def run_quint(run):
     for op in NEW_OPS:
         if not rcov[op]:
             fail(f"random traces never exercised the new operation {op}")
-    # Other tasks write their own .raven/traces*, so take the directory this simulate reports.
-    code, text, log = run_cmd(run, "quint-simulate", [".raven/raven", "quint", "simulate", spec, "safe", "100", "50", str(SEED)],
+    # Other tasks write their own trace directories under Raven home, so take the directory this simulate reports.
+    code, text, log = run_cmd(run, "quint-simulate", ["bin/raven", "quint", "simulate", spec, "safe", "100", "50", str(SEED)],
                               timeout=1800)
     if code == 0:
         reported = re.findall(rf"^ITF directory (.+) \(seed {SEED}\)$", text, re.M)

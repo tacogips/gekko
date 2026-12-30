@@ -5,7 +5,6 @@ from pathlib import Path
 import re
 import signal
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -14,11 +13,20 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 os.chdir(ROOT)
 
 
-def capture_selections(run, env, names, binary='.raven/window-capture-layout'):
+def capture_selections(run, env, names, binary=None):
     """One window test binary; each capture test then runs alone in its own process."""
+    if binary is None:
+        binary = str(raven_output.home() / 'window-capture-layout')
     run('capture-test-build', ['odin', 'build', 'window', '-vet', '-o:none', '-build-mode:test',
                                '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
                                '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:' + binary], env=env)
@@ -29,14 +37,14 @@ def capture_selections(run, env, names, binary='.raven/window-capture-layout'):
 
 def witness_tests(run, env):
     """The witness predicate of the consumer, with its own binary."""
-    run('witness-test', ['odin', 'test', 'tests/window_capture', '-vet',
+    run('witness-test', ['odin', 'test', 'tests/window_capture', '-vet', '-o:none',
                          '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_THREADS=1',
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
-                         '-out:.raven/window-capture-witness-tests'], env=env)
+                         '-out:' + str(raven_output.home() / 'window-capture-witness-tests')], env=env)
 
 
 def main():
-    evidence = Path('.raven')
+    evidence = raven_output.home()
     log = evidence / 'window-capture-gate.log'
     scratch = None
     result = 1
@@ -103,11 +111,11 @@ def main():
             run('package-closure', closure, env=env)
             run('package-closure-negative-control', closure + ['--forbid', 'metal'],
                 env=env, expect_failure=True)
-            run('window-test-build', ['odin', 'build', 'window', '-vet', '-build-mode:test',
-                                      '-out:.raven/window-tests'], env=env)
-            run('consumer-build', ['odin', 'build', 'tests/window_capture', '-vet',
+            run('window-test-build', ['odin', 'build', 'window', '-vet', '-o:none', '-build-mode:test',
+                                      '-out:' + str(raven_output.home() / 'window-tests')], env=env)
+            run('consumer-build', ['odin', 'build', 'tests/window_capture', '-vet', '-o:none',
                                    '-define:CAPTURE_NATIVE_TEST_HOOKS=true',
-                                   '-out:.raven/window-capture-probe'], env=env)
+                                   '-out:' + str(raven_output.home() / 'window-capture-probe')], env=env)
             witness_tests(run, env)
             names = []
             for source in sorted(Path('window').glob('capture*_test.odin')):
@@ -115,15 +123,9 @@ def main():
             if not names or 'capture_replay_publication_and_identity' not in names:
                 raise RuntimeError('capture tests or replay witness missing')
             capture_selections(run, env, names)
-            run('lean', ['.raven/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
-            run('quint-check', ['.raven/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
-            with socket.socket() as listener:
-                listener.bind(('127.0.0.1', 0))
-                port = listener.getsockname()[1]
+            run('lean', ['bin/raven', 'lean', 'prove', 'window/capture/proofs/Capture.lean'], env=env)
+            run('quint-check', ['bin/raven', 'quint', 'check', 'window/capture/lifecycle.qnt'], env=env)
             model = str(ROOT / 'window/capture/lifecycle.qnt')
-            run('quint-verify', [str(ROOT / '.raven/raven'), 'quint', 'verify', model,
-                                 '--backend', 'tlc', '--max-steps', '10', '--invariant', 'safe',
-                                 '--server-endpoint', f'localhost:{port}'], env=env)
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
             declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)
@@ -131,9 +133,9 @@ def main():
                 raise RuntimeError('Quint witnesses and replay inventory differ')
             for name in witnesses:
                 run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env)
-            run('consumer', ['.raven/window-capture-probe'], timeout=30, env=env)
-            run('consumer-disabled', ['.raven/window-capture-probe', '--disabled'], timeout=30, env=env)
-            run('consumer-unread', ['.raven/window-capture-probe', '--unread'], timeout=30, env=env)
+            run('consumer', [str(raven_output.home() / 'window-capture-probe')], timeout=30, env=env)
+            run('consumer-disabled', [str(raven_output.home() / 'window-capture-probe'), '--disabled'], timeout=30, env=env)
+            run('consumer-unread', [str(raven_output.home() / 'window-capture-probe'), '--unread'], timeout=30, env=env)
             result = 0
         except KeyboardInterrupt:
             result = 130

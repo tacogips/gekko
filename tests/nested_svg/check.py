@@ -16,6 +16,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 import shared_build
 
@@ -99,7 +100,7 @@ class Check:
         olean.mkdir()
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
         proof = f"{MARKUP}/Expansion.lean"
-        raven = REPO / ".raven/raven"
+        raven = raven_output.RAVEN
         result = self.run("lean-prove", [raven, "lean", "prove", proof], env=env)
         if not re.search(r"axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", result):
             raise gate_verdicts.Reject("missing Lean axiom audit")
@@ -181,7 +182,7 @@ def main():
         raise gate_verdicts.Reject("AppKit checks require macOS")
     build_root = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"],
                                          cwd=REPO, text=True, timeout=shared_build.CHILD_SECONDS).strip()
-    evidence = Path(tempfile.mkdtemp(dir=REPO / ".raven", prefix="nested-svg-check."))
+    evidence = Path(tempfile.mkdtemp(dir=raven_output.home(), prefix="nested-svg-check."))
     print(f"Nested SVG evidence: {evidence}", flush=True)
     failure = None
     status = 1

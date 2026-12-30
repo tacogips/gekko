@@ -10,7 +10,7 @@ import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
 import check_modes  # noqa: E402
 
-RAVEN = '.raven/raven'
+RAVEN = 'bin/raven'
 MODEL = 'ime/multiline.qnt'
 OUT = Path(os.environ['RAVEN_RUN_DIR'])
 

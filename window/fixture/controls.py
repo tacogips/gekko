@@ -209,7 +209,6 @@ def main():
     shutil.copytree(ROOT / PKG, tree / PKG,
                     ignore=shutil.ignore_patterns("__pycache__", "*.o", "*.log"))
     (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
-    (tree / ".raven").mkdir()
     lean = pinned_tool("lean")
     note(f"pinned lean: {lean}")
     rc, lean_out = run("lean-vectors", [lean, "--run", "window/fixture/proofs/Fixture.lean"], cwd=tree)

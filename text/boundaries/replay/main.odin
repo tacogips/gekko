@@ -10,9 +10,9 @@ package main
 // block count) after init and every transition.
 //
 // Build/run:
-//   RAVEN_RUNNER=text/boundaries/replay .raven/raven quint test text/boundaries/boundary.qnt safe 100 60 12345
+//   RAVEN_RUNNER=text/boundaries/replay bin/raven quint test text/boundaries/boundary.qnt safe 100 60 12345
 // Direct:
-//   odin build text/boundaries/replay -vet -out:.raven/boundaries-replay && .raven/boundaries-replay TRACE...
+//   odin build text/boundaries/replay -vet -out:"$(bin/raven home)/boundaries-replay" && "$(bin/raven home)/boundaries-replay" TRACE...
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "base:runtime"

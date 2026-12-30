@@ -9,8 +9,8 @@ package main
 // columns; matches() compares observed values against every column on every
 // row, including init.
 //
-// Build/run: RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe N S SEED
-// Direct:    odin build ui/replay -out:.raven/ui_replay && .raven/ui_replay TRACE...
+// Build/run: RAVEN_RUNNER=ui/replay bin/raven quint test ui/scene.qnt safe N S SEED
+// Direct:    odin build ui/replay -out:"$(bin/raven home)/ui_replay" && "$(bin/raven home)/ui_replay" TRACE...
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "core:fmt"

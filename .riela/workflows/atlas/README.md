@@ -14,4 +14,4 @@ python3 -B ../emaki/scripts/riela_terra.py atlas
 
 Astra designs. Neon reviews the design and the final implementation.
 The implementation and test steps use Muse Ember 1.1. Check the latest
-command output in `.raven/atlas-check.log` and the final approval.
+command output in `"$(bin/raven home)/atlas-check.log"` and the final approval.

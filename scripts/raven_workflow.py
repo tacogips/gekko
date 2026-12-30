@@ -5,6 +5,8 @@ import stat
 from pathlib import Path
 import subprocess
 
+import raven_output
+
 
 def prepare_raven(timeout=6500):
     env = dict(os.environ, MISE_JOBS="1")
@@ -17,18 +19,7 @@ def prepare_raven(timeout=6500):
 
 
 def active_home():
-    env = dict(os.environ, MISE_JOBS="1")
-    home = subprocess.run([".raven/raven", "home"], env=env, capture_output=True,
-                          text=True, timeout=30)
-    lines = (home.stdout or "").splitlines()
-    if home.returncode or len(lines) != 1 or not Path(lines[0]).is_absolute():
-        raise ValueError(home.stderr or "invalid Raven home")
-    base = Path(lines[0]).resolve(strict=True)
-    if not base.is_dir():
-        raise ValueError("Raven home is not a directory")
-    if not base.samefile(".raven"):
-        raise ValueError("Raven home mismatch")
-    return base
+    return raven_output.home()
 
 
 def scratch_run():

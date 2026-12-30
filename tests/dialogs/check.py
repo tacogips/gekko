@@ -9,13 +9,13 @@ Run from the repository root, in the foreground, through mise so the pinned tool
 
 Gates, in order (missing evidence is a failure, never a skip):
 
-  tools         odin dev-2026-12, quint, lean and the local .raven/raven
+  tools         odin dev-2026-12, quint, lean and the local bin/raven
   hygiene       production dependency closure, forbidden imports and tokens, public surface
   state tests   `odin test tests/dialogs/state`, each selected mode, bad memory fatal
   production    the demo builds without the test define: no fixture symbol in the binary, a consumer
                 naming a hook fails to compile without the define and compiles with it
   demo          `--smoke` of the external consumer (no dialog is presented)
-  Lean          `.raven/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
+  Lean          `bin/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
                 a seeded random corpus
   replay        the Odin driver of the production transitions prints the same lines as Lean, checked
                 and speed, with coverage of every operation and result
@@ -27,7 +27,7 @@ Gates, in order (missing evidence is a failure, never a skip):
                 must each fail for the intended reason alone (scripts/gate_verdicts.py)
 
 Evidence (argv, exit status, timeout and complete log of every child) lives in a unique
-`.raven/dialogs.XXXXXXXX` directory; `summary.log` there is published as `.raven/dialogs-check.log`
+`dialogs.XXXXXXXX` directory under Raven home; `summary.log` there is published as `dialogs-check.log` in Raven home
 on every outcome. Scratch space is a private run directory under the scripts/odin_paths.py build root,
 itself inside the evidence directory. Nothing is deleted here; the coordinator owns cleanup.
 """
@@ -49,6 +49,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTS = REPO / "tests" / "dialogs"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -92,17 +99,7 @@ class Gate(Exception):
     pass
 
 
-def rel_to_repo(path):
-    """Checkout-relative path; .raven may be a symlink to an external build directory."""
-    path = Path(path)
-    if not path.is_absolute():
-        return path
-    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
-        try:
-            return prefix / path.relative_to(base)
-        except ValueError:
-            continue
-    raise Gate(f"path outside the checkout and .raven: {path.name}")
+rel_to_repo = raven_output.within
 
 
 def sha256(path):
@@ -118,8 +115,7 @@ def itf_int(v):
 class Harness:
     def __init__(self):
         os.chdir(REPO)
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="dialogs.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("dialogs.")
         self.logs = self.evidence / "logs"
         self.logs.mkdir()
         self.summary = []
@@ -128,12 +124,12 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
-        if not (REPO / ".raven" / "raven").is_file():
-            raise Gate("missing .raven/raven (run mise run build:raven)")
+        if not (raven_output.RAVEN).is_file():
+            raise Gate("missing bin/raven (run mise run build:raven)")
         build_root = self.evidence / "build-root"
         build_root.mkdir()
         path_env = dict(os.environ, ODIN_BUILD_ROOT=str(build_root))
@@ -332,7 +328,7 @@ def gate_lean_and_replay(h):
     corpus.write_text((TESTS / "vectors.txt").read_text() + random_corpus(RANDOM_SEED))
     source, evalsrc = TESTS / "Contract.lean", TESTS / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/dialogs/Contract.lean"])
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/dialogs/Contract.lean"])
     text = out + err
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
     n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
@@ -342,7 +338,7 @@ def gate_lean_and_replay(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "tests/dialogs/Contract.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "tests/dialogs/Contract.lean"], env=env)
     if not (olean / "tests" / "dialogs" / "Contract.olean").is_file():
         raise Gate("the audited tests/dialogs/Contract.olean was not published")
     raw = lean_dir / "lean.txt"
@@ -446,7 +442,7 @@ def gate_controls(h, corpus, lean_lines, itf_file):
                                                  "enter m true v k c = (m, 2)",
                                                  "enter m true v k c = (m, 3)")
     bad.write_text(mutated_lean)
-    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
+    out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(bad))],
                      expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "nested_rejected")
     # a mutated production decision: nested entry no longer refused
@@ -484,10 +480,10 @@ def finish(h, status, error=None, name="dialogs-check"):
     h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
     text = "\n".join(h.summary) + "\n"
     (h.evidence / "summary.log").write_text(text)
-    tmp = REPO / ".raven" / f"{name}.log.tmp"
+    tmp = raven_output.home() / f"{name}.log.tmp"
     tmp.write_text(text)
-    os.replace(tmp, REPO / ".raven" / f"{name}.log")
-    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/{name}.log")
+    os.replace(tmp, raven_output.home() / f"{name}.log")
+    print(("PASS" if status == "PASS" else "FAIL") + f" evidence={h.evidence} log={raven_output.home() / (name + '.log')}")
 
 
 def main(argv=()):

@@ -13,10 +13,10 @@ Gates, in order (every one must pass, a missing check is a failure):
   odin test (oracle + real Metal readback), replay of every directed and random trace;
   dependency closure (deps.py, -export-dependencies, otool -L, reverse edges, private and
   disabled-hook compile failures); a passing unmodified baseline and then the targeted
-  negative controls on private copies under .raven.
+  negative controls on private copies under Raven home.
 
 Evidence (complete logs, binaries, oracle rows, ITF traces, mutation copies, manifest.json) stays
-in a unique `.raven/surface-check.<id>/` directory printed at the start and again at the end,
+in a unique `surface-check.<id>` directory under Raven home printed at the start and again at the end,
 including on failure. Scratch space lives under `$ODIN_BUILD_ROOT/<checkout>-<hash>/run.*` and
 only that run directory is removed on exit. Nothing here writes to git or edits sources: every
 mutation is applied to a private copy.
@@ -39,6 +39,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 PKG_NAME = "gekko_surface"
@@ -115,7 +122,7 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
@@ -124,8 +131,7 @@ class Harness:
         ).stdout.strip()
         if not scratch_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="surface-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("surface-check.")
         Path(scratch_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=scratch_root)).resolve()
         self.env = dict(
@@ -365,9 +371,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
         raise Gate("missing pinned vendor/raven sources")
     versions = {"odin": version.strip()}
@@ -383,12 +389,12 @@ def gate_proof(h):
     source = REPO / "surface/Geometry.lean"
     digest = sha256(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "surface/Geometry.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "surface/Geometry.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
     h.coverage["lean_theorems"] = int(m.group(2))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "surface/Geometry.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "surface/Geometry.lean"], env=env)
     if not (olean / "surface" / "Geometry.olean").is_file():
         raise Gate("the audited surface/Geometry.olean was not published")
     oracle = lean_dir / "oracle.txt"
@@ -422,7 +428,7 @@ def check_oracle_shape(oracle):
 
 def gate_quint(h):
     spec = "surface/producer.qnt"
-    h.run("quint-check", [".raven/raven", "quint", "check", spec])
+    h.run("quint-check", ["bin/raven", "quint", "check", spec])
     qdir = h.evidence / "quint"
     # Directed witnesses: one named ITF trace per `run` definition.
     ddir = qdir / "directed"
@@ -434,9 +440,9 @@ def gate_quint(h):
     # reports the fresh trace directory). `simulate` does not run a replay package, and Raven
     # cannot pass -define flags to a runner build, so the hook-enabled replay executables below
     # replay the very same files.
-    out = h.run("quint-simulate", [".raven/raven", "quint", "simulate", spec, "safe", RANDOM_TRACES,
+    out = h.run("quint-simulate", ["bin/raven", "quint", "simulate", spec, "safe", RANDOM_TRACES,
                                    RANDOM_STEPS, RANDOM_SEED], seed=RANDOM_SEED)
-    m = re.search(rf"ITF directory (\S+) \(seed {RANDOM_SEED}\)", out)
+    m = re.search(rf"ITF directory (.+) \(seed {RANDOM_SEED}\)", out)
     if not m:
         raise Gate("simulate did not report its trace directory")
     src = (REPO / m.group(1)).resolve()

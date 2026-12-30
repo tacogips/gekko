@@ -4,9 +4,9 @@
 Run from anywhere:   mise exec -- python -B text/emphasis/check.py
 
 Gates, in order (every gate fails closed; a skipped or missing item is a failure):
-  tools            odin, lean, quint, otool, the local .raven/raven CLI and their versions
+  tools            odin, lean, quint, otool, the local bin/raven CLI and their versions
   closure          odin-package-design deps.py before the build, then after
-  proof            .raven/raven lean prove, lean olean, lean --run Vectors.lean, row comparison
+  proof            bin/raven lean prove, lean olean, lean --run Vectors.lean, row comparison
   quint            quint check, `quint test` directed traces and seeded `quint run` traces
   tests            odin test text -vet in each selected mode with memory tracking, Metal validation
                    and the external vector and trace inputs; vectors and traces are compared here
@@ -15,7 +15,7 @@ Gates, in order (every gate fails closed; a skipped or missing item is a failure
                    and proof and comparison controls, each rejected for its exact case and field
   bench            warmed timings (separate from the instrumented WORK rows of the test build)
 
-Everything generated lives under .raven/text-emphasis-check.<random>/ (logs, binaries, ITF,
+Everything generated lives in `text-emphasis-check.<random>` under Raven home (logs, binaries, ITF,
 vectors, traces). Temporary files use TMPDIR under the hashed build root of
 scripts/odin_paths.py. The final line is `EMPHASIS CHECK PASS` or `EMPHASIS CHECK FAIL`.
 This script claims nothing about what it has not executed: it prints the exit code and the
@@ -37,6 +37,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 PKG = "text"
 DIR = "text/emphasis"
 QUINT_SEED = 12345
@@ -71,18 +78,17 @@ def say(line):
 class Harness:
     def __init__(self):
         os.chdir(REPO)
-        Path(".raven").mkdir(exist_ok=True)
         # Raven resolves Lean through mise; a bare `lean` on PATH may be an elan shim.
         if shutil.which("mise") is not None:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"],
                                    capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool", "python3", "mise"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
-        self.evidence = Path(tempfile.mkdtemp(prefix="text-emphasis-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("text-emphasis-check.")
         for sub in ("logs", "bin", "lean", "quint", "mut", "neg", "bench", "out"):
             (self.evidence / sub).mkdir()
         # Hashed build root, resolved before HOME could change; one private run directory.
@@ -150,8 +156,8 @@ def odin_cmd(verb, pkg, mode, out, extra=()):
 def gate_tools(h):
     if platform.system() != "Darwin":
         raise Gate("macOS is required")
-    if not (REPO / ".raven" / "raven").is_file():
-        raise Gate("missing .raven/raven; run `mise run build:raven` first")
+    if not (raven_output.RAVEN).is_file():
+        raise Gate("missing bin/raven; run `mise run build:raven` first")
     v = {}
     v["odin"] = h.run("odin-version", ["odin", "version"]).strip()
     if "dev-2026-12" not in v["odin"]:
@@ -205,12 +211,12 @@ def gate_proof(h):
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
     before = (REPO / DIR / "Emphasis.lean").read_text()
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", f"{DIR}/Emphasis.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", f"{DIR}/Emphasis.lean"], env=env)
     if re.search(r"(?i)\bwarning\b|\bsorry\b|sorryAx", out):
         raise Gate("proof audit reported warnings or placeholders")
     m = re.search(r"(\d+)\s+theorems?", out)
     h.coverage["lean_theorems_reported"] = int(m.group(1)) if m else None
-    h.run("lean-olean", [".raven/raven", "lean", "olean", f"{DIR}/Emphasis.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", f"{DIR}/Emphasis.lean"], env=env)
     for rel in ("text/Styled.olean", "text/emphasis/Emphasis.olean"):
         if not (olean / rel).is_file():
             raise Gate(f"audited module was not published: {rel}")
@@ -276,7 +282,7 @@ def check_quint_mutants(h, spec):
 
 def gate_quint(h):
     spec = f"{DIR}/Emphasis.qnt"
-    h.run("quint-typecheck", [".raven/raven", "quint", "check", spec])
+    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
     qdir = h.evidence / "quint"
     (qdir / "directed").mkdir()
     h.run("quint-test-directed", ["quint", "test", spec, "--backend", "rust", "--seed", str(QUINT_SEED),
@@ -605,7 +611,7 @@ def gate_controls(h):
     src = (REPO / DIR / "Emphasis.lean").read_text()
     clean = ldir / "text" / "emphasis" / "Emphasis.lean"
     clean.write_text(src)
-    h.run("control-theorem-baseline", [".raven/raven", "lean", "prove", str(clean)], env=env)
+    h.run("control-theorem-baseline", ["bin/raven", "lean", "prove", str(clean)], env=env)
     anchor = "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435456 := by"
     if src.count(anchor) != 1:
         raise Gate("proof control anchor missing")
@@ -613,7 +619,7 @@ def gate_controls(h):
     thm_start = next(i + 1 for i, l in enumerate(src_lines) if l.startswith("theorem limit_ok "))
     thm_end = next((i for i in range(thm_start, len(src_lines)) if src_lines[i].startswith(("theorem ", "def ", "end "))), len(src_lines))
     clean.write_text(src.replace(anchor, "(4 * (b - a).toNat) * (d - c).toNat ≤ 268435455 := by"))
-    plog = h.run("control-theorem-mutant", [".raven/raven", "lean", "prove", str(clean)], env=env, expect_fail=True)
+    plog = h.run("control-theorem-mutant", ["bin/raven", "lean", "prove", str(clean)], env=env, expect_fail=True)
     # Lean diagnostics identify the failing source position, sometimes without a theorem name.
     m = re.search(r"(?m)^" + re.escape(str(clean)) + r":(\d+):\d+:\s*error: Type mismatch\s*$", plog)
     mismatch = re.search(r"has type\s+[^\n]+≤ 268435456\s+but is expected to have type\s+[^\n]+≤ 268435455\s*$", plog)

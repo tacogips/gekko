@@ -142,15 +142,16 @@ itf :: proc(paths: []string) -> int {
 }
 
 main :: proc() {
-	if len(os.args) < 3 || os.args[1] != "itf" {
-		fmt.eprintfln("usage: %s itf TRACE...", os.args[0])
+	named := len(os.args) > 1 && os.args[1] == "itf"
+	if len(os.args) < (3 if named else 2) {
+		fmt.eprintfln("usage: %s [itf] TRACE...", os.args[0])
 		os.exit(2)
 	}
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)
 
-	code := itf(os.args[2:])
+	code := itf(os.args[2 if named else 1:])
 	if code == 0 {
 		fmt.printfln("REPLAY traces=%d steps=%d", g_traces, g_steps)
 		fmt.printf("OPS")

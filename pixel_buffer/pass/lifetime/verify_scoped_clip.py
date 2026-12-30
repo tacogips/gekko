@@ -9,6 +9,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODEL = HERE.parent / "ScopedClip.lean"
 # Families A-D (108+120+90+120) + LCG E (200) + slot-limit F (20, full
 # 4x5 grid). An exact count, never a bare \d+.
@@ -20,7 +27,7 @@ def isolated_work(prefix):
     base = subprocess.check_output([sys.executable, '-B', 'scripts/odin_paths.py'],
                                    cwd=ROOT, text=True).strip()
     evidence = os.environ.get('GEKKO_PASS_EVIDENCE')
-    parent = Path(evidence) if evidence and Path(evidence).is_dir() else ROOT / '.raven'
+    parent = Path(evidence) if evidence and Path(evidence).is_dir() else raven_output.home()
     try:
         scratch = tempfile.TemporaryDirectory(prefix='run.', dir=base)
     except OSError:

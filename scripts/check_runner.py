@@ -91,7 +91,7 @@ def write_atomic(path, text):
 
 # ---------------------------------------------------------------- config
 
-TOP_KEYS = {"project", "suite", "extra", "producers", "containers", "timeout_minutes", "store_gib", "tasks"}
+TOP_KEYS = {"project", "suite", "extra", "producers", "tools", "containers", "timeout_minutes", "store_gib", "tasks"}
 TASK_KEYS = {"exclusive", "reads", "ignore", "after", "timeout_minutes", "pass_env"}
 MISE_KEYS = {"run", "env", "shell", "depends", "wait_for", "description", "sources", "outputs", "alias", "quiet",
              "hide"}
@@ -106,8 +106,14 @@ def load_config(root=ROOT):
     bad = set(data) - TOP_KEYS
     if bad:
         raise ConfigError(f"{CONFIG_FILE}: unknown keys {sorted(bad)}")
-    config = {"project": root.name, "suite": "test", "extra": [], "producers": [], "containers": [],
+    config = {"project": root.name, "suite": "test", "extra": [], "producers": [], "tools": [], "containers": [],
               "timeout_minutes": 90, "store_gib": 6, "tasks": {}} | data
+    tools = config["tools"]
+    if not isinstance(tools, list) or any(
+        not isinstance(name, str) or not name or Path(name).is_absolute()
+        or any(part in ("", ".", "..") for part in name.split("/")) for name in tools
+    ):
+        raise ConfigError(f"{CONFIG_FILE}: tools must be checkout-relative directories")
     for name, entry in config["tasks"].items():
         bad = set(entry) - TASK_KEYS
         if bad:
@@ -258,7 +264,7 @@ class Scan:
 
     def literal(self, base, word):
         word = word.strip().rstrip("/")
-        if word in ("", ".", "..") or word in self.ignore or word.startswith(("/", "-", ".raven")):
+        if word in ("", ".", "..") or word in self.ignore or word.startswith(("/", "-")):
             return
         for start in {"", base}:
             name = normalize(start, word)
@@ -547,7 +553,7 @@ def task_inputs(ctx, tree, digests, task, producers):
     entry = config["tasks"].get(task.name, {})
     items = {
         "runner": ctx.runner,
-        "config": canonical([entry, config["containers"]]),
+        "config": canonical([entry, config["containers"], task_tools(config, task.name, producers)]),
         "task": canonical([task.run, task.env, task.shell, ctx.mise.get("tools", {}), ctx.mise.get("env", {})]),
         "os": ctx.os,
     }
@@ -626,7 +632,13 @@ def listable(tree, files):
     return full, listed - full
 
 
-def sandbox_profile(tree, files):
+def task_tools(config, name, producers):
+    if producers or name in config["producers"]:
+        return config["tools"]
+    return ()
+
+
+def sandbox_profile(tree, files, tools=()):
     """Deny every read under the checkout except the derived inputs; a denied read kills."""
     root = tree.root
 
@@ -651,6 +663,7 @@ def sandbox_profile(tree, files):
     allow = [f"(subpath {q(root / d)})" for d in sorted(top)]
     # .git is a directory in a clone and a file in a worktree; subpath matches both.
     allow += [f"(subpath {q(root / d)})" for d in (".git", *tree.submodules)]
+    allow += [f"(subpath {q(root / d)})" for d in tools]
     allow += [f"(literal {q(root / d) if d else q(root)})" for d in sorted(listed)]
     allow += [f"(literal {q(root / d) if d else q(root)})" for d in sorted(set(literals))]
     lines = ["(version 1)", "(allow default)",
@@ -662,7 +675,8 @@ def sandbox_profile(tree, files):
     for name in git(root, "ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory").split("\0"):
         clean = name.rstrip("/")
         if clean and "__pycache__" not in clean and clean not in files \
-                and any(clean.startswith(d + "/") for d in top):
+                and any(clean.startswith(d + "/") for d in top) \
+                and not any(clean == d or clean.startswith(d + "/") for d in tools):
             denied.append(f"({'subpath' if name.endswith('/') else 'literal'} {q(root / clean)})")
     if denied:
         lines.append("(deny file-read* (with send-signal SIGKILL) " + " ".join(denied) + ")")
@@ -921,11 +935,11 @@ class Runner:
         return seen
 
     def inferred(self, node):
-        """Dependencies whose .raven/NAME outputs this task's commands use."""
-        used = set(re.findall(r"\.raven/([\w.-]+)", "\n".join(node.task.run)))
+        """Dependencies whose $out/NAME outputs this task's commands use."""
+        used = set(re.findall(r"\$out/([\w.$-]+)", "\n".join(node.task.run)))
         found = []
         for dep in self.closure(node.name):
-            written = set(re.findall(r"-out:\.raven/([\w.-]+)", "\n".join(self.nodes[dep].task.run)))
+            written = set(re.findall(r'-out:["\']?\$out/([\w.$-]+)', "\n".join(self.nodes[dep].task.run)))
             if used & written:
                 found.append(dep)
         return found
@@ -955,7 +969,7 @@ class Runner:
                 node.run, node.reason = True, wanted
             for producer in node.pairs:
                 if node.run:
-                    used = re.search(r"\.raven/[\w.-]+", "\n".join(node.task.run))[0]
+                    used = re.search(r"\$out/[\w.$-]+", "\n".join(node.task.run))[0]
                     needed_by[producer] = f"{node.name} needs {used}"
         for node in self.nodes.values():
             if not node.run:
@@ -992,9 +1006,8 @@ class Runner:
     def execute(self):
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, self.interrupted)
-        raven = self.ctx.root / ".raven"
         build = build_root() / f"{self.ctx.root.name}-{sha(os.fsencode(self.ctx.root))[:12]}"
-        base = (raven if raven.is_dir() else build) / "check-runner"
+        base = build / "check-runner"
         base.mkdir(parents=True, exist_ok=True)
         build.mkdir(parents=True, exist_ok=True)
         self.logs = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=base))
@@ -1095,7 +1108,8 @@ class Runner:
         profile = None
         if not node.inputs.whole:
             profile = self.logs / f"{stem}.sb"
-            profile.write_text(sandbox_profile(self.tree, node.inputs.files))
+            tools = task_tools(self.config, node.name, node.producers)
+            profile.write_text(sandbox_profile(self.tree, node.inputs.files, tools))
         node.log, node.result = self.logs / f"{stem}.log", self.logs / f"{stem}.result"
         spec = {"run": task.run, "shell": task.shell, "env": env, "cwd": str(self.ctx.root),
                 "log": str(node.log), "result": str(node.result), "profile": str(profile) if profile else None,
@@ -1352,10 +1366,10 @@ def odin_sources(package, flags=()):
 
 def in_source_tree(path):
     try:
-        parts = Path(path).resolve().relative_to(ROOT).parts
+        Path(path).resolve().relative_to(ROOT)
     except ValueError:
         return False
-    return not parts or parts[0] not in (".raven", "_apalache-out")
+    return True
 
 
 def compile_note(word):

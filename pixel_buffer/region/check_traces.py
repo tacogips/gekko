@@ -15,6 +15,13 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
     from raven_paths import evidence_path, project_tool
@@ -23,7 +30,7 @@ finally:
 
 REGION = ROOT / "pixel_buffer/region"
 SPEC = REGION / "region.qnt"
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_output.RAVEN
 DIRECTED = {"retryTest": 14, "discardTest": 12, "submitTest": 15, "rollbackTest": 14}
 SEEDS = (41, 73)
 
@@ -261,7 +268,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence")
     out = evidence_path(ROOT, parser.parse_args().evidence)
-    require(out.is_dir(), "use a fresh directory under .raven")
+    require(out.is_dir(), "use a fresh directory under Raven home")
     base = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
     with tempfile.TemporaryDirectory(dir=base, prefix="run.") as scratch:
         os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch, MISE_JOBS="1")

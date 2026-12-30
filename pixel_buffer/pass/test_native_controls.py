@@ -8,6 +8,13 @@ from unittest import mock
 
 import native_controls as controls
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 
 class NativeControls(unittest.TestCase):
     device = 'VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer hardware=Apple M4\n'
@@ -18,7 +25,7 @@ class NativeControls(unittest.TestCase):
                 'scoped pass: 9 scopes plus 2 alias probes, 240 pixels, paint/video/paint, 4 discarded commands\n')
 
     def test_audit_saved_requires_complete_clean_streams(self):
-        with tempfile.TemporaryDirectory(dir=controls.ROOT / '.raven') as tmp:
+        with tempfile.TemporaryDirectory(dir=controls.raven_output.home()) as tmp:
             out = Path(tmp)
             for stage in ('build', 'run'):
                 for channel, content in [('exit', '0\n'), ('stdout', self.baseline), ('stderr', self.diagnostics)]:

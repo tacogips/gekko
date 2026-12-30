@@ -10,11 +10,11 @@ Nothing here publishes a status item, shows a menu, orders a window or activates
 every native child is a finite private LSUIElement accessory process that only builds detached
 native objects. Gates, in order (missing evidence is a failure, never a skip):
 
-  tools     odin dev-2026-12, quint, lean and the local .raven/raven
+  tools     odin dev-2026-12, quint, lean and the local bin/raven
   hygiene   every status selector site is reachable only from registered-only procedures; the
             detached procedures, the facade entry and the non-test consumer contain no desktop,
             process, environment or private-API call; required Lean theorems; no absolute paths
-  lean      `.raven/raven lean prove` with its axiom audit
+  lean      `bin/raven lean prove` with its axiom audit
   quint     typecheck, directed traces with independent final-state expectations, seeded random
             traces with the `safe` invariant
   builds    the package tests, the replay and the non-test consumer in each selected mode (debug; speed only in the release check),
@@ -27,8 +27,8 @@ native objects. Gates, in order (missing evidence is a failure, never a skip):
   controls  a truncated trace and a corrupted post-state must each fail the replay
 
 Every child is a direct supervised child with a timeout (30 s native, 1800 s build or check); the
-task has a limit. Evidence (argv, exit, complete logs) lives in a unique `.raven/unattended-status-item.*`
-directory; the summary is published as `.raven/unattended-status-item-check.log` on every outcome.
+task has a limit. Evidence (argv, exit, complete logs) lives in a unique `unattended-status-item.*`
+directory under Raven home; the summary is published as `unattended-status-item-check.log` in Raven home on every outcome.
 Scratch is under the supplied TMPDIR. Nothing is deleted here.
 """
 
@@ -50,6 +50,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTS = REPO / "tests" / "unattended_status_item"
 PKG = REPO / "status_item"
 MODES = dict(check_modes.select(("debug", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
@@ -92,16 +99,7 @@ class Gate(Exception):
     pass
 
 
-def rel_to_repo(path):
-    path = Path(path)
-    if not path.is_absolute():
-        return path
-    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
-        try:
-            return prefix / path.relative_to(base)
-        except ValueError:
-            continue
-    raise Gate(f"path outside the checkout and .raven: {path.name}")
+rel_to_repo = raven_output.within
 
 
 def itf_int(v):
@@ -114,8 +112,7 @@ class Harness:
     def __init__(self):
         os.chdir(REPO)
         self.started = time.time()
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="unattended-status-item.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("unattended-status-item.")
         self.logs = self.evidence / "logs"
         self.bin = self.evidence / "bin"
         self.logs.mkdir()
@@ -130,12 +127,12 @@ class Harness:
             where = subprocess.run(["mise", "where", lean_key], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "python3", "codesign"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
-        if not (REPO / ".raven" / "raven").is_file():
-            raise Gate("missing .raven/raven (run mise run build:raven)")
+        if not (raven_output.RAVEN).is_file():
+            raise Gate("missing bin/raven (run mise run build:raven)")
         base = os.environ.get("TMPDIR")
         if not base or not Path(base).is_dir():
             base = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True,
@@ -196,7 +193,7 @@ class Harness:
                   f"coverage={json.dumps(self.coverage, sort_keys=True)}")
         text = "\n".join(self.summary) + (f"\nerror: {error}" if error else "") + "\n"
         (self.evidence / "summary.log").write_text(text)
-        (REPO / ".raven" / "unattended-status-item-check.log").write_text(text)
+        (raven_output.home() / "unattended-status-item-check.log").write_text(text)
 
 
 def strip_comments(text):
@@ -293,7 +290,7 @@ def gate_hygiene(h):
 def gate_lean(h):
     source = TESTS / "Contract.lean"
     before = source.read_bytes()
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/unattended_status_item/Contract.lean"])
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/unattended_status_item/Contract.lean"])
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
     n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
     if not m or int(m.group(2)) < n_thm:

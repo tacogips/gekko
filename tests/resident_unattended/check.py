@@ -8,13 +8,13 @@ Run from the repository root, in the foreground, through mise so the pinned tool
 
 Gates, in order (missing evidence is a failure, never a skip):
 
-  tools      odin dev-2026-12, quint, lean and the local .raven/raven
+  tools      odin dev-2026-12, quint, lean and the local bin/raven
   hygiene    forbidden desktop calls and polling timers absent from the new window sources, consumer
              imports and compiler closure, required Lean theorems, no machine-specific path
   unit       the windowless resident-unattended tests of the window package (each selected mode, with
              allocator leak and invalid-free checks): scope exhaustion in Idle and Live at both bounds,
              refusals, quarantine, late clean close, recovery
-  lean       `.raven/raven lean prove` with its axiom audit
+  lean       `bin/raven lean prove` with its axiom audit
   quint      typecheck, directed witnesses with independent expectations, seeded random traces
   replay     Quint ITF rows replayed through the SHIPPED driver on the fake backend, every column compared
   native     the public consumer in fresh processes, each selected mode, MTL_DEBUG_LAYER=1: never-visible
@@ -27,8 +27,8 @@ Gates, in order (missing evidence is a failure, never a skip):
              symbols are unreachable from a consumer
 
 Every child is a direct, supervised child with a timeout; the whole task has a limit. Evidence (argv,
-exit status, timeout, complete log) lives in a unique `.raven/resident-unattended.XXXXXXXX` directory;
-its `summary.log` is published as `.raven/resident-unattended-check.log` on every outcome. Scratch is
+exit status, timeout, complete log) lives in a unique `resident-unattended.XXXXXXXX` directory under Raven home;
+its `summary.log` is published as `resident-unattended-check.log` in Raven home on every outcome. Scratch is
 under the supplied TMPDIR (else the scripts/odin_paths.py build root). Nothing is deleted here.
 """
 
@@ -47,6 +47,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTS = REPO / "tests" / "resident_unattended"
 MODES = dict(check_modes.select(("checked", ["-debug", "-o:none"]), ("speed", ["-o:speed"])))
 MEM = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
@@ -134,16 +141,7 @@ class Gate(Exception):
     pass
 
 
-def rel_to_repo(path):
-    path = Path(path)
-    if not path.is_absolute():
-        return path
-    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
-        try:
-            return prefix / path.relative_to(base)
-        except ValueError:
-            continue
-    raise Gate(f"path outside the checkout and .raven: {path.name}")
+rel_to_repo = raven_output.within
 
 
 def itf_int(v):
@@ -156,8 +154,7 @@ class Harness:
     def __init__(self):
         os.chdir(REPO)
         self.started = time.time()
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="resident-unattended.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("resident-unattended.")
         self.logs = self.evidence / "logs"
         self.bin = self.evidence / "bin"
         self.logs.mkdir()
@@ -168,12 +165,12 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "python3"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
-        if not (REPO / ".raven" / "raven").is_file():
-            raise Gate("missing .raven/raven (run mise run build:raven)")
+        if not (raven_output.RAVEN).is_file():
+            raise Gate("missing bin/raven (run mise run build:raven)")
         base = os.environ.get("TMPDIR")
         if not base or not Path(base).is_dir():
             base = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True,
@@ -311,7 +308,7 @@ def gate_unit(h):
 def gate_lean(h):
     source = TESTS / "Contract.lean"
     before = source.read_bytes()
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/resident_unattended/Contract.lean"])
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/resident_unattended/Contract.lean"])
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out + err)
     n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
     if not m or int(m.group(2)) < n_thm:
@@ -764,7 +761,7 @@ def gate_controls(h, files, named, outputs):
                                                  "expired 30000000000 turns = true",
                                                  "expired 30000000000 turns = false")
     badlean.write_text(mutated_lean)
-    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(badlean))],
+    out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(badlean))],
                      expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(badlean), mutated_lean, "expired_at_ns_limit")
     # one flipped ITF column must fail at its row and field
@@ -810,10 +807,10 @@ def finish(h, status, error=None):
     h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
     text = "\n".join(h.summary) + "\n"
     (h.evidence / "summary.log").write_text(text)
-    tmp = REPO / ".raven" / "resident-unattended-check.log.tmp"
+    tmp = raven_output.home() / "resident-unattended-check.log.tmp"
     tmp.write_text(text)
-    os.replace(tmp, REPO / ".raven" / "resident-unattended-check.log")
-    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/resident-unattended-check.log")
+    os.replace(tmp, raven_output.home() / "resident-unattended-check.log")
+    print(("PASS" if status == "PASS" else "FAIL") + f" evidence={h.evidence} log={raven_output.home() / 'resident-unattended-check.log'}")
 
 
 def main():

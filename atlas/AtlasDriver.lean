@@ -1,7 +1,7 @@
 /-
   Thin oracle driver for the audited definitions in atlas/Atlas.lean. check.py runs it with
   `LEAN_PATH="$RAVEN_LEAN_OLEAN" lean -DwarningAsError=true --run atlas/AtlasDriver.lean`
-  after `.raven/raven lean olean atlas/Atlas.lean` published the audited module. It only decodes
+  after `bin/raven lean olean atlas/Atlas.lean` published the audited module. It only decodes
   the manifest in ATLAS_CASES, calls the audited definitions and serializes. It contains no
   decision of its own. Stdout is strict JSON Lines: one result per manifest id in manifest order
   and one terminal row `{"v":1,"end":true,"count":N}`. Diagnostics go to stderr.

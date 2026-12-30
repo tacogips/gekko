@@ -11,8 +11,8 @@ package main
 // projection. Offsets are recomputed from the observed text by counting scalars, not
 // by the production index tables.
 //
-// Build/run: RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe N S SEED
-// Direct:    odin build ime/replay -out:.raven/ime_replay && .raven/ime_replay TRACE...
+// Build/run: RAVEN_RUNNER=ime/replay bin/raven quint test ime/composition.qnt safe N S SEED
+// Direct:    odin build ime/replay -out:"$(bin/raven home)/ime_replay" && "$(bin/raven home)/ime_replay" TRACE...
 // Exit codes: 0 ok, 1 replay failure, 2 usage, 3 memory error.
 
 import "core:fmt"

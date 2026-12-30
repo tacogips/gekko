@@ -12,7 +12,7 @@ example on a window that never activates the application, one process at a time 
 selected mode, and the three controls only a window can judge.
 
 A failed step is never retried. Evidence (logs, binaries, mutation copies, manifest.json)
-stays in a unique .raven/motion-check.* directory. Nothing here writes to git or edits
+stays in a unique `motion-check.*` directory under Raven home. Nothing here writes to git or edits
 sources. The system reduce-motion setting is never written.
 """
 
@@ -36,6 +36,13 @@ sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 CONSUMER = "tests/motion/consumer"
 MODES = check_modes.modes()
 SCENARIOS = ("frames", "hidden", "idle", "move", "setting")
@@ -90,8 +97,7 @@ class Harness:
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="motion-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("motion-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp),
@@ -157,9 +163,9 @@ def gate_tools(h):
     version = h.ok("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
 
 
 def gate_hygiene(h):

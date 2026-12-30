@@ -7,14 +7,14 @@ Run from the repository root, in the foreground, through mise so the pinned tool
 
 Gates, in order (missing evidence is a failure, never a skip):
 
-  tools         odin dev-2026-12, quint, lean, otool and the local .raven/raven
+  tools         odin dev-2026-12, quint, lean, otool and the local bin/raven
   hygiene       production closure, acyclic imports, state without Apple bindings, public surface,
                 forbidden tokens, no machine-specific paths, README guidance
   state tests   `odin test tests/file_sheet/state`, each selected mode, bad memory fatal
   production    package and isolated consumer build without the test define (each selected mode): no
                 hook symbol in the binary, only system libraries linked, `--smoke` of the consumer;
                 a consumer naming a private hook fails to compile without the define
-  Lean          `.raven/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
+  Lean          `bin/raven lean prove`, the audited olean, `lean --run Eval.lean` on the vectors and
                 a seeded random corpus, with independent payload/identity/phase checks of every row
   replay        the Odin driver of the production state procedures prints the same lines as Lean,
                 each selected mode, with coverage of every operation and result
@@ -33,8 +33,8 @@ extension and the timing of a system dismissal. Nothing here shows a window, sta
 application, activates anything, opens a picker, touches user files or captures the screen.
 
 Evidence (argv, exit status, timeout and complete log of every child) lives in a unique
-`.raven/file-sheet.XXXXXXXX` directory; `summary.log` there is published as
-`.raven/file-sheet-check.log` on every outcome. Scratch space is a private run directory under the
+`file-sheet.XXXXXXXX` directory under Raven home; `summary.log` there is published as
+`file-sheet-check.log` in Raven home on every outcome. Scratch space is a private run directory under the
 scripts/odin_paths.py build root, itself inside the evidence directory. Nothing is deleted here;
 the coordinator owns cleanup.
 """
@@ -56,6 +56,13 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTS = REPO / "tests" / "file_sheet"
 PKG = "dialogs/file_sheet"
 STATE = "dialogs/file_sheet/state"
@@ -130,17 +137,7 @@ class Gate(Exception):
     pass
 
 
-def rel_to_repo(path):
-    """Checkout-relative path; .raven may be a symlink to an external build directory."""
-    path = Path(path)
-    if not path.is_absolute():
-        return path
-    for base, prefix in ((REPO, Path()), ((REPO / ".raven").resolve(), Path(".raven"))):
-        try:
-            return prefix / path.relative_to(base)
-        except ValueError:
-            continue
-    raise Gate(f"path outside the checkout and .raven: {path.name}")
+rel_to_repo = raven_output.within
 
 
 def sha256(path):
@@ -156,8 +153,7 @@ def itf_int(v):
 class Harness:
     def __init__(self):
         os.chdir(REPO)
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="file-sheet.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("file-sheet.")
         self.logs = self.evidence / "logs"
         self.logs.mkdir()
         self.summary = []
@@ -166,12 +162,12 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and root and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "python3", "otool"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
-        if not (REPO / ".raven" / "raven").is_file():
-            raise Gate("missing .raven/raven (run mise run build:raven)")
+        if not (raven_output.RAVEN).is_file():
+            raise Gate("missing bin/raven (run mise run build:raven)")
         build_root = self.evidence / "build-root"
         build_root.mkdir()
         path_env = dict(os.environ, ODIN_BUILD_ROOT=str(build_root))
@@ -439,7 +435,7 @@ def gate_lean_and_replay(h):
     corpus.write_text((TESTS / "vectors.txt").read_text() + random_corpus(RANDOM_SEED))
     source, evalsrc = TESTS / "Contract.lean", TESTS / "Eval.lean"
     digests = {p: sha256(p) for p in (source, evalsrc)}
-    out, err = h.run("lean-prove", [".raven/raven", "lean", "prove", "tests/file_sheet/Contract.lean"])
+    out, err = h.run("lean-prove", ["bin/raven", "lean", "prove", "tests/file_sheet/Contract.lean"])
     text = out + err
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", text)
     n_thm = len(re.findall(r"^theorem ", source.read_text(), re.M))
@@ -449,7 +445,7 @@ def gate_lean_and_replay(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), RAVEN_LEAN_SRC=".", LEAN_PATH=str(olean))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "tests/file_sheet/Contract.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "tests/file_sheet/Contract.lean"], env=env)
     if not (olean / "tests" / "file_sheet" / "Contract.olean").is_file():
         raise Gate("the audited tests/file_sheet/Contract.olean was not published")
     raw = lean_dir / "lean.txt"
@@ -604,7 +600,7 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
                                                  "admit t true true o = 3",
                                                  "admit t true true o = 4")
     bad.write_text(mutated_lean)
-    out, err = h.run("control-lean-false-conclusion", [".raven/raven", "lean", "prove", str(rel_to_repo(bad))],
+    out, err = h.run("control-lean-false-conclusion", ["bin/raven", "lean", "prove", str(rel_to_repo(bad))],
                      expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(bad), mutated_lean, "busy_rejected")
     # 1b. an extra observer release on a short chosen poll of the second slot breaks poll preservation
@@ -619,7 +615,7 @@ def gate_controls(h, corpus, lean_lines, itf_file, split):
     mutated_poll = lean_text.replace(release, extra)
     poll_bad.write_text(mutated_poll)
     out, err = h.run("control-lean-short-poll-release",
-                     [".raven/raven", "lean", "prove", str(rel_to_repo(poll_bad))], expect_fail=True)
+                     ["bin/raven", "lean", "prove", str(rel_to_repo(poll_bad))], expect_fail=True)
     gate_verdicts.lean_rejection(h.last_exit, out + err, rel_to_repo(poll_bad), mutated_poll, "poll_preserves")
     # 2. a mutated production decision (the parent reservation is ignored)
     binary = mutant_replay(h, ctl, "admission", "} else if r.owner == owner {", "} else if false {")
@@ -670,7 +666,7 @@ def gate_shared(h):
     h.run("child-limits", [sys.executable, "-B", "tests/file_sheet/test_limits.py"])
     out, _ = h.run("dialogs-headless", [sys.executable, "-B", "tests/dialogs/check.py", "--headless"],
                    timeout=1800)
-    if not re.search(r"^PASS evidence=\S+ log=\.raven/dialogs-headless-check\.log$", out, re.M):
+    if not re.search(r"^PASS evidence=.+ log=.+/dialogs-headless-check\.log$", out, re.M):
         raise Gate("the headless dialogs driver reported no PASS result")
 
 
@@ -679,10 +675,10 @@ def finish(h, status, error=None):
     h.summary.append(f"notes {json.dumps(h.notes, sort_keys=True)}")
     text = "\n".join(h.summary) + "\n"
     (h.evidence / "summary.log").write_text(text)
-    tmp = REPO / ".raven" / "file-sheet-check.log.tmp"
+    tmp = raven_output.home() / "file-sheet-check.log.tmp"
     tmp.write_text(text)
-    os.replace(tmp, REPO / ".raven" / "file-sheet-check.log")
-    print(("PASS" if status == "PASS" else "FAIL") + f" evidence=.raven/{h.evidence.name} log=.raven/file-sheet-check.log")
+    os.replace(tmp, raven_output.home() / "file-sheet-check.log")
+    print(("PASS" if status == "PASS" else "FAIL") + f" evidence={h.evidence} log={raven_output.home() / 'file-sheet-check.log'}")
 
 
 def main():

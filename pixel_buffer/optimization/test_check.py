@@ -23,7 +23,7 @@ from check_native import validate_nested_manifest
 
 
 class EvidenceGateTest(unittest.TestCase):
-    def test_checkout_alias_and_external_home_but_no_nested_links(self):
+    def test_real_home_only_and_no_nested_links(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve() / "checkout"
             project.mkdir()
@@ -34,10 +34,11 @@ class EvidenceGateTest(unittest.TestCase):
             alias.symlink_to(home, target_is_directory=True)
             (home / "link").symlink_to(leaf.parent, target_is_directory=True)
             with mock.patch.object(check, "ROOT", project), mock.patch("raven_paths.active_home", return_value=home):
-                for base in (home, alias):
-                    self.assertEqual(check.validate_evidence(str(base / "run.123/empty")), leaf)
-                    with self.assertRaisesRegex(ValueError, "symlink component"):
-                        check.validate_evidence(str(base / "link/empty"))
+                self.assertEqual(check.validate_evidence(str(leaf)), leaf)
+                with self.assertRaisesRegex(ValueError, "under Raven home"):
+                    check.validate_evidence(str(alias / "run.123/empty"))
+                with self.assertRaisesRegex(ValueError, "symlink component"):
+                    check.validate_evidence(str(home / "link/empty"))
 
     def test_retargeted_checkout_alias_cannot_select_another_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -49,7 +50,7 @@ class EvidenceGateTest(unittest.TestCase):
             alias = project / ".raven"
             alias.symlink_to(other, target_is_directory=True)
             with mock.patch.object(check, "ROOT", project), mock.patch("raven_paths.active_home", return_value=home):
-                with self.assertRaisesRegex(ValueError, "home mismatch"):
+                with self.assertRaisesRegex(ValueError, "under Raven home"):
                     check.validate_evidence(str(alias / "run"))
 
     def test_invalid_evidence_paths_rejected(self):
@@ -74,7 +75,7 @@ class EvidenceGateTest(unittest.TestCase):
                 env=env, capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(res.returncode, 1, res.stderr)
-            self.assertIn(".raven", res.stderr)
+            self.assertIn("Raven home", res.stderr)
             self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_existing_manifest_never_reused_or_modified(self):

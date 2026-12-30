@@ -4,10 +4,10 @@
 Run from the repository root:  python3 -B pixel_buffer/check.py [--no-mutation]
 
 Every stage logs argv, cwd, wall time, exit status, log path, counts and checksums to
-.raven/pixel-buffer-<stamp>-<pid>/manifest.json and to .raven/pixel-buffer-<stamp>-<pid>/check.log.
-The same lines go to stdout. The coordinator redirects stdout to .raven/pixel-buffer-check.log
+`manifest.json` and `check.log` in `pixel-buffer-<stamp>-<pid>` under Raven home.
+The same lines go to stdout. The coordinator redirects stdout to `pixel-buffer-check.log` in Raven home
 itself, so this script never opens, truncates or appends that file. Missing, skipped or
-timed-out stages fail the run. Standard library only. Nothing here writes outside .raven and
+timed-out stages fail the run. Standard library only. Nothing here writes outside Raven home and
 the private scratch root from scripts/odin_paths.py.
 
 Stages: 1 static scan and host facts, 2 odin vet/test (debug + speed, leak checks, Metal
@@ -33,6 +33,13 @@ sys.path.append(str(ROOT / "pixel_buffer"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import inventory  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 PKG = "pixel_buffer"
 SEED = 20261216
 U64 = 2**64 - 1
@@ -126,10 +133,10 @@ def fail(msg):
 class Run:
     def __init__(self):
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.art = ROOT / ".raven" / f"pixel-buffer-{stamp}-{os.getpid()}"
+        self.art = raven_output.home() / f"pixel-buffer-{stamp}-{os.getpid()}"
         self.art.mkdir(parents=True)
         # This script's own log lives in the artifact directory. The coordinator's
-        # .raven/pixel-buffer-check.log is written only by the coordinator.
+        # The index pixel-buffer-check.log is written only by the coordinator.
         self.logfile = self.art / "check.log"
         self.logfile.write_text("")
         self.commands = []
@@ -502,10 +509,10 @@ def check_geometry_audit(source, output):
 
 def lean_stage(run):
     geometry = PKG + "/region/Geometry.lean"
-    _, audit, _ = run_cmd(run, "lean-geometry", [".raven/raven", "lean", "prove", geometry], timeout=1800)
+    _, audit, _ = run_cmd(run, "lean-geometry", ["bin/raven", "lean", "prove", geometry], timeout=1800)
     check_geometry_audit((ROOT / geometry).read_text(), audit)
     src = PKG + "/Decisions.lean"
-    _, text, _ = run_cmd(run, "lean-prove", [".raven/raven", "lean", "prove", src], timeout=1800)
+    _, text, _ = run_cmd(run, "lean-prove", ["bin/raven", "lean", "prove", src], timeout=1800)
     if re.search(r"sorryAx|Lean\.ofReduceBool|Classical\.choice.*native", text):
         fail("axiom audit reports a forbidden axiom")
     rng = random.Random(SEED)
@@ -594,7 +601,7 @@ def random_traces(run, spec, qdir):
 
 def quint_stage(run):
     spec = PKG + "/lifecycle.qnt"
-    run_cmd(run, "quint-check", [".raven/raven", "quint", "check", spec])
+    run_cmd(run, "quint-check", ["bin/raven", "quint", "check", spec])
     qdir = run.art / "quint"
     qdir.mkdir()
     directed = []
@@ -762,7 +769,7 @@ def check_counts(label, text):
 DEC = f"{PKG}/decisions/decisions.odin"
 # (name, file, anchor, replacement, tests that must be reported failing, prediction)
 # Every anchor must occur exactly once. The production tree is never edited: mutants live in a
-# private checkout view under .raven, and the clean control runs the identical command on an
+# private checkout view under Raven home, and the clean control runs the identical command on an
 # identical unmodified copy first.
 MUTATIONS = [
     ("layout-span", DEC, "if v.data_size < span {", "if v.data_size + 1 < span {",
@@ -801,8 +808,7 @@ BUILD_FLAGS = ["-vet", "-strict-style", "-warnings-as-errors", f"-o:{check_modes
 
 
 def make_tree(run, name):
-    """A disposable checkout view: symlinks to every top-level entry except pixel_buffer, .raven and
-    .git, plus a private real copy of pixel_buffer that a mutation may edit."""
+    """A disposable checkout view: symlinks to every top-level entry except pixel_buffer, Git metadata and the legacy output link, plus a private real copy of pixel_buffer that a mutation may edit."""
     tree = run.art / f"mutant-{name}"
     tree.mkdir()
     for entry in ROOT.iterdir():

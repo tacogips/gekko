@@ -3,7 +3,7 @@ import text.emphasis.Emphasis
   Independent vector emitter for the audited definitions in text/emphasis/Emphasis.lean.
   check.py runs it as
       lean --run text/emphasis/Vectors.lean
-  after `.raven/raven lean olean text/emphasis/Emphasis.lean` published the module. It prints
+  after `bin/raven lean olean text/emphasis/Emphasis.lean` published the module. It prints
   only keyed rows on stdout:
 
       ROW <kind> <id> | <inputs k=v ...> | <expected k=v ...>

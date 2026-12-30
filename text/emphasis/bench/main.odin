@@ -6,8 +6,8 @@ package main
 // Latin, dense alternating styles, Japanese and mixed bidi with emoji. Shaping and upload are
 // outside the timed region. Build and run from the checkout root (check.py does this):
 //
-//   odin build text/emphasis/bench -o:speed -out:.raven/emphasis-bench
-//   .raven/emphasis-bench [--warmup N] [--iterations N]
+//   odin build text/emphasis/bench -o:speed -out:"$(bin/raven home)/emphasis-bench"
+//   "$(bin/raven home)/emphasis-bench" [--warmup N] [--iterations N]
 //
 // Prints one `BENCH` row per (line, mode) with median and p95 microseconds and the sample
 // count. Work counts come from the instrumented `WORK` rows of the test build, not from here.

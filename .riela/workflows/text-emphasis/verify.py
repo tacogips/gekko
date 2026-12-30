@@ -3,11 +3,17 @@ import json
 import os
 import subprocess
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
-Path(".raven").mkdir(exist_ok=True)
-log = Path(".raven/text-emphasis-check.log")
+log = (raven_output.home() / "text-emphasis-check.log")
 commands = [['run', 'build:raven'], ['exec', '--', 'python', '-B', 'text/emphasis/check.py']]
 passed = False
 with log.open("w") as out:

@@ -9,7 +9,7 @@ at a time in each selected mode; mutation controls on private copies; unchanged 
 step is never retried.
 
 Evidence (logs, binaries, traces, mutation copies, manifest.json) stays in a unique
-.raven/close-request-check.* directory. Nothing here writes to git or edits sources.
+`close-request-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
 import concurrent.futures
@@ -30,6 +30,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 TESTDIR = "tests/close_request"
 MODES = check_modes.modes()
 SPEC = f"{TESTDIR}/close.qnt"
@@ -67,8 +74,7 @@ class Harness:
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="close-request-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("close-request-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))
@@ -121,9 +127,9 @@ def gate_tools(h):
     version = h.ok("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     h.ok("quint-version", ["quint", "--version"])
 
 
@@ -145,7 +151,7 @@ def replay_count(out, expected, label):
 
 
 def gate_quint(h):
-    h.ok("quint-check", [".raven/raven", "quint", "check", SPEC])
+    h.ok("quint-check", ["bin/raven", "quint", "check", SPEC])
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.ok("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--out-itf",
@@ -154,7 +160,7 @@ def gate_quint(h):
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
     env = dict(h.env, RAVEN_RUNNER=REPLAY)
-    out = h.ok("quint-random", [".raven/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
+    out = h.ok("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
     replay_count(out, TRACES, "random")
     exe = h.evidence / "bin" / "replay"
     h.ok("replay-build", ["odin", "build", REPLAY, "-vet", f"-out:{exe}"])

@@ -4,6 +4,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 name = Path(__file__).resolve().parent.name
 cli = ["riela", "workflow"]
 args = [name, "--workflow-definition-dir", ".riela/workflows", "--output", "json"]
@@ -28,8 +35,7 @@ no = {"when":{"approved":False}, "payload":{"passed":False}}
 good = dict.fromkeys(all_steps,yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("design-review","verify","review")})
 expected = steps[:2] + ["design-revision"] + steps[1:5] + steps[2:6] + steps[2:]
-Path(".raven").mkdir(exist_ok=True)
-with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
     path = Path(tmp)/"scenario.json"
     for scenario, order in [(good,steps), (retry,expected), (dict(good,review=[no]*20),None)]:
         path.write_text(json.dumps(scenario))

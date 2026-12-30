@@ -8,8 +8,8 @@ package main
 // `metal.emit_quads`.
 //
 // Build and run from the checkout root:
-//   odin build text/bench_interleave -vet -o:speed -out:.raven/interleave-bench
-//   env MTL_DEBUG_LAYER=0 .raven/interleave-bench [--scale 1|2|both] [--case all|<name>]
+//   odin build text/bench_interleave -vet -o:speed -out:"$(bin/raven home)/interleave-bench"
+//   env MTL_DEBUG_LAYER=0 "$(bin/raven home)/interleave-bench" [--scale 1|2|both] [--case all|<name>]
 //                                                 [--warmup N] [--pairs N]
 //
 // Defaults: --scale both --case all --warmup 30 --pairs 120

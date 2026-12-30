@@ -29,6 +29,7 @@ sys.path.append(str(ROOT / "scripts"))
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
+import raven_output  # noqa: E402
 
 LONG = 1800
 COUNTS = {}
@@ -222,14 +223,17 @@ class Stub:
 
 class Case(unittest.TestCase):
     def setUp(self):
-        # Some drivers refuse evidence outside the checkout; the scratch stays for the operator.
-        (DRIVERS / ".raven").mkdir(exist_ok=True)
-        self.tmp = Path(tempfile.mkdtemp(prefix="driver-controls.", dir=DRIVERS / ".raven")).resolve()
+        scratch = tempfile.TemporaryDirectory(prefix="driver-controls.")
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name).resolve()
+        home = mock.patch.object(raven_output, "home", return_value=self.tmp)
+        home.__enter__()
+        self.addCleanup(home.__exit__, None, None, None)
         self.cwd = os.getcwd()
         os.chdir(DRIVERS)
 
     def tearDown(self):
-        os.chdir(self.cwd)  # the scratch tree stays; the operator removes it
+        os.chdir(self.cwd)
 
     def harness(self, module, **extra):
         h = module.Harness.__new__(module.Harness)
@@ -308,7 +312,7 @@ class Drivers(Case):
             def small_copy(h, case):
                 root = h.evidence / "mut" / case
                 folders = [d.name for d in DRIVERS.iterdir()
-                           if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor")]
+                           if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor", "bin")]
                 for rel in (*folders, "tests/image_codec", "tests/consumer_gaps/consumer", "tests/nested_svg/files"):
                     shutil.copytree(DRIVERS / rel, root / rel, dirs_exist_ok=True,
                                     ignore=shutil.ignore_patterns("__pycache__", "lean-odin", "*.olean"))

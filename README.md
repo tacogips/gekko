@@ -23,7 +23,7 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
   [consumer example](scene_paint/consumer/main.odin) and run
   `mise run test:scene-paint` to verify the painter headlessly (`mise run
   smoke:scene-paint` runs that headless check first, then opens the native window smoke and
-  indexes it in `.raven/scene-paint-smoke.log`).
+  indexes it in `"$(bin/raven home)/scene-paint-smoke.log"`).
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.
@@ -53,12 +53,12 @@ the repository root.
 git submodule update --init --recursive
 mise install
 mise run test:metal
-.raven/metal-demo
+"$(bin/raven home)/metal-demo"
 ```
 
-The test task builds the demo without opening it. It also runs the CPU
-and GPU tests and audits the Lean interval and paint-order model using
-the pinned Raven submodule. See [the renderer contract](metal/design.md).
+The test task builds the demo without opening it and runs the CPU and GPU
+tests. Run `bin/raven verify metal` to audit the Lean interval and paint-order
+models. See [the renderer contract](metal/design.md).
 
 ## Scene and input
 
@@ -489,3 +489,10 @@ with `gpu.emit_quads`, restore the full viewport and clip with
 `shapes.emit`, and draw text with `text.emit_draws`. End the pass with
 `gpu.end_overlay`. Keep one shapes painter per frame in flight, since an
 upload replaces the records that earlier GPU work may still be reading.
+
+The bootstrap task builds the pinned CLI at `bin/raven`. Run
+`mise exec -- raven home` to locate the checkout's output and
+`mise exec -- raven verify --list` to list models, proofs, bindings and
+replays. Run them with `mise run verify:formal`.
+
+For a checkout with old output links, run `bin/raven builds unlink` once.

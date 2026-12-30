@@ -55,7 +55,7 @@ def separate_initial_action(source):
 
 
 def main():
-    raven = Path.cwd() / ".raven/raven"
+    raven = Path.cwd() / "bin/raven"
     home = subprocess.check_output([raven, "home"], text=True).strip()
     if not home:
         raise ValueError("missing Raven home")
@@ -89,6 +89,7 @@ def main():
         raise ValueError("missing or duplicate configuration witness")
     print(f"{len(names)} directed cases passed", flush=True)
     result = check("graph", separate_initial_action(source),
+                   # Veil refused to translate this model; TLC checks the adapted finite copy.
                    [raven, "quint", "verify", "appearance.qnt", "--backend", "tlc", "--invariant", "safe"])
     graph = re.search(r"([1-9]\d*) distinct states found, 0 states left on queue\.", result)
     if not graph or "[ok] No violation found" not in result or model.read_text() != source:

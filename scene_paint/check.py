@@ -5,7 +5,7 @@ Run from the repository root:
 
     mise exec -- python -B scene_paint/check.py
 
-The coordinator supplies .raven/raven (mise run build:raven). This script never recurses into
+The coordinator supplies bin/raven (mise run build:raven). This script never recurses into
 `mise run test`, never writes to git and never edits a source file: every mutation is applied to a
 private copy under the evidence directory.
 
@@ -20,8 +20,8 @@ Gates, in order (a missing check is a failure, never a skip):
   intended diagnostic.
 
 Evidence (complete logs, binaries, oracle rows, ITF traces, pixel evidence, mutation copies and
-manifest.json) stays in a unique `.raven/scene-paint-check.<id>/` directory. `.raven/scene-paint-check.log`
-(`.raven/scene-paint-smoke.log` for `--smoke`)
+manifest.json) stays in a unique `scene-paint-check.<id>` directory under Raven home. `scene-paint-check.log`
+(`scene-paint-smoke.log` for `--smoke`)
 is written first (running), indexes every command log and is finalized with the same run identity,
 the final exit status and a completion marker only after every launched process exited. A missing
 or incomplete record is missing evidence. Scratch space lives under
@@ -47,6 +47,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import raven_output  # noqa: E402
 import check_runner  # noqa: E402
 
 PKG = "scene_paint"
@@ -65,9 +66,9 @@ RANDOM_STEPS = 60
 RANDOM_SEED = 12345
 DIRECTED_SEED = 12345
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
-LOG_INDEX = Path(".raven/scene-paint-check.log")
+LOG_INDEX = "scene-paint-check.log"
 # The visible smoke publishes apart: the two tasks of the suite may run at the same time.
-SMOKE_INDEX = Path(".raven/scene-paint-smoke.log")
+SMOKE_INDEX = "scene-paint-smoke.log"
 
 PRODUCTION_FILES = ["decide.odin", "hooks.odin", "paint.odin", "native.odin", "host.odin"]
 # Reviewed direct imports of the production files (the closure is also checked from the compiler's
@@ -305,7 +306,6 @@ class Harness:
     def __init__(self, log_index):
         self.started = time.time()
         os.chdir(REPO)
-        Path(".raven").mkdir(exist_ok=True)
         self.previous_record = None
         if log_index.exists():
             self.previous_record = log_index.read_text()
@@ -314,12 +314,12 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
-        self.evidence = Path(tempfile.mkdtemp(prefix="scene-paint-check.", dir=".raven")).resolve()
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
+        self.evidence = raven_output.fresh("scene-paint-check.")
         self.run_id = self.evidence.name
         self.manifest = self.evidence / "manifest.json"
         self.index = log_index.resolve()
-        # When the caller redirected stdout into the index file (`... > .raven/scene-paint-check.log`),
+        # When the caller redirected stdout into the index file in Raven home,
         # a second descriptor that truncates and appends would overwrite the bytes the shell's own
         # descriptor writes. The index is then written only through stdout; otherwise directly.
         # Either way a clean copy lives in the evidence directory.
@@ -747,9 +747,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
         raise Gate("missing pinned vendor/raven sources")
     versions = {"odin": version.strip(), "platform": platform.platform(), "machine": platform.machine()}
@@ -770,7 +770,7 @@ def gate_proof(h):
     if re.search(r"\bsorry\b|\baxiom\b|\bunsafe\b|\bimplemented_by\b|\bextern\b", text):
         raise Gate("Contract.lean contains sorry, axiom, unsafe or an external implementation")
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", f"{PKG}/Contract.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", f"{PKG}/Contract.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
@@ -781,7 +781,7 @@ def gate_proof(h):
         raise Gate(f"audit counted {m.group(2)} theorems but {len(declared)} are declared")
     h.coverage["lean_theorems"] = int(m.group(2))
     h.notes["theorems"] = declared
-    h.run("lean-olean", [".raven/raven", "lean", "olean", f"{PKG}/Contract.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", f"{PKG}/Contract.lean"], env=env)
     if not (olean / PKG / "Contract.olean").is_file():
         raise Gate("the audited Contract.olean was not published")
     oracle = lean_dir / "oracle.txt"
@@ -816,7 +816,7 @@ def check_oracle_shape(oracle, counts_expected):
 
 def gate_quint(h):
     spec = f"{PKG}/painter.qnt"
-    h.run("quint-typecheck", [".raven/raven", "quint", "check", spec])
+    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
     qdir = h.evidence / "quint"
     ddir = qdir / "directed"
     ddir.mkdir()
@@ -1396,7 +1396,7 @@ def mutation_copy(h, case):
     root.mkdir(parents=True)
     shutil.copytree(REPO / PKG, root / PKG, ignore=shutil.ignore_patterns("__pycache__", "*.olean"))
     # text/interleave_test.odin imports "../paths", so the sibling must resolve inside the copy too.
-    for name in ("bridge", "ime", "metal", "paths", "text", "ui", "window", "vendor", "scripts", "lean-odin"):
+    for name in ("bridge", "ime", "metal", "paths", "text", "ui", "window", "vendor", "scripts"):
         if (REPO / name).exists():
             (root / name).symlink_to(REPO / name)
     return root
@@ -1500,12 +1500,12 @@ def control_theorem(h):
     clean.write_text(src)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(ldir / "olean"), LEAN_PATH=str(ldir / "olean"))
     (ldir / "olean").mkdir()
-    h.run("control-theorem-baseline", [".raven/raven", "lean", "prove", clean], env=env)
+    h.run("control-theorem-baseline", ["bin/raven", "lean", "prove", clean], env=env)
     broken = src.replace(m.group(0), m.group(0).replace(":= by\n", ":= by\n  exact (by decide : False).elim\n", 1), 1)
     if broken == src:
         raise Gate("control theorem: edit did not apply")
     clean.write_text(broken)
-    out = h.run("control-theorem-mutant", [".raven/raven", "lean", "prove", clean], env=env, expect_fail=True)
+    out = h.run("control-theorem-mutant", ["bin/raven", "lean", "prove", clean], env=env, expect_fail=True)
     if not re.search(r"(?i)error|failed|unsolved|type mismatch", out):
         raise Gate("control theorem: the broken proof did not report a proof error")
     return "theorem"
@@ -1585,7 +1585,7 @@ def main(argv=()):
     h = None
     ok, error, exit_status = False, None, None
     try:
-        h = Harness(SMOKE_INDEX if smoke_only else LOG_INDEX)
+        h = Harness(raven_output.home() / (SMOKE_INDEX if smoke_only else LOG_INDEX))
         print(f"evidence: {h.evidence}", flush=True)
         print(f"log index: {h.index}", flush=True)
         pinned = {rel: sha256(REPO / rel) for rel in sorted(

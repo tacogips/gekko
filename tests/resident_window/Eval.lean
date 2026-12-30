@@ -1,7 +1,7 @@
 /-
   Thin oracle driver for the audited definitions in tests/resident_window/Contract.lean.
   check.py runs it with `LEAN_PATH=<olean> lean --run tests/resident_window/Eval.lean TRACES`
-  after `.raven/raven lean olean` published the audited module. It only decodes the trace
+  after `bin/raven lean olean` published the audited module. It only decodes the trace
   file, calls the proved `rowStep` and prints one keyed line per row, in the format of the
   Odin replay: `<trace> <row> <op> <arg> v1 ... v37`. Only this file performs IO. Malformed
   input aborts with a nonzero exit.

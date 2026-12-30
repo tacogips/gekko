@@ -27,33 +27,29 @@ linux-x64 = { asset_pattern = "lean-*-linux.tar.zst" }
 linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
+[env]
+_.path = ["./bin"]
+
 [tasks."build:raven"]
-depends = ["builds:prepare"]
 # The image and its alias links are published under one lock and only when an input changed: overwriting a running image in place gets it killed on macOS.
-run = [
-  "mkdir -p .raven",
-  "python3 -B scripts/build_once.py --out .raven/raven --install --input 'vendor/raven/cli/*.odin' --input 'vendor/raven/ir/args/*.odin' --input vendor/raven/cli/run_dir.py --input vendor/raven/cli/raven-builds.md --input vendor/raven/cli/build_paths.py -- odin build vendor/raven/cli -out:{out}",
-]
+run = "python3 -B scripts/build_once.py --out bin/raven --install --input 'vendor/raven/cli/*.odin' --input vendor/raven/cli/raven-builds.md --input 'vendor/raven/ir/*.odin' --input 'vendor/raven/ir/args/*.odin' --input 'vendor/raven/ir/cmd/*.odin' --input 'vendor/raven/ir/kernel/*.odin' --input 'vendor/raven/support/*.odin' --input 'vendor/raven/formal/*.odin' --input 'vendor/raven/quint-odin/*.odin' --input vendor/raven/lean-odin/Audit.lean --input vendor/raven/lean-odin/runtime.c --input 'vendor/raven/tests/parity_native/spec/*.odin' -- odin build vendor/raven/cli -o:none -out:{out}"
 
 [tasks."test:metal"]
 depends = ["build:raven"]
 run = [
-  "odin test metal -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/metal-test",
-  "MTL_DEBUG_LAYER=1 odin test gpu -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-test",
-  "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do MTL_DEBUG_LAYER=1 odin test gpu -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/gpu-$mode; done",
-  "odin test metal/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/metal-demo-test",
-  "odin build metal/demo -out:.raven/metal-demo",
-  ".raven/raven lean prove metal/Geometry.lean",
-  ".raven/raven lean prove metal/Batch.lean",
+  "out=$(bin/raven home --create) || exit 1; odin test metal -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/metal-test\"",
+  "out=$(bin/raven home --create) || exit 1; MTL_DEBUG_LAYER=1 odin test gpu -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/gpu-test\"",
+  "out=$(bin/raven home --create) || exit 1; extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do MTL_DEBUG_LAYER=1 odin test gpu -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/gpu-$mode\"; done",
+  "out=$(bin/raven home --create) || exit 1; odin test metal/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/metal-demo-test\"",
+  "out=$(bin/raven home --create) || exit 1; odin build metal/demo -out:\"$out/metal-demo\"",
 ]
 
 [tasks."test:shapes"]
 depends = ["build:raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
-  ".raven/raven lean prove shapes/Span.lean",
-  "odin test shapes -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/shapes-test",
-  "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test shapes -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/shapes-$mode; done",
+  "out=$(bin/raven home --create) || exit 1; odin test shapes -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/shapes-test\"",
+  "out=$(bin/raven home --create) || exit 1; extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test shapes -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/shapes-$mode\"; done",
 ]
 
 [tasks."test:images"]
@@ -198,13 +194,14 @@ depends = ["build:raven"]
 run = "python -B tests/svg_image/check.py"
 
 [tasks.test]
-depends = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes"]
+# verify:formal is the longest task; first in the list, it runs beside the native checks.
+depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
 depends = ["build:raven", "test:text"]
 # Its proofs and controls need a quiet checkout, so inside `test` it runs after every other check.
-wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes"]
+wait_for = ["test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:formal", "verify:raven-output"]
 run = [
   "python -B scripts/test_media_gate.py",
   "python -B .riela/workflows/window-fixture/test_verify.py",
@@ -216,47 +213,36 @@ run = [
 [tasks."test:ui"]
 depends = ["build:raven"]
 run = [
-  "odin test ui -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/ui-test",
-  ".raven/raven quint check ui/scene.qnt",
-  "RAVEN_RUNNER=ui/replay .raven/raven quint test ui/scene.qnt safe 100 60 12345",
-  ".raven/raven lean prove ui/Geometry.lean",
-  ".raven/raven lean prove ui/Areas.lean",
+  "out=$(bin/raven home --create) || exit 1; odin test ui -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/ui-test\"",
 ]
 
 [tasks."verify:scene"]
 description = "Explore the finite focus, capture and hit testing model with TLC"
 depends = ["build:raven"]
-run = ".raven/raven quint verify ui/scene.qnt --backend tlc --max-steps 4 --invariant safe"
+run = "bin/raven verify ui/scene.qnt"
 
 [tasks."test:bridge"]
 depends = ["build:raven"]
 run = [
-  "odin test bridge -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/bridge-test",
-  "odin test bridge/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/bridge-demo-test",
-  "odin build bridge/demo -out:.raven/bridge-demo",
-  ".raven/raven lean prove bridge/Bridge.lean",
+  "out=$(bin/raven home --create) || exit 1; odin test bridge -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/bridge-test\"",
+  "out=$(bin/raven home --create) || exit 1; odin test bridge/demo -vet -o:none -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/bridge-demo-test\"",
+  "out=$(bin/raven home --create) || exit 1; odin build bridge/demo -out:\"$out/bridge-demo\"",
 ]
 
 [tasks."smoke:metal"]
 description = "Open a native Metal window, resize after GPU completion and close"
 depends = ["test:metal"]
-run = ".raven/metal-demo --smoke"
+run = "out=$(bin/raven home --create) || exit 1; \"$out/metal-demo\" --smoke"
 
 [tasks."smoke:bridge"]
 description = "Exercise native pointer events and Metal presentation"
 depends = ["test:bridge"]
-run = ".raven/bridge-demo --smoke"
+run = "out=$(bin/raven home --create) || exit 1; \"$out/bridge-demo\" --smoke"
 
 [tasks."test:text"]
 depends = ["build:raven"]
 run = [
-  "odin test text -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/text-test",
-  ".raven/raven lean prove text/Index.lean",
-  ".raven/raven lean prove text/Composite.lean",
-  ".raven/raven lean prove text/Placement.lean",
-  ".raven/raven lean prove text/Prepared.lean",
-  ".raven/raven lean prove text/Interleave.lean",
-  ".raven/raven lean prove text/Styled.lean",
+  "out=$(bin/raven home --create) || exit 1; odin test text -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/text-test\"",
 ]
 
 [tasks."bench:quads"]
@@ -266,28 +252,21 @@ run = "sh bench/quads/compare.sh"
 [tasks."test:ime"]
 depends = ["build:raven"]
 run = [
-  "odin test ime -vet -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/ime-test",
-  ".raven/raven lean prove ime/Range.lean",
-  ".raven/raven quint check ime/composition.qnt",
-  "odin build ime/replay -out:.raven/ime-replay",
-  ".raven/ime-replay tests/ime-mark-four.itf.json",
-  "RAVEN_RUNNER=ime/replay .raven/raven quint test ime/composition.qnt safe 100 60 12345",
+  "out=$(bin/raven home --create) || exit 1; odin test ime -vet -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/ime-test\"",
+  "out=$(bin/raven home --create) || exit 1; odin build ime/replay -out:\"$out/ime-replay\"",
+  "out=$(bin/raven home --create) || exit 1; \"$out/ime-replay\" tests/ime-mark-four.itf.json",
 ]
 
 [tasks."test:ime-multiline"]
 depends = ["build:raven"]
-run = ".raven/raven builds run -- python -B tests/ime_multiline/check.py"
+run = "bin/raven builds run -- python -B tests/ime_multiline/check.py"
 
 [tasks."test:window"]
 depends = ["build:raven"]
 run = [
-  "odin test window -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-test",
-  "odin build window/demo -vet -out:.raven/window-demo",
-  ".raven/raven lean prove window/Coordinates.lean",
-  ".raven/raven lean prove window/Quiesce.lean",
-  ".raven/raven quint check window/lifecycle.qnt",
+  "out=$(bin/raven home --create) || exit 1; odin test window -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/window-test\"",
+  "out=$(bin/raven home --create) || exit 1; odin build window/demo -vet -out:\"$out/window-demo\"",
   "sh window/check-deferral.sh",
-  "RAVEN_RUNNER=window/replay .raven/raven quint test window/lifecycle.qnt safe 100 60 12345",
 ]
 
 [tasks."verify:resident-window"]
@@ -299,9 +278,9 @@ run = "python -B tests/resident_window/check.py"
 description = "Verify Config.unattended: no ordering, activation or focus, one reading of the process facts, real Metal frames, Lean and Quint replay, controls (two-hour limit), after the window/fixture unit tests and before the geometry startup gate"
 depends = ["build:raven"]
 run = [
-  "odin test window/fixture -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-fixture-test",
+  "out=$(bin/raven home --create) || exit 1; odin test window/fixture -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/window-fixture-test\"",
   "python -B tests/unattended_window/check.py",
-  ".raven/raven builds run -- python -B tests/geometry_startup/check.py",
+  "bin/raven builds run -- python -B tests/geometry_startup/check.py",
 ]
 
 [tasks."verify:resident-unattended"]
@@ -331,32 +310,29 @@ run = "python -B tests/close_request/check.py"
 
 [tasks."smoke:window"]
 depends = ["test:window"]
-run = ".raven/window-demo --smoke"
+run = "out=$(bin/raven home --create) || exit 1; \"$out/window-demo\" --smoke"
 
 [tasks."bench:composite"]
 depends = ["builds:prepare"]
 description = "Time separate and fused background and text encoders on Metal"
 run = [
-  "mkdir -p .raven",
-  "odin build text/bench -vet -o:speed -out:.raven/composite-bench",
-  ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 8 --draws 60",
-  ".raven/composite-bench --pairs 181 --warmup 20 --scale 2 --quads 255 --draws 60",
+  "out=$(bin/raven home --create) || exit 1; odin build text/bench -vet -o:speed -out:\"$out/composite-bench\"",
+  "out=$(bin/raven home --create) || exit 1; \"$out/composite-bench\" --pairs 181 --warmup 20 --scale 2 --quads 8 --draws 60",
+  "out=$(bin/raven home --create) || exit 1; \"$out/composite-bench\" --pairs 181 --warmup 20 --scale 2 --quads 255 --draws 60",
 ]
 
 [tasks."test:paths"]
 depends = ["build:raven"]
 run = [
-  ".raven/raven lean prove paths/Geometry.lean",
-  "odin test paths -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/paths-tests",
+  "out=$(bin/raven home --create) || exit 1; odin test paths -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/paths-tests\"",
 ]
 
 [tasks."bench:interleave"]
 depends = ["builds:prepare"]
 description = "Compare Metal pass boundaries and verify exact BGRA output at both scales"
 run = [
-  "mkdir -p .raven",
-  "odin build text/bench_interleave -vet -o:speed -out:.raven/interleave-coordinator",
-  "env MTL_DEBUG_LAYER=0 .raven/interleave-coordinator",
+  "out=$(bin/raven home --create) || exit 1; odin build text/bench_interleave -vet -o:speed -out:\"$out/interleave-coordinator\"",
+  "out=$(bin/raven home --create) || exit 1; env MTL_DEBUG_LAYER=0 \"$out/interleave-coordinator\"",
 ]
 
 [tasks."verify:gekko-input"]
@@ -388,12 +364,13 @@ base=f05554317bfec81b8901d9a61462d338f275833a
 git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$base"
 python -B "$safety/check.py" --base "$base"
 python -B "$safety/test_check.py"
-odin test "$safety/examples" -vet -vet-nil-deref -vet-uninitialized -vet-atomic-access -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/odin-safety-examples
+out=$(bin/raven home --create) || exit 1
+odin test "$safety/examples" -vet -vet-nil-deref -vet-uninitialized -vet-atomic-access -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/odin-safety-examples"
 '''
 
 [tasks."verify:packages"]
 depends = ["builds:prepare", "build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -449,7 +426,6 @@ production_deps popup/consumer --require popup --forbid gpu --forbid metal --for
 production_deps tests/draw_helpers/consumer --require window --require shapes --require popup --require accessibility --forbid bridge --forbid scene_paint --forbid gputest
 production_deps tests/motion/consumer --require window --require metal --forbid status_item --forbid scene_paint --forbid bridge --forbid ui --forbid popup
 production_deps spawn_attrs --forbid metal --forbid gpu --forbid window --forbid ui --forbid text --forbid bridge --forbid ime
-mkdir -p .raven
 out="$RAVEN_RUN_DIR"
 odin test tests/imports -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/test"
 # Scripted setter and cleanup failures of the spawn-attribute owner.
@@ -459,6 +435,7 @@ python -B tests/imports/check_hidden.py "$out"
 '''
 
 [tasks."bench:quad-pair"]
+depends = ["build:raven"]
 description = "Compare exact Metal pixels and timings with the batched renderer"
 run = "python -B bench/quads/paired.py"
 
@@ -478,10 +455,14 @@ depends = ["build:raven"]
 run = ["python -B pixel_buffer/test_check.py", "python -B pixel_buffer/pass/test_stages.py StageTests.test_debug_requires_tracked_nonzero_test_count_and_success StageTests.test_speed_requires_optimized_tracked_successful_nonzero_tests", "python -B pixel_buffer/check.py"]
 
 [tasks."builds:prepare"]
-run = "python -B vendor/raven/cli/build_paths.py --project ."
+description = "Create and print Raven's output directory for this checkout"
+depends = ["build:raven"]
+run = "bin/raven home --create"
 
 [tasks."builds:migrate"]
-run = "python -B vendor/raven/cli/build_paths.py --project . --migrate"
+description = "Move an old local .raven tree into Raven's output directory (stop checks first)"
+depends = ["build:raven"]
+run = "bin/raven builds migrate"
 
 [tasks."verify:pass-lifetime"]
 description = "Check scoped encoder lifetime against Lean and Quint"
@@ -494,15 +475,14 @@ run = [
 [tasks."verify:picking"]
 depends = ["build:raven"]
 run = [
-  ".raven/raven lean prove paths/Picking.lean",
-  "odin test tests/picking -vet -debug -o:none -define:PICKING_TEST_HOOKS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/picking-debug",
-  "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test tests/picking -vet -o:$mode -define:PICKING_TEST_HOOKS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/picking-$mode; done",
+  "out=$(bin/raven home --create) || exit 1; odin test tests/picking -vet -debug -o:none -define:PICKING_TEST_HOOKS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/picking-debug\"",
+  "out=$(bin/raven home --create) || exit 1; extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin test tests/picking -vet -o:$mode -define:PICKING_TEST_HOOKS=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/picking-$mode\"; done",
 ]
 
 [tasks."verify:utility-panel"]
 description = "Exercise nonactivating utility panel focus and input"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 odin build tests/utility_panel -out:"$RAVEN_RUN_DIR/utility-panel"
 "$RAVEN_RUN_DIR/utility-panel"
@@ -519,13 +499,14 @@ run = "python -B tests/window_capture/check.py"
 [tasks."verify:accessibility"]
 description = "Verify accessibility dependencies, press behavior, and native panel"
 depends = ["build:raven"]
-shell = ".raven/raven builds run -- sh -e -c"
+shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 export TMPDIR="$RAVEN_RUN_DIR" TMP="$RAVEN_RUN_DIR" TEMP="$RAVEN_RUN_DIR"
 python -B .agents/skills/odin-package-design/scripts/deps.py accessibility --require window --forbid bridge
 sh tests/accessibility/boundary/check.sh
 odin test accessibility -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_THREADS=1 -out:"$RAVEN_RUN_DIR/accessibility-tests"
+bin/raven verify tests/accessibility/Press.qnt
 sh tests/accessibility/verify_press.sh
 odin build tests/accessibility/panel -define:AX_TEST_POSTS=true -out:"$RAVEN_RUN_DIR/accessibility-panel"
 python3 -B -c 'import os, subprocess; subprocess.run([os.path.join(os.environ["RAVEN_RUN_DIR"], "accessibility-panel")], timeout=25, check=True)'
@@ -533,16 +514,16 @@ python3 -B -c 'import os, subprocess; subprocess.run([os.path.join(os.environ["R
 
 [tasks."verify:triangles"]
 depends = ["build:raven"]
-run = ".raven/raven lean prove ui/TriangleSchedule.lean"
+run = "bin/raven verify ui/TriangleSchedule.lean"
 
 [tasks."test:triangles"]
 depends = ["verify:triangles", "test:ui", "test:bridge", "test:metal", "test:scene-paint"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
-  "binary=$(python3 -B scripts/check_modes.py binary) || exit 2; odin test metal -vet -o:$binary -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/triangle-metal-$binary",
-  "odin build tests/triangle_consumer -vet -debug -o:none -out:.raven/triangle-consumer-debug",
-  ".raven/triangle-consumer-debug",
-  "extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin build tests/triangle_consumer -vet -o:$mode -out:.raven/triangle-consumer-$mode; .raven/triangle-consumer-$mode; done",
+  "out=$(bin/raven home --create) || exit 1; binary=$(python3 -B scripts/check_modes.py binary) || exit 2; odin test metal -vet -o:$binary -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:\"$out/triangle-metal-$binary\"",
+  "out=$(bin/raven home --create) || exit 1; odin build tests/triangle_consumer -vet -debug -o:none -out:\"$out/triangle-consumer-debug\"",
+  "out=$(bin/raven home --create) || exit 1; \"$out/triangle-consumer-debug\"",
+  "out=$(bin/raven home --create) || exit 1; extra=$(python3 -B scripts/check_modes.py extra) || exit 2; for mode in $extra; do odin build tests/triangle_consumer -vet -o:$mode -out:\"$out/triangle-consumer-$mode\"; \"$out/triangle-consumer-$mode\"; done",
 ]
 
 [tasks."verify:image-codec"]
@@ -574,3 +555,14 @@ run = [
 description = "Run the whole suite as the release check: unoptimized and -o:speed builds"
 env = { ODIN_CHECK_RELEASE = "1" }
 run = "mise run test"
+
+[tasks."verify:formal"]
+description = "Run every proof, model, binding and replay that raven verify finds (raven verify --list names them)"
+depends = ["build:raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "bin/raven verify --jobs 2"
+
+[tasks."verify:raven-output"]
+description = "Check direct Raven output, discovery, and replay entry points"
+depends = ["build:raven"]
+run = "python3 -B tests/raven_output/check.py"

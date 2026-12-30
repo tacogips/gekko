@@ -48,6 +48,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 PKG_DIR = REPO / "text" / "boundaries"
 CONTRACT_FILES = ("design.md", "Caret.lean", "boundary.qnt")
 
@@ -105,7 +112,7 @@ class Runner:
             )
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                env["PATH"] = f"{lean_root}/bin{os.pathsep}{env.get('PATH', '')}"
+                env["PATH"] = raven_output.lean_path(env)["PATH"]
         self.env = env
         self.counter = 0
         self.commands: list[dict] = []
@@ -176,8 +183,8 @@ class Runner:
 def gate_tools(r: Runner) -> None:
     if platform.system() != "Darwin":
         raise CheckError("macOS Darwin host is required")
-    if not (REPO / ".raven" / "raven").is_file():
-        raise CheckError("missing .raven/raven; run `mise run build:raven` first")
+    if not (raven_output.RAVEN).is_file():
+        raise CheckError("missing bin/raven; run `mise run build:raven` first")
     for tool in ("odin", "lean", "quint", "nm", "otool", "sw_vers", "sysctl"):
         if shutil.which(tool, path=r.env.get("PATH")) is None:
             raise CheckError(f"missing required tool: {tool}")
@@ -208,7 +215,7 @@ def gate_lean_differential(r: Runner) -> None:
     olean_dir.mkdir()
     lean_env = dict(r.env, RAVEN_LEAN_OLEAN=str(olean_dir), LEAN_PATH=str(olean_dir))
 
-    r.run("lean-olean", [".raven/raven", "lean", "olean", "text/boundaries/Caret.lean"], env=lean_env)
+    r.run("lean-olean", ["bin/raven", "lean", "olean", "text/boundaries/Caret.lean"], env=lean_env)
     for rel in ("text/Index.olean", "text/boundaries/Caret.olean"):
         if not (olean_dir / rel).is_file():
             raise CheckError(f"expected published olean missing: {rel}")

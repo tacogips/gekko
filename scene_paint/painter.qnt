@@ -6,7 +6,7 @@
 // the first. Expected results (res, hits, misses and the state columns) are never inputs.
 //
 // ---- exact commands (check.py adapts these; run from the repository root) ---------------------
-//   typecheck : .raven/raven quint check scene_paint/painter.qnt        (or `quint typecheck`)
+//   typecheck : bin/raven quint check scene_paint/painter.qnt        (or `quint typecheck`)
 //   directed  : quint test scene_paint/painter.qnt --backend rust --seed 12345 --max-samples 1 \
 //                 --out-itf <dir>/{test}.itf.json          (one ITF file per name below)
 //   random    : quint run scene_paint/painter.qnt --backend rust --invariant safe \

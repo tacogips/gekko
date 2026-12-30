@@ -24,7 +24,7 @@ import check_modes  # noqa: E402
 
 
 def validate_evidence(value):
-    """Require an existing, empty, non-symlink absolute directory under <ROOT>/.raven."""
+    """Require an existing, empty, non-symlink absolute directory under Raven home."""
     if not value:
         raise ValueError("RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory")
     path = evidence_path(ROOT, value)

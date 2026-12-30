@@ -8,13 +8,19 @@ import sys
 root = Path(__file__).resolve().parents[3]
 sys.path.append(str(root / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 os.chdir(root)
-Path(".raven").mkdir(exist_ok=True)
-log = Path(".raven/quad-pack-check.log")
+log = (raven_output.home() / "quad-pack-check.log")
 commands = [
     ["run", "test:metal"],
     ["exec", "--", "odin", "test", "metal", "-vet", f"-o:{check_modes.binary_mode()}",
-     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:.raven/quad-pack-tests"],
+     "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{raven_output.home() / 'quad-pack-tests'}"],
     ["run", "bench:quad-pair"],
 ]
 passed = False

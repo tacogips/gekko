@@ -1,7 +1,7 @@
 /-
   Thin oracle driver for the audited definitions in status_item/Contract.lean. check.py
   runs it with `LEAN_PATH=<olean> lean --run status_item/Eval.lean CORPUS` after
-  `.raven/raven lean olean status_item/Contract.lean` published the audited module. It only
+  `bin/raven lean olean status_item/Contract.lean` published the audited module. It only
   decodes the corpus, calls the proved definitions and prints one keyed line per case, in
   exactly the format of status_item/oracle (an Odin driver of the production decisions).
   Only this file performs IO. Malformed input aborts with a nonzero exit.

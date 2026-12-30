@@ -2,8 +2,8 @@
 
 Build for macOS AppKit and Metal only with Odin dev-2026-12.
 Read the pinned Raven sources under vendor/raven in this checkout.
-Use the local .raven/raven CLI built by mise run build:raven.
-Keep generated binaries and traces under .raven.
+Build the pinned CLI at `bin/raven` with `mise run build:raven`.
+Keep generated binaries and traces in the directory printed by `bin/raven home`.
 Run the suite with `mise run check` (docs/migration/check-runner.md); `mise run test` reuses nothing.
 Checks compile with `-o:none`. Only the release check, `mise run test:release` (`ODIN_CHECK_RELEASE=1`), adds `-o:speed`.
 Take the modes from `scripts/check_modes.py`, never from a list in a script; `mise run verify:check-modes` enforces this.
@@ -27,10 +27,23 @@ defaults to `$HOME/.builds/odin`. The hash is the first 12 hexadecimal digits
 of SHA-256 of the canonical absolute checkout path. Never hardcode a checkout
 name in the build root. For isolated runs use `mktemp -d "$root/run.XXXXXXXX"`.
 Point TMPDIR, TMP and TEMP at that private run directory and clean up only
-that run on exit. Keep Raven traces and verification binaries under `.raven`.
+that run on exit. Keep Raven traces and verification binaries under Raven's output directory.
 
 Use `python3 -B scripts/odin_paths.py --logical` to display paths through
 the configured root, including `~/.builds` symlinks. The default form returns
 the same directory with links resolved for tools that require it. Always
-quote the result. Run checks directly in the current background job without
+quote the result. Run checks as foreground children without
 opening a terminal window or creating a `.command` launcher.
+
+## Formal verification
+
+- While coding, run `odin check` and the tests of the changed package.
+- For a finished part, run its models and proofs with `bin/raven verify PATH`.
+- In review, read the logs and repeat checks that are missing, failed or outdated.
+- Reuse a pass with the same inputs, options and Raven commit.
+- Run the complete suite once before merge. It includes `mise run verify:formal`.
+- For a rule that must hold, use `raven quint verify SPEC --invariant NAME`.
+  For one that must be violated, use `raven quint refute SPEC NAME`.
+  Limit searches to three minutes each and two at a time. A missing verdict fails the check.
+
+Remove old output links with `bin/raven builds unlink`.

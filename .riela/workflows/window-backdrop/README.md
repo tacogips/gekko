@@ -76,5 +76,5 @@ of a corrupted replay, and targeted mutations of alpha handling and view
 ownership. Require a passing original, the expected failure at the target
 assertion, and a passing restored original. Timeouts and build errors
 are failures. Keep logs. Print BACKDROP_CONTROLS_OK alone only on success.
-Inspect .raven/window-backdrop-verify.log on retries. Neon reviews code
+Inspect "$(bin/raven home)/window-backdrop-verify.log" on retries. Neon reviews code
 and actual evidence against the baseline and the design.

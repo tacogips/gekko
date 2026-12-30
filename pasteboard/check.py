@@ -6,7 +6,7 @@ Run from the repository root:
     mise exec -- python3 -B pasteboard/check.py
 
 Every executable test is built from a disposable staged copy under
-`.raven/pasteboard.<unique>/stage/` so that the user's general pasteboard cannot be
+`pasteboard.<unique>/stage/` under Raven home so that the user's general pasteboard cannot be
 selected (see pasteboard/design.md, "Native acceptance and isolation"). Evidence (logs,
 binaries, Lean output, ITF traces, manifest.json) stays in that evidence directory, whose
 absolute path is printed at the start and again on exit, including on failure.
@@ -29,6 +29,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 MODES = check_modes.modes()
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 TEST_DEFINES = [
@@ -128,7 +135,7 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{lean_root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         for tool in ("odin", "quint", "lean", "otool"):
             if shutil.which(tool) is None:
                 raise Gate(f"missing tool: {tool}")
@@ -137,8 +144,7 @@ class Harness:
         ).stdout.strip()
         if not scratch_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="pasteboard.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("pasteboard.")
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=scratch_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))
         for sub in ("logs", "bin", "stages", "lean", "quint", "neg"):
@@ -701,9 +707,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     if not (REPO / "vendor/raven/quint-odin/replay.odin").is_file():
         raise Gate("missing pinned vendor/raven sources")
     h.run("quint-version", ["quint", "--version"])
@@ -746,7 +752,7 @@ def gate_proof(h):
     source = REPO / "pasteboard/Bounds.lean"
     digest = sha256(source)
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "pasteboard/Bounds.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "pasteboard/Bounds.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
@@ -766,7 +772,7 @@ def gate_proof(h):
 
 def gate_quint(h):
     spec = "pasteboard/pasteboard.qnt"
-    h.run("quint-typecheck", [".raven/raven", "quint", "check", spec])
+    h.run("quint-typecheck", ["bin/raven", "quint", "check", spec])
     qdir = h.evidence / "quint"
     plans = (
         ("directed", ["--init", "init", "--step", "directedStep", "--max-samples", "1", "--n-traces", "1",

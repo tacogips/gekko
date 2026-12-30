@@ -6,6 +6,13 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 ROOT = Path(__file__).resolve().parents[1]
 gate = runpy.run_path(str(ROOT / "scene_paint/check.py"))
 PROD = ["bridge/bridge.odin", "metal/renderer.odin", "scene_paint/decide.odin",
@@ -28,7 +35,7 @@ class ReplayEvidence(unittest.TestCase):
 
 class CompilerInputs(unittest.TestCase):
     def check(self, kind, files):
-        scratch = ROOT / ".raven"
+        scratch = raven_output.home()
         scratch.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as work:
             inputs = Path(work) / "inputs.json"

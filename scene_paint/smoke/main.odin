@@ -17,8 +17,8 @@ package main
 // Closing inside draw abandons that particular frame; the earlier frames have submitted.
 // This establishes execution and GPU completion. Visibility remains unverified.
 //
-//   odin build scene_paint/smoke -vet -o:speed -out:.raven/scene-paint-smoke
-//   .raven/scene-paint-smoke        (exit 0 and one `SMOKE ok ...` line)
+//   odin build scene_paint/smoke -vet -o:speed -out:"$(bin/raven home)/scene-paint-smoke"
+//   "$(bin/raven home)/scene-paint-smoke"        (exit 0 and one `SMOKE ok ...` line)
 
 import "base:intrinsics"
 import "core:fmt"

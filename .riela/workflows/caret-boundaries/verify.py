@@ -21,7 +21,7 @@ DESIGN = ('design.md', 'Caret.lean', 'boundary.qnt')
 INPUTS = ('pixel_buffer', 'window', 'scene_paint', 'ui', 'text', 'gpu', 'metal', 'gputest', 'vendor/raven', 'scripts', 'mise.toml',
           '.agents/skills/odin-package-design', '.riela/workflows/caret-boundaries')
 # The files that fix the proof tools: the pinned versions, the prover binary and its audit helper.
-TOOLS = ('mise.toml', '.raven/raven', 'lean-odin/audit_axioms.py', 'lean-odin/Audit.lean')
+TOOLS = ('mise.toml', 'bin/raven', 'vendor/raven/lean-odin/Audit.lean')
 # Local mise files that could select other tools than the pinned mise.toml.
 MISE_OVERRIDES = ('mise.local.toml', '.mise.toml', '.mise.local.toml', '.tool-versions',
                   '.mise/config.toml', 'mise/config.toml', '.config/mise.toml')
@@ -97,7 +97,7 @@ def evidence(env):
 
 
 def same_evidence(inputs, env):
-    """The snapshot leaves out .raven and the imported sources may lie outside it."""
+    """Imported sources may lie outside the snapshot."""
     if evidence(env) != inputs:
         raise ValueError('proof inputs changed during the stage, repeat the proof gate')
 
@@ -146,7 +146,7 @@ def verify(base, log, prove, text_tested=False):
             raise ValueError('tools changed since proof gate, repeat the proof gate')
     out = Path(tempfile.mkdtemp(dir=base, prefix='caret-boundaries.'))
     print('Evidence', out, file=log, flush=True)
-    raven = '.raven/raven'
+    raven = 'bin/raven'
     source = PKG + '/' + DESIGN[1]
     if prove:
         run(log, [raven, 'lean', 'prove', source],
@@ -182,8 +182,7 @@ def main(prove):
     result = dict(passed=False)
     try:
         base, build = prepare_raven()
-        if not base.samefile('.raven'):
-            raise ValueError('Raven home mismatch')
+
         path = base / ('caret-boundaries-prove.log' if prove else 'caret-boundaries-verify.log')
         result['log'] = str(path)
         with path.open('w') as log:

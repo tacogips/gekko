@@ -1,7 +1,7 @@
 /-
   Thin oracle driver for the audited definitions in tests/file_sheet/Contract.lean. check.py
   runs it with `LEAN_PATH=<olean> lean --run tests/file_sheet/Eval.lean CORPUS` after
-  `.raven/raven lean olean tests/file_sheet/Contract.lean` published the audited module. It
+  `bin/raven lean olean tests/file_sheet/Contract.lean` published the audited module. It
   only decodes the corpus, calls the proved definitions and prints one keyed line per step, in
   exactly the format of tests/file_sheet/replay `vectors` (an Odin driver of the production
   state procedures). Only this file performs IO. Malformed input aborts with a nonzero exit.

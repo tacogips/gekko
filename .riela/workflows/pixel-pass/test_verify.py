@@ -10,11 +10,18 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 
 def main():
     subprocess.run(["mise", "run", "builds:prepare"], check=True)
     source = Path(__file__).resolve()
-    with tempfile.TemporaryDirectory(dir=".raven") as directory:
+    with tempfile.TemporaryDirectory(dir=raven_output.home()) as directory:
         root = Path(directory).resolve()
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
         verify.parent.mkdir(parents=True)
@@ -23,18 +30,14 @@ def main():
         os.chdir(root)
         try:
             for case in ("valid", "external_root", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
-                if case == "external_root":
-                    target = root / "external builds"
-                    (root / ".raven").rename(target)
-                    (root / ".raven").symlink_to(target, target_is_directory=True)
+                target = root / ("external builds" if case == "external_root" else "output")
+                target.mkdir(exist_ok=True)
                 calls = []
 
                 def run(command, *, env, **kwargs):
                     if command == ["mise", "run", "builds:prepare"]:
                         assert not calls
-                        (root / ".raven").mkdir(exist_ok=True)
                         return subprocess.CompletedProcess(command, 0, "")
-                    assert (root / ".raven").is_dir()
                     calls.append(command)
                     if "GEKKO_PASS_EVIDENCE" in env and case != "stale":
                         base = Path(env["GEKKO_PASS_EVIDENCE"])
@@ -69,7 +72,7 @@ def main():
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
-                with patch("subprocess.run", run), contextlib.redirect_stdout(output):
+                with patch("subprocess.run", run), patch("raven_output._home", return_value=target), contextlib.redirect_stdout(output):
                     runpy.run_path(str(verify), run_name="__main__")
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:raven'], ['mise', 'exec', '--', 'python', '-B', 'pixel_buffer/pass/check.py'], ['mise', 'run', 'verify:pixel-buffer']]

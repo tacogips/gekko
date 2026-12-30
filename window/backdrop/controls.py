@@ -80,7 +80,7 @@ def window_test(name, cwd=None):
 
 
 def stage_copy():
-    """Copy the checkout (minus .git/.raven/vendor) under EVIDENCE once.
+    """Copy the checkout (excluding Git metadata, the legacy output link and vendor) under EVIDENCE once.
 
     vendor/ is symlinked to the pinned original and only read through it.
     Mutation checks edit and restore files on this copy, so the original
@@ -92,7 +92,7 @@ def stage_copy():
         shutil.rmtree(dest)
     dest.mkdir(parents=True)
     for child in ROOT.iterdir():
-        if child.name in {".git", ".raven", "vendor", "node_modules"}:
+        if child.name in {".git", ".raven", "vendor", "node_modules", "bin"}:
             continue
         if EVIDENCE.is_relative_to(child.resolve()):
             continue  # evidence lives inside this child; never copy it
@@ -103,7 +103,6 @@ def stage_copy():
         elif child.is_file() or child.is_symlink():
             shutil.copy2(child, target, follow_symlinks=False)
     (dest / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
-    (dest / ".raven").mkdir(exist_ok=True)
     STAGE = dest
     return dest
 
@@ -479,9 +478,9 @@ def corrupted_replay():
           "all five directed runs pass")
     rc, out = run("replay-negative", [str(replay_bin), "--negative"])
     check(rc == 0 and "negative test" in out, "negative replay self-test passes")
-    rc, out = run("quint-simulate-1", [".raven/raven", "quint", "simulate",
+    rc, out = run("quint-simulate-1", ["bin/raven", "quint", "simulate",
                                       PKG + "/appearance.qnt", "safe", "1", "60", "12345"])
-    m = re.search(r"ITF directory (\S+)", out)
+    m = re.search(r"ITF directory (.+) \(seed \d+\)", out)
     check(rc == 0 and m, "one trace generated")
     if not m:
         return

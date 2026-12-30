@@ -6,7 +6,7 @@ package main
 // setup tokens, snapshot) from op and arg alone, and compares every Quint
 // column including fx and beforeDepth on every row.
 //
-// Build/run via: RAVEN_RUNNER=window/backdrop/replay .raven/raven quint test
+// Build/run via: RAVEN_RUNNER=window/backdrop/replay bin/raven quint test
 //   window/backdrop/appearance.qnt safe 100 60 12345
 // Directed: --directed (trackingFailureTest and nativeTest expectations)
 // Negative: --negative (a mutated expected column must be rejected)

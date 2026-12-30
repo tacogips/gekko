@@ -33,7 +33,7 @@ def validate_evidence(value):
     try:
         return evidence_path(ROOT, value)
     except ValueError as exc:
-        raise ValueError(f"use a fresh directory under .raven: {exc}") from exc
+        raise ValueError(f"use a fresh directory under Raven home: {exc}") from exc
 
 
 def publish(evidence, stages):

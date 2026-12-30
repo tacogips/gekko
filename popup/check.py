@@ -9,7 +9,7 @@ the popup tests plus the public-API consumer; mutation controls on private
 copies; unchanged sources.
 
 Evidence (logs, binaries, rows, traces, mutation copies, manifest.json) stays in a
-unique .raven/popup-check.* directory. Nothing here writes to git or edits sources.
+unique `popup-check.*` directory under Raven home. Nothing here writes to git or edits sources.
 """
 
 import hashlib
@@ -28,6 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes  # noqa: E402
+import raven_output  # noqa: E402
 import check_runner  # noqa: E402
 
 MODES = check_modes.modes()
@@ -39,7 +40,6 @@ DEFINES = [
 SPEC = "popup/owner.qnt"
 SEED, TRACES, STEPS = 12345, 100, 60
 SIM_SEEDS, SIM_SAMPLES = (17, 101, 2026), 3000
-REACHABLE = ("noChoice", "noNested", "noKeep", "noPassive")
 DIRECTED = ["menuPressRun", "outsideRun", "escapeRun", "chordRun", "replaceRun", "heldPressRun", "blurRun",
             "passiveRun", "passiveKeepRun"]
 TEST_COUNT = 20
@@ -75,14 +75,13 @@ class Harness:
             where = subprocess.run(["mise", "where", "github:leanprover/lean4"], capture_output=True, text=True)
             root = where.stdout.strip()
             if where.returncode == 0 and (Path(root) / "bin" / "lean").is_file():
-                os.environ["PATH"] = f"{root}/bin{os.pathsep}{os.environ.get('PATH', '')}"
+                os.environ["PATH"] = raven_output.lean_path(os.environ)["PATH"]
         build_root = subprocess.run(
             [sys.executable, "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=True
         ).stdout.strip()
         if not build_root:
             raise Gate("scripts/odin_paths.py printed no build root")
-        Path(".raven").mkdir(exist_ok=True)
-        self.evidence = Path(tempfile.mkdtemp(prefix="popup-check.", dir=".raven")).resolve()
+        self.evidence = raven_output.fresh("popup-check.")
         Path(build_root).mkdir(parents=True, exist_ok=True)
         self.run_tmp = Path(tempfile.mkdtemp(prefix="run.", dir=build_root)).resolve()
         self.env = dict(os.environ, TMPDIR=str(self.run_tmp), TMP=str(self.run_tmp), TEMP=str(self.run_tmp))
@@ -165,9 +164,9 @@ def gate_tools(h):
     version = h.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in version:
         raise Gate(f"Odin dev-2026-12 required, got {version.strip()!r}")
-    raven = REPO / ".raven" / "raven"
+    raven = raven_output.RAVEN
     if not raven.is_file() or not os.access(raven, os.X_OK):
-        raise Gate("missing .raven/raven: run `mise run build:raven` first")
+        raise Gate("missing bin/raven: run `mise run build:raven` first")
     h.run("quint-version", ["quint", "--version"])
     h.run("lean-version", ["lean", "--version"])
 
@@ -192,12 +191,12 @@ def gate_proof(h):
     olean = lean_dir / "olean"
     olean.mkdir()
     env = dict(h.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
-    out = h.run("lean-prove", [".raven/raven", "lean", "prove", "popup/Place.lean"], env=env)
+    out = h.run("lean-prove", ["bin/raven", "lean", "prove", "popup/Place.lean"], env=env)
     m = re.search(r"axiom audit ok: .*\((\d+) declarations, (\d+) theorems", out)
     if not m or int(m.group(2)) == 0:
         raise Gate("Lean axiom audit evidence missing or zero theorems")
     h.coverage["lean_theorems"] = int(m.group(2))
-    h.run("lean-olean", [".raven/raven", "lean", "olean", "popup/Place.lean"], env=env)
+    h.run("lean-olean", ["bin/raven", "lean", "olean", "popup/Place.lean"], env=env)
     rows = lean_dir / "rows.txt"
     h.run("lean-rows", ["lean", "-DwarningAsError=true", "--run", "popup/PlaceDriver.lean"], env=env,
           stdout_to=rows)
@@ -215,7 +214,7 @@ def replay_count(out, expected, label):
 
 
 def gate_quint(h):
-    h.run("quint-check", [".raven/raven", "quint", "check", SPEC])
+    h.run("quint-check", ["bin/raven", "quint", "check", SPEC])
     directed = h.evidence / "quint" / "directed"
     directed.mkdir()
     h.run("quint-directed", ["quint", "test", SPEC, "--backend", "rust", "--match", "Run$", "--out-itf",
@@ -224,28 +223,22 @@ def gate_quint(h):
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
     env = dict(h.env, RAVEN_RUNNER="popup/replay")
-    out = h.run("quint-random", [".raven/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
+    out = h.run("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
     replay_count(out, TRACES, "random")
     exe = h.build("replay-build", "popup/replay", flags=["-vet"]).path
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
-    h.coverage.update(directed_traces=len(files), random_traces=TRACES, safe_seeds=len(SIM_SEEDS),
-                      reachability=len(REACHABLE))
+    h.coverage.update(directed_traces=len(files), random_traces=TRACES, safe_seeds=len(SIM_SEEDS))
     return exe, directed
 
 
-def simulate(h, seed, invariant, name, expect_fail=False):
+def simulate(h, seed, invariant, name):
     return h.run(name, ["quint", "run", SPEC, "--backend", "rust", "--max-steps", STEPS, "--max-samples",
-                        SIM_SAMPLES, "--seed", seed, "--invariant", invariant], expect_fail=expect_fail)
-
-
-def reach(h, name):
-    if "[violation]" not in simulate(h, SIM_SEEDS[0], name, f"quint-reach-{name}", expect_fail=True):
-        raise Gate(f"reachability {name}: failed without a violation")
+                        SIM_SAMPLES, "--seed", seed, "--invariant", invariant])
 
 
 def gate_checks(h):
-    """Proofs with the tests that need their rows, traces, seeds and reachability, side by side."""
+    """Proofs with the tests that need their rows, traces and seeds, side by side."""
     def proof_and_tests():
         rows = gate_proof(h)
         gate_tests(h, rows)
@@ -253,7 +246,6 @@ def gate_checks(h):
 
     jobs = [("lean-and-tests", proof_and_tests), ("quint-traces", lambda: gate_quint(h))]
     jobs += [(f"quint-safe-{s}", lambda s=s: simulate(h, s, "safe", f"quint-safe-{s}")) for s in SIM_SEEDS]
-    jobs += [(f"quint-reach-{n}", lambda n=n: reach(h, n)) for n in REACHABLE]
     results = check_runner.parallel(jobs)
     return results[0], *results[1]
 

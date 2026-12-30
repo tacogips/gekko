@@ -16,6 +16,7 @@ import tempfile
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 import shared_build
 
@@ -156,10 +157,10 @@ class Check:
         olean.mkdir()
         env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
         plan = "image_codec/Plan.lean"
-        proof = self.execute("lean-prove", [REPO / ".raven/raven", "lean", "prove", plan], env=env)
+        proof = self.execute("lean-prove", [raven_output.RAVEN, "lean", "prove", plan], env=env)
         if not re.search(r"axiom audit ok: .*\(\d+ declarations, [1-9]\d* theorems", proof):
             raise gate_verdicts.Reject("missing Lean axiom audit")
-        self.execute("lean-olean", [REPO / ".raven/raven", "lean", "olean", plan], env=env)
+        self.execute("lean-olean", [raven_output.RAVEN, "lean", "olean", plan], env=env)
         output = self.execute("lean-rows", ["mise", "exec", "--", "lean", "-DwarningAsError=true", "--run",
                                            "image_codec/PlanDriver.lean"], env=env)
         rows = [line for line in output.splitlines() if line.startswith("ROW ")]
@@ -223,7 +224,7 @@ def main():
     build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"],
                                 cwd=REPO, check=True, text=True, capture_output=True,
                                 timeout=shared_build.CHILD_SECONDS).stdout.strip()
-    output_root = REPO / ".raven"
+    output_root = raven_output.home()
     output_root.mkdir(exist_ok=True)
     evidence = Path(tempfile.mkdtemp(dir=output_root, prefix="rest-gekko-check."))
     print(f"Rest Gekko evidence: {evidence}", flush=True)

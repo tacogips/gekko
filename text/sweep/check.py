@@ -15,7 +15,7 @@ Gates (every gate fails closed; repository tree is never modified):
   2. lean_diff      Fresh oleans in <work>/lean/olean, evaluate Gekko.Text.Sweep.vectors,
                     compare all 6 rows (lengths, values, errors, nil on row 5) against real
                     Odin index_table_init + caret_stop_units + public caret_boundaries
-  3. quint_replay   100 Quint traces via `.raven/raven quint test` (`RAVEN_RUNNER=text/sweep/replay`)
+  3. quint_replay   100 Quint traces via `bin/raven quint test` (`RAVEN_RUNNER=text/sweep/replay`)
                     plus observable-corruption negative controls (`units`, `cursor`)
   4. advance_bounds Test-only build (`-define:SWEEP_COUNT_ADVANCES=true`) exercising allocation
                     failures, invalid inputs, oracle equivalence and executable advance bounds
@@ -54,6 +54,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_modes  # noqa: E402
+
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
 SWEEP_DIR = REPO / "text" / "sweep"
 CONTRACT_FILES = ("design.md", "Sweep.lean", "sweep.qnt")
 REF_COMMIT = "9a6769ce57bb3d4916bf6a625ff30b7a8f2f1fe9"
@@ -110,13 +117,12 @@ class Runner:
         ev_logical = Path(os.path.abspath(ev_raw))
         ev_real = ev_raw.resolve()
         repo_real = REPO.resolve()
-        raven_logical = Path(os.path.abspath(repo_real / ".raven"))
-        raven_real = (repo_real / ".raven").resolve()
+        raven_logical = raven_real = raven_output.home()
 
         if not ev_real.is_relative_to(raven_real):
             raise CheckError(f"evidence directory must resolve inside Raven home {raven_real}: {evidence_dir}")
         if ev_logical.is_relative_to(repo_real) and not ev_logical.is_relative_to(raven_logical):
-            raise CheckError(f"evidence directory must be under .raven: {evidence_dir}")
+            raise CheckError(f"evidence directory must be under Raven home: {evidence_dir}")
 
         os.chdir(REPO)
         if not ev_real.exists():
@@ -152,7 +158,7 @@ class Runner:
             )
             lean_root = where.stdout.strip()
             if where.returncode == 0 and lean_root and (Path(lean_root) / "bin" / "lean").is_file():
-                env["PATH"] = f"{lean_root}/bin{os.pathsep}{env.get('PATH', '')}"
+                env["PATH"] = raven_output.lean_path(env)["PATH"]
         self.env = env
         self.counter = 0
         self.commands: list[dict] = []
@@ -225,18 +231,18 @@ class Runner:
 def gate_tools_and_contract(r: Runner, before_hashes: dict[str, str]) -> None:
     if platform.system() != "Darwin":
         raise CheckError("macOS Darwin host is required")
-    if not (REPO / ".raven" / "raven").is_file():
-        raise CheckError("missing .raven/raven; run `mise run build:raven` first")
+    if not (raven_output.RAVEN).is_file():
+        raise CheckError("missing bin/raven; run `mise run build:raven` first")
     for tool in ("odin", "lean", "quint", "git", "nm", "otool", "sw_vers", "sysctl"):
         if shutil.which(tool, path=r.env.get("PATH")) is None:
             raise CheckError(f"missing required tool: {tool}")
 
     # Verify frozen contract stamp if present.
-    stamp = REPO / ".raven" / "caret-sweep-contract.json"
+    stamp = raven_output.home() / "caret-sweep-contract.json"
     if stamp.is_file() and not stamp.is_symlink():
         stamped = json.loads(stamp.read_text())
         if stamped != before_hashes:
-            raise CheckError("frozen contract files differ from .raven/caret-sweep-contract.json")
+            raise CheckError("frozen contract files differ from the Raven home caret-sweep-contract.json")
 
     # Verify replay bridge symlink points to the real production text/index.odin.
     sut_link = SWEEP_DIR / "replay" / "sut" / "index.odin"
@@ -272,7 +278,7 @@ def gate_lean_differential(r: Runner) -> None:
     olean_dir.mkdir()
     lean_env = dict(r.env, RAVEN_LEAN_OLEAN=str(olean_dir), LEAN_PATH=str(olean_dir))
 
-    r.run("lean-olean", [".raven/raven", "lean", "olean", "text/sweep/Sweep.lean"], env=lean_env)
+    r.run("lean-olean", ["bin/raven", "lean", "olean", "text/sweep/Sweep.lean"], env=lean_env)
     for rel in ("text/Index.olean", "text/boundaries/Caret.olean", "text/sweep/Sweep.olean"):
         if not (olean_dir / rel).is_file():
             raise CheckError(f"expected published olean missing: {rel}")
@@ -379,7 +385,7 @@ def gate_quint_replay_and_controls(r: Runner) -> None:
     replay_env = dict(r.env, RAVEN_RUNNER="text/sweep/replay")
     _, out_100, _, log_100 = r.run(
         "quint-replay-100",
-        [".raven/raven", "quint", "test", "text/sweep/sweep.qnt", "safe", "100", "60", "12345"],
+        ["bin/raven", "quint", "test", "text/sweep/sweep.qnt", "safe", "100", "60", "12345"],
         env=replay_env,
     )
     if len(re.findall(r"^Replayed 100 traces$", out_100, re.M)) != 1:

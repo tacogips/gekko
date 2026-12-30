@@ -15,13 +15,14 @@ import threading
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_modes
+import raven_output
 import gate_verdicts
 import shared_build
 
 SPEC = "text_panes/panes.qnt"
 REPLAY = "text_panes/replay"
 PANES = "tests/text_panes"
-RAVEN = ROOT / ".raven/raven"
+RAVEN = raven_output.RAVEN
 DIRECTED = {
     "commitThenMoveTest", "cancelThenMoveTest", "lateInsertTest",
     "moveInsideKeyTest", "latestMoveWinsTest", "closeInsideKeyTest",
@@ -202,7 +203,7 @@ def main():
     modes = check_modes.modes()
     root = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"], cwd=ROOT,
                                    text=True, timeout=shared_build.CHILD_SECONDS).strip()
-    out = Path(tempfile.mkdtemp(prefix="text-panes-check.", dir=ROOT / ".raven"))
+    out = Path(tempfile.mkdtemp(prefix="text-panes-check.", dir=raven_output.home()))
     print(f"evidence: {out}", flush=True)
     status = 1
     with tempfile.TemporaryDirectory(prefix="run.", dir=root) as directory:

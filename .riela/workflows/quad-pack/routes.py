@@ -4,6 +4,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pathlib import Path as _RavenPath
+import sys as _raven_sys
+
+_RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[3]
+_raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import raven_output
+
 name = Path(__file__).resolve().parent.name
 cli = ["riela", "workflow"]
 args = [name, "--workflow-definition-dir", ".riela/workflows", "--output", "json"]
@@ -29,8 +36,7 @@ assert (implementation["executionBackend"], implementation["model"], implementat
 for step in ("test", "review", "design-review"):
     node = json.loads((nodes / f"node-{step}.json").read_text())
     assert (node["executionBackend"], node["model"]) == ("antigravity-agent", "gemini-4-neon")
-Path(".raven").mkdir(exist_ok=True)
-with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+with tempfile.TemporaryDirectory(dir=raven_output.home()) as tmp:
     path = Path(tmp)/"scenario.json"
     for scenario, order in [(good,steps), (retry,expected), (dict(good,review=[no]*20),None)]:
         path.write_text(json.dumps(scenario))
