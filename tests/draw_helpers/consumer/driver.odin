@@ -7,10 +7,17 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:slice"
+import "core:strconv"
+import "core:sys/posix"
+import "core:time"
 import ax "../../../accessibility"
 import "../../../window"
 import NS "core:sys/darwin/Foundation"
+import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
+import AK "vendor:darwin/AppKit"
 import ObjC "core:sys/darwin/ObjectiveC"
 
 Id :: ^NS.Object
@@ -21,6 +28,8 @@ Script :: struct {
 	failed: int,
 	timer:  ^NS.Timer,
 	done:   bool,
+	cover:  os.Process, // Owned by the scripted run until script_cleanup reaps it.
+	cover_started: time.Tick,
 }
 
 @(private = "file")
@@ -58,6 +67,137 @@ menu_is :: proc(a: ^App, open: bool) {
 	if !open {expect(a, a.closed_why == .Hide, "closed with %v, want Hide", a.closed_why)}
 }
 
+@(private = "file")
+screen_locked :: proc() -> bool {
+	session := CG.SessionCopyCurrentDictionary()
+	if session == nil {return false}
+	defer CF.Release(session)
+	key := NS.String.stringWithUTF8String("CGSSessionScreenIsLocked")
+	value := (^NS.Number)(CF.DictionaryGetValue(session, key))
+	return value != nil && value->boolValue()
+}
+
+@(private = "file")
+report_cover :: proc(win: ^AK.Window, locked: bool) {
+	fmt.printfln("screen locked=%v main display asleep=%v", locked, CG.DisplayIsAsleep(CG.MainDisplayID()))
+	number := win->windowNumber()
+	if number <= 0 || u64(number) > u64(max(u32)) {
+		fmt.printfln("on-screen windows above: test window number unavailable (%d)", number)
+		return
+	}
+	windows := CG.WindowListCopyWindowInfo(.OnScreenAboveWindow, CG.WindowID(number))
+	if windows == nil {
+		fmt.println("on-screen windows above: unavailable")
+		return
+	}
+	defer CF.Release(windows)
+	fmt.printfln("on-screen windows above: %d", CF.ArrayGetCount(windows))
+	for i in 0 ..< CF.ArrayGetCount(windows) {
+		row := CF.DictionaryRef(CF.ArrayGetValueAtIndex(windows, i))
+		owner := CF.DictionaryGetValue(row, CG.WindowOwnerName)
+		layer := (^NS.Number)(CF.DictionaryGetValue(row, CG.WindowLayer))
+		bounds := CF.DictionaryRef(CF.DictionaryGetValue(row, CG.WindowBounds))
+		rect: CG.Rect
+		has_bounds := bounds != nil && bool(CG.RectMakeWithDictionaryRepresentation(bounds, &rect))
+		fmt.printfln("owner=%q layer=%v bounds=%v available=%v",
+		             text_of(Id(owner)), layer->intValue() if layer != nil else -1, rect, has_bounds)
+	}
+}
+
+@(private = "file")
+cover_open :: proc(a: ^App, win: ^AK.Window) -> os.Error {
+	frame := win->frame()
+	buffers: [5][64]byte
+	args := []string{
+		os.args[0], "--cover-window", fmt.bprintf(buffers[0][:], "%d", os.get_pid()),
+		fmt.bprintf(buffers[1][:], "%.6f", frame.origin.x - 2),
+		fmt.bprintf(buffers[2][:], "%.6f", frame.origin.y - 2),
+		fmt.bprintf(buffers[3][:], "%.6f", frame.size.width + 4),
+		fmt.bprintf(buffers[4][:], "%.6f", frame.size.height + 4),
+	}
+	child, err := os.process_start({command = args, stderr = os.stderr})
+	if err != nil {return err}
+	a.script.cover = child
+	a.script.cover_started = time.tick_now()
+	return nil
+}
+
+cover_window :: proc(args: []string) -> int {
+	if len(args) != 5 {return 2}
+	parent, valid := strconv.parse_int(args[0], 10)
+	if !valid || parent <= 1 || parent != os.get_ppid() {return 2}
+	values: [4]f64
+	for &value, i in values {
+		parsed, ok := strconv.parse_f64(args[i + 1])
+		if !ok || !(parsed >= -1_000_000 && parsed <= 1_000_000) {return 2}
+		value = parsed
+	}
+	if values[2] <= 0 || values[3] <= 0 {return 2}
+	frame := CG.Rect{{values[0], values[1]}, {values[2], values[3]}}
+	NS.scoped_autoreleasepool()
+	app := AK.Application.sharedApplication()
+	if app == nil || !app->setActivationPolicy(.Accessory) {return 1}
+	app->finishLaunching()
+	cover := AK.Window.alloc()->initWithContentRect_styleMask_backing_defer(frame, {}, .Buffered, false)
+	if cover == nil {return 1}
+	cover->setReleasedWhenClosed(false)
+	defer cover->release()
+	defer cover->close()
+	cover->setOpaque(true)
+	cover->setBackgroundColor(AK.Color.blackColor())
+	cover->setHasShadow(false)
+	cover->setIgnoresMouseEvents(true)
+	cover->setLevel(AK.NormalWindowLevel)
+	cover->orderFrontRegardless()
+	for os.get_ppid() == parent {
+		NS.scoped_autoreleasepool()
+		if app->isActive() {return 1}
+		NS.RunLoop.currentRunLoop()->runUntilDate(NS.Date.dateWithTimeIntervalSinceNow(0.1))
+	}
+	return 0
+}
+
+script_cleanup :: proc(a: ^App) {
+	if cover := a.script.cover; cover.pid != 0 {
+		a.script.cover = {}
+		kill_err := os.process_kill(cover)
+		state, wait_err := os.process_wait(cover, os.TIMEOUT_INFINITE if kill_err == nil else 0)
+		expect(a, kill_err == nil && wait_err == nil && state.exited && state.signal == int(posix.Signal.SIGKILL),
+		       "cover helper cleanup: pid=%d kill=%v wait=%v exit=%d signal=%d",
+		       cover.pid, kill_err, wait_err, state.exit_code, state.signal)
+	}
+}
+
+@(private = "file")
+Cover_Position :: enum {Missing, Above, Below}
+
+@(private = "file")
+cover_position :: proc(win: ^AK.Window, pid: int) -> Cover_Position {
+	if pid == 0 {return .Missing}
+	windows := CG.WindowListCopyWindowInfo(.OnScreenOnly, 0)
+	if windows == nil {return .Missing}
+	defer CF.Release(windows)
+	target := win->windowNumber()
+	if target <= 0 {return .Missing}
+	test_rect, cover_rect: CG.Rect
+	test_row, cover_row: CF.Index = -1, -1
+	for i in 0 ..< CF.ArrayGetCount(windows) {
+		row := CF.DictionaryRef(CF.ArrayGetValueAtIndex(windows, i))
+		number := (^NS.Number)(CF.DictionaryGetValue(row, CG.WindowNumber))
+		owner := (^NS.Number)(CF.DictionaryGetValue(row, CG.WindowOwnerPID))
+		layer := (^NS.Number)(CF.DictionaryGetValue(row, CG.WindowLayer))
+		bounds := CF.DictionaryRef(CF.DictionaryGetValue(row, CG.WindowBounds))
+		if bounds == nil {continue}
+		if number != nil && number->longLongValue() == i64(target) {
+			if CG.RectMakeWithDictionaryRepresentation(bounds, &test_rect) {test_row = i}
+		} else if owner != nil && i64(owner->intValue()) == i64(pid) && layer != nil && layer->intValue() == 0 {
+			if CG.RectMakeWithDictionaryRepresentation(bounds, &cover_rect) {cover_row = i}
+		}
+	}
+	if test_row == -1 || cover_row == -1 || !CG.RectContainsRect(cover_rect, test_rect) {return .Missing}
+	return .Above if cover_row < test_row else .Below
+}
+
 // Each turn that acts first checks what the previous action produced.
 @(private = "file")
 visibility_turn :: proc(a: ^App) {
@@ -65,15 +205,49 @@ visibility_turn :: proc(a: ^App) {
 	app := application()
 	nobody: Id
 	H, V :: window.Visibility.Hidden, window.Visibility.Visible
-	for v in a.heard[:min(a.heard_n, len(a.heard))] {
+	locked := screen_locked()
+	heard := a.heard[:min(a.heard_n, len(a.heard))]
+	for v in heard {
 		if v == .Covered {
-			expect(a, false, "Covered was heard: another window covers this one, or the hidden test is wrong: %v", a.heard[:a.heard_n])
+			report_cover((^AK.Window)(win), locked)
+			if !locked && cover_position((^AK.Window)(win), a.script.cover.pid) == .Above {
+				fmt.println("cover helper above target")
+			}
+			expect(a, false, "Covered was heard: %v", heard)
 			finish_script(a)
 			return
 		}
 	}
+	if locked {
+		report_cover((^AK.Window)(win), locked)
+		expect(a, false, "screen is locked")
+		finish_script(a)
+		return
+	}
 	switch a.script.turn {
+	case 1:
+		if a.script.name == "cover" {
+			if err := cover_open(a, (^AK.Window)(win)); err != nil {
+				expect(a, false, "could not start the cover helper: %v", err)
+				finish_script(a)
+			}
+		}
+	case 2:
+		if a.script.name == "cover" && cover_position((^AK.Window)(win), a.script.cover.pid) == .Missing {
+			if time.tick_since(a.script.cover_started) < 5 * time.Second {
+				a.script.turn -= 1
+				return
+			}
+			report_cover((^AK.Window)(win), locked)
+			expect(a, false, "no matching on-screen window from cover helper pid=%d", a.script.cover.pid)
+			finish_script(a)
+		}
 	case 10:
+		if a.script.name == "cover" {
+			position := cover_position((^AK.Window)(win), a.script.cover.pid)
+			expect(a, position == .Below, "cover helper pid=%d position=%v, want Below", a.script.cover.pid, position)
+		}
+		script_cleanup(a)
 		heard_exactly(a, {})
 		menu_is(a, true)
 		intrinsics.objc_send(nil, win, "orderOut:", nobody)
@@ -218,7 +392,7 @@ tick :: proc "c" (user: rawptr, _: ^NS.Timer) {
 	a.script.turn += 1
 	expect(a, !intrinsics.objc_send(bool, application(), "isActive"), "the application is active")
 	switch a.script.name {
-	case "visibility":
+	case "visibility", "cover":
 		visibility_turn(a)
 	case "rows":
 		rows_turn(a)
@@ -228,6 +402,9 @@ tick :: proc "c" (user: rawptr, _: ^NS.Timer) {
 // Called from the init hook. Without a scenario nothing is scripted.
 script_start :: proc(a: ^App) -> bool {
 	if a.script.name == "" {return true}
+	native := (^AK.Window)(window.native_window(a.w))
+	if native == nil {return false}
+	native->setLevel(AK.FloatingWindowLevel)
 	when ax.AX_TEST_POSTS {
 		ax.test_post_observer = record_post
 	} else {
@@ -244,7 +421,7 @@ script_start :: proc(a: ^App) -> bool {
 script_finish :: proc(a: ^App, res: window.Result) -> int {
 	expect(a, window.result_ok(res), "window result %v", res.failure)
 	expect(a, a.script.done, "the scenario did not run to the end")
-	if a.script.name == "visibility" {expect(a, a.heard_n == 6, "%d values heard", a.heard_n)}
+	if a.script.name == "visibility" || a.script.name == "cover" {expect(a, a.heard_n == 6, "%d values heard", a.heard_n)}
 	if a.script.failed != 0 {return 1}
 	fmt.printfln("PASS %s", a.script.name)
 	return 0

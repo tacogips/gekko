@@ -15,10 +15,11 @@ _PROC_GROUP_MIB = (1, 14, 2)  # CTL_KERN, KERN_PROC, KERN_PROC_PGRP
 _RECORD_SIZE = 648
 _STATE_OFFSET = 36
 _PID_OFFSET = 40
-_SZOMB = 5
+ZOMBIE = 5
 
 
-def _read_members(pgid):
+def read_members(pgid):
+    """Read (pid, process state) pairs for one Darwin process group."""
     if platform.machine() not in ("arm64", "x86_64"):
         raise OSError(f"unsupported kinfo_proc layout on {platform.machine()}")
 
@@ -58,11 +59,11 @@ def sweep_group(pgid):
                   file=sys.stderr, flush=True)
             raise
         try:
-            members = _read_members(pgid)
+            members = read_members(pgid)
         except (OSError, AttributeError) as inspection_error:
             print(f"group sweep EPERM pgid={pgid}: {inspection_error}", file=sys.stderr, flush=True)
             raise error from inspection_error
         print(f"group sweep EPERM pgid={pgid} members (pid, p_stat)={members}",
               file=sys.stderr, flush=True)
-        if any(state != _SZOMB for _, state in members):
+        if any(state != ZOMBIE for _, state in members):
             raise

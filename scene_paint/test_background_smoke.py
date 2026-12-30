@@ -104,37 +104,24 @@ os._exit(9)
             pass
 
     def test_darwin_eperm_only_accepts_sole_terminal_zombie(self):
-        from types import SimpleNamespace
         denial = PermissionError(errno.EPERM, 'denied')
         cases = (
-            ('sole zombie', True, '42 42 Z\n', None, True),
-            ('group absent', True, '1 1 S\n', None, True),
-            ('group absent with unrelated unknown', True, '96732 11935 ?\n', None, True),
-            ('unrelated exiting unknown', True, '64890 64893 ?E\n42 42 Z\n', None, True),
-            ('owned exiting unknown', True, '42 42 Z\n42 14813 ?E\n', None, False),
-            ('unrelated unknown', True, '96732 11935 ?\n42 42 Z\n', None, True),
-            ('unrelated arbitrary state', True, '64890 64893 ?X\n42 42 Z\n', None, True),
-            ('owned unknown', True, '42 42 ?\n', None, False),
-            ('owned unknown child', True, '42 42 Z\n42 14813 ?\n', None, False),
-            ('nonnumeric group', True, '42 42 Z\nxxx 14813 ?\n', None, False),
-            ('nonnumeric pid', True, '42 42 Z\n64890 xxx ?\n', None, False),
-            ('duplicate leader', True, '42 42 Z\n42 42 Z\n', None, False),
-            ('exit unconfirmed with unrelated unknown', False, '64890 64893 ?E\n42 42 Z\n', None, False),
-            ('live child', True, '42 42 Z\n42 43 S\n', None, False),
-            ('malformed inspection', True, '42 42 Z\nnot a process record\n', None, False),
-            ('extra column', True, '42 42 Z extra\n', None, False),
-            ('missing column', True, '42 42\n', None, False),
-            ('empty inspection', True, '', None, False),
-            ('stopped leader', False, '42 42 Z\n', None, False),
-            ('inspection unavailable', True, '', subprocess.TimeoutExpired('ps', 2), False),
+            ('sole zombie', True, [(42, 5)], None, True),
+            ('group absent', True, [], None, True),
+            ('foreign zombie in group', True, [(43, 5)], None, False),
+            ('duplicate leader', True, [(42, 5), (42, 5)], None, False),
+            ('unknown leader state', True, [(42, 0)], None, False),
+            ('live child', True, [(42, 5), (43, 2)], None, False),
+            ('stopped leader', False, [(42, 5)], None, False),
+            ('inspection unavailable', True, [], OSError('read failed'), False),
         )
-        for name, status, output, failure, accepted in cases:
-            with self.subTest(name=name), \
-                 mock.patch.object(check.sys, 'platform', 'darwin'), \
-                 mock.patch.object(check.os, 'killpg', side_effect=denial), \
-                 mock.patch.object(check, 'child_exited', return_value=status), \
-                 mock.patch.object(check.subprocess, 'run', return_value=SimpleNamespace(stdout=output),
-                                   side_effect=failure) as inspect:
+        for name, status, members, failure, accepted in cases:
+            with (self.subTest(name=name),
+                  mock.patch.object(check.sys, 'platform', 'darwin'),
+                  mock.patch.object(check.os, 'killpg', side_effect=denial),
+                  mock.patch.object(check, 'child_exited', return_value=status),
+                  mock.patch('owned_group.read_members', return_value=members,
+                             side_effect=failure) as inspect):
                 if accepted:
                     check.kill_owned_group(42)
                 else:
@@ -154,7 +141,7 @@ os._exit(9)
         with mock.patch.object(check.sys, 'platform', 'darwin'), \
              mock.patch.object(check.os, 'killpg', side_effect=denial) as kill, \
              mock.patch.object(check, 'child_exited', side_effect=inspection), \
-             mock.patch.object(check.subprocess, 'run') as inspect:
+             mock.patch('owned_group.read_members') as inspect:
             with self.assertRaises(PermissionError) as raised:
                 check.kill_owned_group(42)
             self.assertIs(raised.exception, denial)
@@ -167,7 +154,7 @@ os._exit(9)
         with mock.patch.object(check.sys, 'platform', 'darwin'), \
              mock.patch.object(check.os, 'killpg', side_effect=failure), \
              mock.patch.object(check, 'child_exited') as exited, \
-             mock.patch.object(check.subprocess, 'run') as inspect:
+             mock.patch('owned_group.read_members') as inspect:
             with self.assertRaises(OSError) as raised:
                 check.kill_owned_group(42)
             self.assertIs(raised.exception, failure)
@@ -251,6 +238,27 @@ os._exit(9)
             with self.subTest(code=code), mock.patch.object(
                     check.os, "waitid", return_value=SimpleNamespace(si_pid=42, si_code=code)):
                 self.assertEqual(check.child_exited(42), expected)
+
+    @mock.patch.object(check, 'cleanup_owned_session')
+    @mock.patch.object(check, 'kill_owned_group')
+    @mock.patch.object(check, 'child_exited', return_value=True)
+    def test_contract_records_signal_during_launch(self, _exited, _kill, _cleanup):
+        proc = mock.Mock(pid=42, returncode=0)
+
+        def launch(*args, **kwargs):
+            kwargs['stdout'].write(b'ready\n')
+            signal.raise_signal(signal.SIGINT)
+            return proc
+
+        previous = signal.getsignal(signal.SIGINT)
+        with mock.patch.object(check.subprocess, 'Popen', side_effect=launch), \
+             mock.patch.object(check.os, 'kill'):
+            with self.assertRaises(check.ContractInterrupted) as failure:
+                check.run_contract_suite(['fixture'], check.REPO, {}, 5)
+        self.assertEqual(failure.exception.signum, signal.SIGINT)
+        self.assertEqual(failure.exception.stdout, b'ready\n')
+        proc.wait.assert_called_once_with()
+        self.assertIs(signal.getsignal(signal.SIGINT), previous)
 
     @mock.patch.object(check, 'kill_owned_group', side_effect=signal_fixture_leader.__func__)
     def test_contract_suite_stopped_leader_times_out(self, _cleanup):

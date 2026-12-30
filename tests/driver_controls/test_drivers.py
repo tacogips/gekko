@@ -152,6 +152,8 @@ class Stub:
                 name = argv[argv.index("--scenario") + 1]
                 if pristine:
                     return 0, f"PASS {name}\n"
+                if "cover helper above target" in self.source and name == "cover":
+                    return 1, "cover helper above target\nCHECK FAILED Covered was heard\n"
                 return 1, "CHECK FAILED " + self.source
             fault = (env or {}).get("GEKKO_DRAIN_FAULT")
             if fault:
@@ -300,6 +302,8 @@ class Drivers(Case):
             h = self.harness(draw)
             draw.gate_tests(h)
             draw.gate_native(h)
+            covers = [argv for argv in stub.runs if argv[-2:] == ["--scenario", "cover"]]
+            self.assertEqual(len(covers), 10 + len(draw.MODES) - 1)
             draw.gate_controls(h)
             self.judge("draw_helpers", stub, deadlines=(draw.SCENARIO_TIMEOUT,))
 

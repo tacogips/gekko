@@ -53,6 +53,11 @@ Suggested names describe responsibilities. No builder or retained input is requi
   immutable through completion, even when the host releases its references
   after encoding. Never recycle in-flight bytes or wait in path teardown.
 
+`rrect_commands` writes a closed rounded rectangle into a caller-owned ten-command
+array. It emits one cubic for each positive corner radius, in top-left, top-right,
+bottom-right, bottom-left radius order. Callers validate and clip radii before
+building the command stream.
+
 ## Preparation and geometry invariants
 
 1. Validate the whole input, including invisible geometry. Require finite used

@@ -36,6 +36,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import gate_verdicts  # noqa: E402
+import owned_group  # noqa: E402
 
 from pathlib import Path as _RavenPath
 import sys as _raven_sys
@@ -167,10 +168,7 @@ def run(name, argv, cwd=None, env=None, timeout=TIMEOUT):
             out, _ = p.communicate()
             rc, out = 124, (out or "") + f"\ntimeout after {timeout}s, process group killed"
         finally:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+            owned_group.sweep_group(p.pid)
     out = out or ""
     log.write_text(f"$ {' '.join(Path(a).name if a.startswith('/') else a for a in argv)}\n{out}\n--- EXIT {rc} ---\n")
     logs.append(rel(log))
