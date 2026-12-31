@@ -36,6 +36,7 @@ change is involved.
 import json
 import os
 import re
+import plistlib
 import shutil
 import signal
 import subprocess
@@ -396,6 +397,20 @@ def native_load(h, mode, binary):
         h.notes[f"load{n}_{mode}"] = int(m.group(1))
 
 
+def native_bundle(h, mode, binary):
+    """An LSUIElement bundle is Accessory before the first policy write, which AppKit may then refuse."""
+    app = h.bin / f"accessory-{mode}.app" / "Contents"
+    (app / "MacOS").mkdir(parents=True, exist_ok=True)
+    with open(app / "Info.plist", "wb") as f:
+        plistlib.dump({"CFBundleIdentifier": "dev.gekko.test.accessory", "CFBundleName": "Gekko accessory",
+                       "CFBundleExecutable": "consumer", "CFBundlePackageType": "APPL", "LSUIElement": True}, f)
+    shutil.copy2(binary, app / "MacOS" / "consumer")
+    o, _ = h.run(f"native-bundle-{mode}", [str(app / "MacOS" / "consumer"), "--scenario", "sequence"],
+                 env=h.native_env, timeout=NATIVE_TIMEOUT)
+    if not consumer_ok(o, "sequence"):
+        raise Gate(f"native bundle ({mode}): an app that starts as Accessory cannot run unattended")
+
+
 def gate_native(h):
     for mode in MODES:
         binary = h.bin / f"consumer-{mode}"
@@ -437,6 +452,7 @@ def gate_native(h):
             if sc == "refusal" and not (REFUSAL.search(o) and REFUSED.search(o)):
                 raise Gate(f"native refusal ({mode}): the refused facts were not reported")
         native_load(h, mode, binary)
+        native_bundle(h, mode, binary)
 
 
 LEAN_ANCHOR = 'allowed draining active true = false'

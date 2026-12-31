@@ -232,10 +232,24 @@ callback is the point to detach and release its editor.
 The [text-pane design](docs/migration/gekko-text-panes.md) describes the host
 wiring and the offscreen checks in `mise run verify:text-panes`.
 
+`List` moves by a page with `Page_Up` and `Page_Down`; paging never wraps.
+
+## Overlay panels and native menus in another application's run loop
+
+[`overlay`](overlay/design.md) shows caller-rendered BGRA pixels in a borderless
+panel that never takes focus, at any screen position and window level. It needs no
+Gekko window or run loop, so a process whose `NSApplication` loop belongs to a
+framework, such as an input method, can use it. For a panel with Gekko's own
+rendering and events use `utility_panel` in `window.Config` instead.
+[`native_menu`](native_menu/design.md) builds an `NSMenu` from plain rows for a
+host that hands the menu to AppKit itself. For a menu bar item use `status_item`.
+Run `mise run test:overlay` and `mise run test:native-menu`.
+
 ## Native window
 
 The [window package](window/design.md) hosts a MetalKit view with
-on-demand drawing and GPU completion tracking. Run `mise run test:window`
+on-demand drawing and GPU completion tracking. `min_width` and `min_height` in
+`window.Config` limit how small the user can make it. Run `mise run test:window`
 for windowless checks and `mise run smoke:window` to open, exercise and
 close the demo in an interactive macOS session.
 

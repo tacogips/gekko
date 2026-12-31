@@ -472,6 +472,31 @@ config_validation :: proc(t: ^testing.T) {
 	bad.width = math.inf_f64(1)
 	testing.expect(t, !config_valid(bad, h))
 	bad = good
+	bad.min_width = -1
+	testing.expect(t, !config_valid(bad, h))
+	bad = good
+	bad.min_height = -1
+	testing.expect(t, !config_valid(bad, h))
+	bad = good
+	bad.min_width = math.nan_f64()
+	testing.expect(t, !config_valid(bad, h))
+	bad = good
+	bad.min_height = math.inf_f64(1)
+	testing.expect(t, !config_valid(bad, h))
+	bad = good
+	bad.min_width = good.width + 1
+	testing.expect(t, !config_valid(bad, h))
+	bad = good
+	bad.min_height = good.height + 1
+	testing.expect(t, !config_valid(bad, h))
+	ok_min := good
+	ok_min.min_width = 320
+	ok_min.min_height = 240
+	testing.expect(t, config_valid(ok_min, h))
+	ok_min.min_width = good.width
+	ok_min.min_height = good.height
+	testing.expect(t, config_valid(ok_min, h))
+	bad = good
 	bad.key_mode = .Text_Client
 	testing.expect(t, !config_valid(bad, h))
 	hh := h

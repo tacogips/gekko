@@ -98,12 +98,19 @@ ak_unattended_start :: proc() -> Result {
 		set_ok := false
 		if created != nil {
 			app = (^NS.Object)(created)
-			// A fresh app can briefly refuse the write while AppKit is starting.
-			for _ in 0 ..< 3 {
-				set_ok = intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
-				if set_ok {break}
-			}
+			// An LSUIElement bundle already starts as Accessory, where AppKit may return
+			// false from a redundant setActivationPolicy:Accessory call.
 			facts = unattended_facts_of(app)
+			if facts.policy == UNATTENDED_POLICY_ACCESSORY {
+				set_ok = true
+			} else {
+				// A fresh app can briefly refuse the write while AppKit is starting.
+				for _ in 0 ..< 3 {
+					set_ok = intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
+					if set_ok {break}
+				}
+				facts = unattended_facts_of(app)
+			}
 		}
 		if unattended_created_ok(set_ok, facts) {
 			return {}

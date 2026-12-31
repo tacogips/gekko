@@ -47,7 +47,7 @@ SEED, STEPS = 12345, 60
 SIM_SEEDS, SIM_SAMPLES = (17, 101, 2026), 3000
 DIRECTED = ["menuPressRun", "outsideRun", "escapeRun", "chordRun", "replaceRun", "heldPressRun", "blurRun",
             "passiveRun", "passiveKeepRun"]
-TEST_COUNT = 20
+TEST_COUNT = 22
 ROWS = 1440
 CONSUMER_IMPORTS = {"core:fmt", "core:os", ".."}
 SUFFIXES = (".odin", ".lean", ".qnt", ".py")

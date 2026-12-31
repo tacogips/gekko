@@ -146,6 +146,16 @@ native_window :: proc(w: ^Window) -> ^AK.Window {
 	return w.native_state.window
 }
 
+// Returns the live native window's configured minimum content size in logical points.
+// ok is false without a live native window (not yet created, closed or a fake backend).
+content_min_size :: proc(w: ^Window) -> (width, height: f64, ok: bool) {
+	if w == nil || w.native_state.window == nil {
+		return 0, 0, false
+	}
+	sz := w.native_state.window->contentMinSize()
+	return f64(sz.width), f64(sz.height), true
+}
+
 // The live native window's numeric window number, as a borrowed value for an immediate
 // main-thread call (for example to attach a native single-file chooser sheet; see the
 // README). Never cache it across events and

@@ -320,6 +320,9 @@ ak_acquire_slot :: proc(b: ^Backend, w: ^Window, slot: Slot) -> bool {
 		ns.window = win
 		bd_token_push(w, .Window)
 		win->setReleasedWhenClosed(false)
+		if w.config.min_width > 0 || w.config.min_height > 0 {
+			win->setContentMinSize(NS.Size{NS.Float(w.config.min_width), NS.Float(w.config.min_height)})
+		}
 		if len(w.config.title) > 0 {
 			title := NS.String.alloc()->initWithOdinString(w.config.title)
 			if title != nil {
