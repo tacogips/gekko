@@ -548,7 +548,7 @@ description = "Run the suite concurrently, reuse passes whose inputs are unchang
 run = "python -B scripts/check_runner.py run"
 
 [tasks."test:check-runner"]
-description = "Verify reuse against changes to folders, absence, links, products, environment, tools, Git, outside files and late changes"
+description = "Verify the time limit without waits and on an idle start, and reuse against changes to folders, absence, links, products, environment, tools, Git, outside files and late changes"
 depends = ["build:raven"]
 run = "python -B tests/check_runner/check.py --part reuse"
 

@@ -87,8 +87,8 @@ CONTROLS = {
         "if duration > limit:", "if duration >= limit:",
         "test_runner.Budget.test_boundary_and_exceptions"),
     "M17 budget verdict ignored": (
-        'if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 1',
-        'if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 0',
+        'if unexplained and idle and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 1',
+        'if unexplained and idle and not (environ.get(RELEASE) or environ.get(CONTROLS)):\n        return 0',
         "test_runner.Budget.test_boundary_and_exceptions"),
     "M18 controls setting not forwarded": (
         "self.base_env[CONTROLS] = controls", "pass",
@@ -97,7 +97,7 @@ CONTROLS = {
 
 
 REUSE_SPEC = "tests/check_runner/reuse.qnt"
-REUSE_FILES = ("test_reuse.py", "test_outside.py")
+REUSE_FILES = ("test_reuse.py", "test_outside.py", "test_budget.py")
 REUSE_CONTROLS = {
     "R1 directory entries omitted": (
         """items[f"entries:{directory or '.'}"] = tree.listing(directory)""", "pass",
@@ -145,6 +145,28 @@ REUSE_CONTROLS = {
     "R14 package child metadata refused": (
         '                    metadata.add(root / child)', '                    pass',
         "test_reuse.Reuse.test_package_child_metadata_without_contents"),
+    "W1 waits summed": (
+        "max(first, reached), min(last, end)", "max(first, start), min(last, end)",
+        "test_budget.Budget.test_overlapping_waits_count_once"),
+    "W2 waits not subtracted": (
+        "n.name: max(0.0, n.seconds - n.waited) for n", "n.name: max(0.0, n.seconds) for n",
+        "test_budget.Budget.test_waiting_task_is_not_charged_and_working_task_is"),
+    "W3 damaged line skipped": (
+        "except (ValueError, TypeError, RecursionError):\n            return None",
+        "except (ValueError, TypeError, RecursionError):\n            continue",
+        "test_budget.Budget.test_damaged_record_subtracts_nothing"),
+    "W4 busy start judged": (
+        "return load[0] <= idle_load()", "return True",
+        "test_budget.Budget.test_only_an_idle_start_is_judged"),
+    "W5 later load used": (
+        "idle, most = idle_start(load),", "idle, most = idle_start(os.getloadavg()),",
+        "test_budget.Budget.test_only_an_idle_start_is_judged"),
+    "W6 resource wait not recorded": (
+        "    with recorded_wait(name):\n", "    with contextlib.nullcontext():\n",
+        "test_budget.Budget.test_waiting_task_is_not_charged_and_working_task_is"),
+    "W7 lane wait not recorded": (
+        'with recorded_wait("lane slot"):', "with contextlib.nullcontext():",
+        "test_budget.Budget.test_lane_records_its_wait"),
 }
 
 RUNNER_MODELS = [(SPEC, "progressControl", "stepBuilderWaitsForSlot", "val progressControl =")]
