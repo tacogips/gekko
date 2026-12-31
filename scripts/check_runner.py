@@ -44,7 +44,7 @@ INPUT_POLICY = 2
 MISE_RUN_PATHS = {"MISE_CACHE_DIR": "mise-cache", "MISE_STATE_DIR": "mise-state",
                   "MISE_GLOBAL_CONFIG_FILE": "mise-global.toml"}
 RUN_ENV = frozenset(("TMPDIR", "TMP", "TEMP", TOKEN, "CHECK_UNDER_RUNNER", "CHECK_HELD",
-                     "CHECK_COMPILE_LOG", *MISE_RUN_PATHS))
+                     "CHECK_COMPILE_LOG", "CHECK_WAIT_LOG", *MISE_RUN_PATHS))
 FIXED_ENV = {"TERM": "dumb", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
              "GIT_OPTIONAL_LOCKS": "0", "MISE_OFFLINE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
 SKIP_NAMES = frozenset((".git", "__pycache__", ".DS_Store", ".raven", "_apalache-out"))
@@ -1550,7 +1550,8 @@ def supervise(spec_path):
         if left:
             log.write(f"check runner: processes still running: {sorted(left)}\n".encode())
         log.write(f"--- {status} exit={code} ---\n".encode())
-    write_atomic(spec["result"], json.dumps({"status": status, "exit": code, "seconds": time.time() - start}))
+    write_atomic(spec["result"], json.dumps({"status": status, "exit": code, "started": start,
+                                             "seconds": time.time() - start}))
     return 0
 
 
@@ -1567,6 +1568,7 @@ class Node:
         self.output_reads, self.output_writes = set(), set()
         self.before_products = self.after_products = None
         self.confined = False
+        self.waited, self.waits, self.wait_note = 0.0, {}, ""
 
 
 DONE_OK = ("passed", "reused", "unneeded")
@@ -1586,6 +1588,7 @@ def first_difference(before, after):
 
 class Runner:
     def __init__(self, ctx, args):
+        self.load_before = os.getloadavg()
         self.ctx, self.args, self.config = ctx, args, ctx.config
         self.tree, self.digests = checkout_tree(ctx), Digests()
         self.finished_snapshot = None
@@ -1738,7 +1741,9 @@ class Runner:
         build.mkdir(parents=True, exist_ok=True)
         self.logs = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=base))
         self.tmp = build
-        started, load = time.time(), os.getloadavg()
+        started, load = time.time(), getattr(self, "load_before", None)
+        if load is None:
+            load = os.getloadavg()
         planned = [n for n in self.nodes.values() if n.run]
         jobs = self.args.jobs or slot_count()
         print(f"plan: {len(self.nodes)} tasks, {len(planned)} to run, "
@@ -1839,7 +1844,8 @@ class Runner:
         env.update({"TMPDIR": str(run_dir), "TMP": str(run_dir), "TEMP": str(run_dir),
                     TOKEN: f"{outer}:{token}" if outer else token, "CHECK_UNDER_RUNNER": "1",
                     "CHECK_HELD": ",".join(sorted(node.exclusive)),
-                    "CHECK_COMPILE_LOG": str(self.logs / f"{stem}.compiles")})
+                    "CHECK_COMPILE_LOG": str(self.logs / f"{stem}.compiles"),
+                    "CHECK_WAIT_LOG": str(self.logs / f"{stem}.waits")})
         (run_dir / "mise-cache").mkdir()
         (run_dir / "mise-state").mkdir()
         (run_dir / "mise-global.toml").touch()
@@ -1880,6 +1886,7 @@ class Runner:
         node.seconds = result.get("seconds", time.time() - node.started)
         node.status = status
         project, stem = self.config["project"], node.name.replace(":", "=")
+        self.count_waits(node, self.logs / f"{stem}.waits", result.get("started", node.started))
         if status == "passed":
             write_atomic(shared_dir("times", project) / stem, f"{node.seconds:.2f}")
             if node.confined and node.before_products is not None:
@@ -1893,7 +1900,7 @@ class Runner:
         shutil.rmtree(node.run_dir, ignore_errors=True)
         close_all(node.locks)
         label = {"passed": "pass", "failed": "FAIL", "timed out": "TIMEOUT", "stopped": "stopped"}[status]
-        print(f"{label:7} {node.name:28} {node.seconds:.0f} s{note}", flush=True)
+        print(f"{label:7} {node.name:28} {node.seconds:.0f} s{node.wait_note}{note}", flush=True)
         if status != "passed":
             text = node.log.read_text(errors="replace") if node.log.exists() else ""
             if status == "failed" and node.confined and not node.inputs.whole \
@@ -1902,6 +1909,23 @@ class Runner:
                          f"`{SELF.name} inputs {node.name}`\n")
             sys.stdout.write(f"----- {node.name} ({node.log})\n{text}----- end of {node.name}\n")
             sys.stdout.flush()
+
+    def count_waits(self, node, path, started):
+        """Set the part of the task's time that its recorded waits cover."""
+        waits = read_waits(path)
+        if waits is None:
+            node.wait_note = ", wait record damaged and not used"
+            return
+        ended = started + node.seconds
+        # Adding the duration to the start can round the end up by a fraction of a tick.
+        node.waited = min(max(0.0, node.seconds), covered(
+            [(first, last) for first, last, _ in waits], started, ended))
+        by_name = defaultdict(list)
+        for first, last, name in waits:
+            by_name[name].append((first, last))
+        node.waits = {name: round(covered(by_name[name], started, ended), 1) for name in sorted(by_name)}
+        if node.waited >= 1:
+            node.wait_note = f", waited {node.waited:.0f} s"
 
     def fresh(self):
         if self.finished_snapshot is None:
@@ -1983,24 +2007,33 @@ class Runner:
         print(f"ran {len(ran)}, reused {count['reused']}, failed {count['failed']}, blocked {count['blocked']}, "
               f"stopped {count['stopped']}, timed out {count['timed out']}, changed {count['changed']}; {wall:.0f} s wall, "
               f"{task_time:.0f} s of task time")
-        explained, unexplained = over_limit({n.name: n.seconds for n in ran}, self.config)
-        report_slow(self.config, explained, unexplained)
+        charged = {n.name: max(0.0, n.seconds - n.waited) for n in ran}
+        explained, unexplained = over_limit(charged, self.config)
+        idle, most = idle_start(load), idle_load()
+        budget = budget_exit(self.ctx.base_env, unexplained, idle)
+        report_slow(self.config, explained, unexplained, {n.name: (n.seconds, n.waited) for n in ran},
+                    "" if idle else f"; not judged: load {load[0]:.1f} before the run, idle is at most {most:g}")
         load_after, swap = os.getloadavg(), swap_usage()
         print(f"load before {load}, after {load_after}; swap {swap}", flush=True)
         data = {"task_limit_seconds": self.config.get("task_limit_seconds"),
-                "slow_tasks": [{"task": task, "seconds": seconds, "reason": reason}
+                "idle_at_start": idle, "idle_load_limit": most,
+                "slow_tasks": [{"task": task, "seconds": self.nodes[task].seconds,
+                                "waited_seconds": self.nodes[task].waited, "charged_seconds": seconds,
+                                "reason": reason,
+                                "judged": not reason and bool(budget)}
                                for task, seconds, reason in [*explained, *unexplained]],
                 "swap_usage": swap,
                 "wall_seconds": round(wall, 1), "task_seconds": round(task_time, 1), "load_before": load,
                 "load_after": load_after, "compiled": compiles.count("compiled"),
                 "binaries_reused": compiles.count("reused"), "counts": count,
-                "tasks": {n.name: {"status": n.status, "seconds": round(n.seconds, 1), "reason": n.reason}
+                "tasks": {n.name: {"status": n.status, "seconds": round(n.seconds, 1), "reason": n.reason,
+                                   "waited_seconds": round(n.waited, 1), "waits": n.waits}
                           for n in self.nodes.values()}}
         (self.logs / "summary.json").write_text(json.dumps(data, indent=1))
         print(f"log directory: {self.logs}", flush=True)
         if self.signal:
             return 128 + self.signal
-        return 1 if count["failed"] + count["blocked"] + count["stopped"] + count["timed out"] + count["changed"] else budget_exit(self.ctx.base_env, unexplained)
+        return 1 if count["failed"] + count["blocked"] + count["stopped"] + count["timed out"] + count["changed"] else budget
 
 
 def over_limit(seconds, config):
@@ -2016,14 +2049,63 @@ def over_limit(seconds, config):
     return explained, unexplained
 
 
-def report_slow(config, explained, unexplained):
+def report_slow(config, explained, unexplained, times=None, note=""):
+    """Print wall time and, when times gives it as {task: (wall, waited)}, the wait beside it."""
     for task, seconds, reason in [*explained, *unexplained]:
-        print(f"above {config['task_limit_seconds']} s: {task} {seconds:g} s: "
-              f"{reason or 'no written reason'}", flush=True)
+        wall, waited = (times or {}).get(task, (seconds, 0))
+        beside = f", waited {waited:.1f} s" if round(waited, 1) else ""
+        print(f"above {config['task_limit_seconds']} s: {task} {wall:g} s{beside}: "
+              f"{reason or 'no written reason' + note}", flush=True)
 
 
-def budget_exit(environ, unexplained):
-    if unexplained and not (environ.get(RELEASE) or environ.get(CONTROLS)):
+def idle_load():
+    """The highest one-minute load of a machine that counts as idle: half its cores."""
+    return (os.cpu_count() or 4) / 2
+
+
+def idle_start(load):
+    return load[0] <= idle_load()
+
+
+def read_waits(path):
+    """The recorded waits as [start, end, name]. A missing record is empty, a damaged one is None."""
+    try:
+        with Path(path).open(encoding="utf-8", newline="") as stream:
+            text = stream.read()
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        return None
+    if text and not text.endswith("\n"):
+        return None
+    waits = []
+    for line in text.split("\n")[:-1]:
+        try:
+            record = json.loads(line)
+            if not isinstance(record, list) or len(record) != 3:
+                return None
+            first, last, name = record
+            if type(first) is not float or type(last) is not float or not isinstance(name, str) \
+                    or not 0 <= first <= last < float("inf"):
+                return None
+        except (ValueError, TypeError, RecursionError):
+            return None
+        waits.append([first, last, name])
+    return waits
+
+
+def covered(waits, start, end):
+    """Seconds between start and end inside at least one wait. Overlapping waits count once."""
+    total, reached = 0.0, start
+    for first, last in sorted(waits):
+        first, last = max(first, reached), min(last, end)
+        if last > first:
+            total, reached = total + (last - first), last
+    return min(total, max(0.0, end - start))
+
+
+def budget_exit(environ, unexplained, idle=True):
+    if unexplained and idle and not (environ.get(RELEASE) or environ.get(CONTROLS)):
         return 1
     return 0
 
@@ -2119,25 +2201,51 @@ _held_keys, _key_locks, _registry = {}, {}, threading.Lock()
 _own_slot = []
 
 
+@contextlib.contextmanager
+def recorded_wait(name):
+    """Tell the runner when a wait started and ended. One appended line, so a cut wait leaves none."""
+    target = os.environ.get("CHECK_WAIT_LOG")
+    if not target:
+        yield
+        return
+    started = time.time()
+    try:
+        yield
+    finally:
+        line = (json.dumps([started, time.time(), name]) + "\n").encode()
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                if os.write(fd, line) != len(line):
+                    raise OSError("short write to wait record")
+            finally:
+                os.close(fd)
+        except OSError as error:
+            print(f"check helper: wait not recorded: {error}", flush=True)
+
+
 def ensure_slot():
     """A script started without the runner takes one slot before it works."""
     if os.environ.get("CHECK_UNDER_RUNNER"):
         return
     with _registry:
-        started = time.monotonic()
-        announced = False
-        while not _own_slot:
-            locks = try_slot()
-            if locks:
-                _own_slot.extend(locks)
-                waited = time.monotonic() - started
-                if waited >= 1:
-                    print(f"check helper: waited {waited:.1f} s for a machine slot", flush=True)
-                return
-            if not announced:
-                print("check helper: waiting for a machine slot", flush=True)
-                announced = True
-            time.sleep(0.2)
+        if _own_slot:
+            return
+        with recorded_wait("machine slot"):
+            started = time.monotonic()
+            announced = False
+            while True:
+                locks = try_slot()
+                if locks:
+                    _own_slot.extend(locks)
+                    waited = time.monotonic() - started
+                    if waited >= 1:
+                        print(f"check helper: waited {waited:.1f} s for a machine slot", flush=True)
+                    return
+                if not announced:
+                    print("check helper: waiting for a machine slot", flush=True)
+                    announced = True
+                time.sleep(0.2)
 
 
 @contextlib.contextmanager
@@ -2151,7 +2259,8 @@ def exclusive(name):
         yield
         return
     started = time.monotonic()
-    lock = Lock(f"res.{name}").wait(note=f"check helper: waiting for {name}")
+    with recorded_wait(name):
+        lock = Lock(f"res.{name}").wait(note=f"check helper: waiting for {name}")
     waited = time.monotonic() - started
     if waited >= 1:
         print(f"check helper: waited {waited:.1f} s for {name}", flush=True)
@@ -2186,12 +2295,13 @@ def parallel(jobs, width=None):
         while True:
             locks = None
             if extra:
-                while not locks:
-                    if pending.empty():
-                        return
-                    locks = try_slot()
-                    if not locks:
-                        time.sleep(0.2)
+                with recorded_wait("lane slot"):
+                    while not locks:
+                        if pending.empty():
+                            return
+                        locks = try_slot()
+                        if not locks:
+                            time.sleep(0.2)
             try:
                 try:
                     index, (_, job) = pending.get_nowait()

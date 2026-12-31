@@ -21,7 +21,8 @@ python3 -B scripts/check_runner.py times LOG              # task budget for a mi
 
 `mise run test` runs the suite without the runner's pass store. The runner exits 0 when the
 tasks and time budget pass. It exits 1 on a failed, timed-out, blocked or stopped task, or on an
-unexplained over-budget ordinary task. Invalid arguments, configuration or task definitions
+unexplained over-budget ordinary task after an idle start. The separate `times LOG` command
+judges overruns strictly. Invalid arguments, configuration or task definitions
 give exit 2. Signal n gives exit 128+n. Logs and `summary.json` are in `check-runner/<run>/` below
 the Odin build directory.
 
@@ -60,10 +61,20 @@ the Odin build directory.
   other value exits 2 before a task starts.
 * `ODIN_CHECK_CONTROLS=1` requests deliberate faults. It also enters each key. Release includes
   controls automatically and uses the same release key when both flags are set.
-* `task_limit_seconds` checks each task actually run. A task at the limit passes. The runner records
-  elapsed time, the before and after load averages, swap and any written reason in `summary.json`.
-  An over-budget pass remains available for reuse. Controls and release runs report overruns
-  without failing on time. For a plain mise run, `times LOG` prints overruns and recorded lock waits.
+* `task_limit_seconds` checks each task actually run. The runner subtracts the union of the
+  helper's waits within the task's lifetime. A missing or damaged record gives no deduction.
+  The helper appends its waits to the task's `<task>.waits` file in the run log directory.
+  The file stays outside the task's inputs, products and pass record. Overlapping waits count
+  once. A lane's wait is also deducted when another lane is working. A task at the limit passes.
+  Displayed times, stored scheduling times and process timeouts still use wall time.
+* An unexplained overrun affects the exit status of an ordinary run when the one-minute load
+  at runner initialization was at most half the CPU count. After a busy start, the runner
+  reports the overrun with the starting load and the idle threshold. Controls and release runs
+  also report overruns without failing on time. An over-budget pass remains available for reuse.
+  `summary.json` includes `idle_at_start` and `idle_load_limit` alongside the load averages and swap.
+  Tasks have `waited_seconds` and `waits` (seconds by name). Slow-task entries have wall `seconds`,
+  `waited_seconds`, `charged_seconds`, `reason` and `judged`.
+* For a plain mise run, `times LOG` prints overruns and lock waits mentioned in the log.
   It exits 2 if the log contains no task timings.
 
 ## Config
@@ -86,7 +97,7 @@ Per task, `[tasks."name"]`:
 | `ignore` | words in scripts that are not paths. It cannot cause a false reuse: reading an ignored file kills the task |
 | `after` | order only |
 | `timeout_minutes`, `pass_env` | process timeout and caller variables passed through |
-| `slow_reason` | Non-empty explanation for a task exceeding the elapsed-time budget |
+| `slow_reason` | Non-empty explanation for a task exceeding the time budget after wait deductions |
 
 Top-level `shared` adds reads to every task. `not_paths` suppresses words in static input scanning.
 `submodule_outputs` gives checkout-relative generated paths to exclude from source snapshots and
@@ -141,6 +152,8 @@ with check_runner.exclusive("screen"): ...
   one second, `ensure_slot` reports machine-slot wait time in standalone checks and `exclusive`
   reports named-resource wait time. A worker that needs a named resource must acquire it itself
   when its caller runs workers in parallel.
+  When the runner supplies `CHECK_WAIT_LOG`, `ensure_slot` records machine-slot waits,
+  `exclusive` records named-resource waits, and `parallel` records extra lanes' slot waits.
 * `fault_controls.gate(task, real, anchors, body)` requires a completed real test count and checks
   exact source anchors before it decides whether to run the fault body. Bad-input rejections are
   ordinary tests. Changing a mutation site or the check that detects it calls for a run with
@@ -270,7 +283,7 @@ check needs focus. The other `extra` tasks were not run.
 Raven checks the scheduler invariants in `tests/check_runner/locks.qnt` and the reuse invariant
 in `tests/check_runner/reuse.qnt` through `mise run verify:formal`. Use
 `mise run verify:check-runner` for existing runner, compiler-store and scheduling tests and
-`mise run test:check-runner` for tests of input invalidation and the outside profile.
+`mise run test:check-runner` for tests of the time budget, input invalidation and the outside profile.
 Set `ODIN_CHECK_CONTROLS=1` to include each part's source mutants and Quint refutations.
 
 The layout task keys Raven's `layout-reference` directory and the
