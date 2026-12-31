@@ -45,7 +45,7 @@ CONTROLS = {
         "test_runner.Supervisor.test_killed_supervisor_is_stopped_never_passed"),
     "M5 sandbox allows the whole root": (
         "allow = [f\"(subpath {q(root / d)})\" for d in sorted(top)]", "allow = [f\"(subpath {q(root)})\"]",
-        "test_inputs.Reuse.test_undeclared_read_kills_the_task"),
+        "test_inputs.Reuse.test_undeclared_read_is_fatal_by_policy"),
     "M6 inputs not compared after the run": (
         "        if changed:\n            return f\", not recorded: inputs changed",
         "        if False:\n            return f\", not recorded: inputs changed",
