@@ -253,6 +253,12 @@ on-demand drawing and GPU completion tracking. `min_width` and `min_height` in
 for windowless checks and `mise run smoke:window` to open, exercise and
 close the demo in an interactive macOS session.
 
+Use `window.set_title(native, title)` to change a borrowed window's title on
+the main thread once host state is available for synchronous display callbacks.
+Use `window.focus_content(native)` to make the content view first responder
+without bringing the window forward. Both work on unordered windows.
+Use `window.request_focus` to bring an eligible live window forward.
+
 For a menu bar app, use [`window.run_resident`](window/resident.odin)
 on the main thread after creating the accessory application. The turn
 callback pumps the app's event source with a positive wait. It can open

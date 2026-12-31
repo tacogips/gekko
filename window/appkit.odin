@@ -124,6 +124,36 @@ request_focus :: proc(w: ^Window) -> bool {
 	return w.b.front(w.b,w) && !w.stopped
 }
 
+// Set the title of a borrowed window on the main thread, including when unordered.
+// AppKit may display synchronously. Call only when the host state is no longer busy.
+// lifetime: the session or native caller owns the window through this call.
+set_title :: proc(native: Native, title: string) -> bool {
+	if native.window == nil || !bool(NS.Thread.isMainThreadStatic()) || len(title) > MAX_TITLE_BYTES {
+		return false
+	}
+	// Copy the bytes so the window can keep the title after the caller reuses its buffer.
+	// lifetime: this call owns the initialized string until release.
+	value := NS.String.alloc()->initWithBytes(raw_data(title), NS.UInteger(len(title)), NS.UTF8StringEncoding)
+	if value == nil {
+		return false
+	}
+	defer value->release()
+	native.window->setTitle(value)
+	return true
+}
+
+// Make the borrowed content view first responder on the main thread without
+// ordering, activating or deminiaturizing the window. Safe inside window hooks
+// and in unattended mode. True means AppKit accepted and the view has focus.
+// lifetime: the session or native caller owns both handles through this call.
+focus_content :: proc(native: Native) -> bool {
+	if native.window == nil || native.view == nil || !bool(NS.Thread.isMainThreadStatic()) {
+		return false
+	}
+	return bool(native.window->makeFirstResponder(native.view)) &&
+	       rawptr(native.window->firstResponder()) == rawptr(native.view)
+}
+
 // Borrow one host block until disposition. Metal copies it only on commit,
 // before the window's own completion barrier. The host owns the block and
 // keeps its callback data alive until abandonment or completion.
