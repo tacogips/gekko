@@ -1,7 +1,7 @@
 {
   "version": 1,
   "models": {
-    "ime/discard.qnt": {"verify": ["safe"], "refute": ["noDeferred", "noTold", "noRefusedEnd"], "traces": 1000, "engine": {"name": "tlc", "reason": "Finite exhaustive search; Veil checker compilation exceeded three minutes"}},
+    "ime/discard.qnt": {"verify": ["safe"], "refute": ["noDeferred", "noTold", "noRefusedEnd"], "traces": 1000},
     "ime/multiline.qnt": {"verify": ["safe"], "traces": 1000},
     "layout/directed.qnt": {"verify": ["safe"]},
     "pasteboard/pasteboard.qnt": {"verify": ["safe"]},
