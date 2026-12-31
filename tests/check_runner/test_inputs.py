@@ -4,9 +4,12 @@ import os
 import shutil
 import sys
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-from support import FIXTURE, Case
+from support import FIXTURE, PYTHON, Case
+
+READ_PROBE = Path(__file__).with_name("read_probe.py").read_text()
 
 PKG = {
     "pkg/main.odin": 'package pkg\n\nimport "../mid"\n\nDATA := #load("data.txt", string)\n',
@@ -20,10 +23,40 @@ PKG = {
 
 
 class Reuse(Case):
+    def setUp(self):
+        super().setUp()
+        # Let the stub mise expose the interpreter selected by the project.
+        # The restricted task PATH must not fall through to an Xcode Python.
+        (self.tools / "tool" / "bin" / "python").symlink_to(PYTHON)
+
+    def assert_denied(self, repo, task, path):
+        before = set(self.build.rglob(f"{task}.sb"))
+        output = self.run_check(repo, task, code=1)
+        self.assertIn(f"denied file-read-data: {path}", output)
+        self.assertIn("--- failed exit=77 ---", output)
+        profiles = set(self.build.rglob(f"{task}.sb")) - before
+        self.assertEqual(len(profiles), 1)
+        rules = [line for line in profiles.pop().read_text().splitlines() if line.startswith("(deny file-read")]
+        self.assertTrue(rules)
+        for rule in rules:
+            self.assertTrue(rule.startswith("(deny file-read* (with send-signal SIGKILL) "), rule)
+
+    def test_fixture_uses_project_python(self):
+        repo = self.repo({"version": (["python -B version.py"], [])},
+                         files={"version.py": "import os, sys\n"
+                                f"if not os.path.samefile(sys.executable, {PYTHON!r}): sys.exit(1)\n"})
+        self.run_check(repo, "version")
+
+    def test_killed_task_is_reported_and_not_reused(self):
+        # Test real signal handling independently of a sandbox violation.
+        repo = self.repo({"killed": (["kill -KILL $$"], [])})
+        self.assertIn("a process was killed", self.run_check(repo, "killed", code=1))
+        self.assertEqual(self.records(), [])
+
     def project(self, define="1", env="1"):
         tasks = (f'[tasks.odin]\nrun = "{self.mark("odin")} && echo pkg -define:X={define} > /dev/null"\n'
                  f'[tasks.odin.env]\nMODE = "{env}"\n'
-                 f'[tasks.py]\nrun = "{self.mark("py")} && /usr/bin/python3 -B scripts/check.py"\n')
+                 f'[tasks.py]\nrun = "{self.mark("py")} && python -B scripts/check.py"\n')
         return self.repo(tasks, files=PKG, suite=["odin", "py"])
 
     def settled(self, repo):
@@ -193,11 +226,10 @@ class Reuse(Case):
         self.run_check(repo)
         self.assertEqual(self.runs(), ["a"])
 
-    def test_undeclared_read_kills_the_task(self):
-        files = {"secret.txt": "one\n", "name.py": "import sys\nprint(open('sec' + 'ret.txt').read())\n"}
-        repo = self.repo({"a": ([f"{self.mark('a')} && /usr/bin/python3 -B name.py"], [])}, files=files)
-        output = self.run_check(repo, code=1)
-        self.assertIn("a process was killed", output)
+    def test_undeclared_read_is_fatal_by_policy(self):
+        files = {"secret.txt": "one\n", "name.py": READ_PROBE}
+        repo = self.repo({"a": ([f"{self.mark('a')} && python -B name.py"], [])}, files=files)
+        self.assert_denied(repo, "a", repo / "secret.txt")
         self.assertEqual(self.records(), [])
         with open(repo / "check-runner.toml", "a") as f:
             f.write('[tasks.a]\nreads = ["secret.txt"]\n')
@@ -235,14 +267,14 @@ test "$(cat _apalache-out/generated)" = apalache
                 digest = hashlib.sha256(os.fsencode(self.base / placement)).hexdigest()[:16]
                 repo = self.repo({"prepare": ([f"sh -e prepare.sh {digest}"], [])},
                                  files={".gitignore": "/output/\n/.raven\n/_apalache-out\n",
-                                        "prepare.sh": create}, name=placement)
+                                        "read.py": READ_PROBE, "prepare.sh": create}, name=placement)
                 output = self.out if placement == "external" else repo / "output" / "raven-builds"
                 if placement == "existing-ignored":
                     output.mkdir(parents=True)
                     (output / "secret.txt").write_text("ignored sibling\n")
                     with (repo / "prepare.sh").open("a") as script:
-                        script.write('if cat "$RAVEN_BUILD_ROOT/secret.txt"; then exit 1; '
-                                     'else test "$?" -eq 137; fi\n')
+                        script.write('if python -B read.py "$RAVEN_BUILD_ROOT/secret.txt"; then exit 1; '
+                                     'else test "$?" -eq 77; fi\n')
                 with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(output)}):
                     self.run_check(repo, "prepare", "--force")
                 self.assertEqual((repo / ".raven").resolve(), output / f"{repo.name}-{digest}")
@@ -265,10 +297,10 @@ test "$(cat _apalache-out/generated)" = apalache
     def test_raven_output_grant_excludes_an_ignored_file_at_the_destination(self):
         digest = hashlib.sha256(os.fsencode(self.base / "repo")).hexdigest()[:16]
         name = f"repo-{digest}"
-        repo = self.repo({"read": ([f'cat "$RAVEN_BUILD_ROOT/{name}"'], [])},
-                         files={".gitignore": "/output/\n", f"output/{name}": "ignored file\n"})
+        repo = self.repo({"read": ([f'python -B read.py "$RAVEN_BUILD_ROOT/{name}"'], [])},
+                         files={".gitignore": "/output/\n", f"output/{name}": "ignored file\n", "read.py": READ_PROBE})
         with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(repo / "output")}):
-            self.assertIn("a process was killed", self.run_check(repo, code=1))
+            self.assert_denied(repo, "read", repo / "output" / name)
 
     def test_inputs_changed_during_the_run_are_not_recorded(self):
         repo = self.repo({"a": ([f"{self.mark('a')} && echo more >> note.txt"], [])}, files={"note.txt": "x\n"})
@@ -300,16 +332,19 @@ test "$(cat _apalache-out/generated)" = apalache
         self.assertEqual((self.runs(), self.records()), ([], before))
 
     def test_git_runs_in_a_clone_and_in_a_worktree(self):
-        git_task = (f"{self.mark('a')} && git show HEAD:a.txt > /dev/null && git submodule status > /dev/null"
+        # M11 removes access to HEAD inside a clone. Query permission first so
+        # that the mutant fails without crashing Git. Still run every Git call.
+        git_task = (f"{self.mark('a')} && "
+                    "if test -d .git; then python -B name.py .git/HEAD; else python -B name.py .git; fi"
+                    " && git show HEAD:a.txt > /dev/null && git submodule status > /dev/null"
                     " && git config --file .gitmodules --list > /dev/null")
         library = self.base / "library"
         library.mkdir()
         (library / "lib.txt").write_text("one\n")
         self.git(library, "init", "-q")
         self.commit(library)
-        probe = "import sys\nprint(open('sec' + 'ret.txt').read())\n"
-        repo = self.repo({"a": ([git_task], []), "b": (["/usr/bin/python3 -B name.py"], [])},
-                         files={"a.txt": "1\n", "secret.txt": "one\n", "name.py": probe}, suite=["a"])
+        repo = self.repo({"a": ([git_task], []), "b": (["python -B name.py"], [])},
+                         files={"a.txt": "1\n", "secret.txt": "one\n", "name.py": READ_PROBE}, suite=["a"])
         self.git(repo, "submodule", "add", "-q", str(library), "vendor/library")
         self.commit(repo)
         worktree = self.base / "worktree"
@@ -320,14 +355,13 @@ test "$(cat _apalache-out/generated)" = apalache
             self.clear()
             self.run_check(checkout, "a", "--force")
             self.assertEqual(self.runs(), ["a"], checkout)
-            # The run stayed bounded: an undeclared read still kills.
-            self.assertIn("a process was killed", self.run_check(checkout, "b", code=1), checkout)
+            self.assert_denied(checkout, "b", checkout / "secret.txt")
 
     def test_git_state_is_an_input_of_git_tasks(self):
         show = "git show HEAD:a.txt > /dev/null"
         python = "import subprocess\nsubprocess.run(['git', 'show', 'HEAD:a.txt'], check=True, capture_output=True)\n"
         tasks = {"command": ([f"{self.mark('command')} && {show}"], []),
-                 "python": ([f"{self.mark('python')} && /usr/bin/python3 -B show.py"], []),
+                 "python": ([f"{self.mark('python')} && python -B show.py"], []),
                  "shell": ([f"{self.mark('shell')} && sh show.sh"], []),
                  "options": ([f"{self.mark('options')} && git -C . show HEAD:a.txt > /dev/null"], []),
                  "plain": ([self.mark("plain")], [])}
@@ -339,16 +373,16 @@ test "$(cat _apalache-out/generated)" = apalache
 
     def test_tool_directory_requires_a_producer(self):
         tasks = (
-            '[tasks.build]\nrun = "cat bin/raven"\n'
-            '[tasks.with_tool]\ndepends = ["build"]\nrun = "cat bin/raven"\n'
-            '[tasks.without_tool]\nrun = "cat bin/raven"\n'
+            '[tasks.build]\nrun = "python -B read.py bin/raven && cat bin/raven"\n'
+            '[tasks.with_tool]\ndepends = ["build"]\nrun = "python -B read.py bin/raven && cat bin/raven"\n'
+            '[tasks.without_tool]\nrun = "python -B read.py bin/raven"\n'
         )
         repo = self.repo(tasks, config='producers = ["build"]\ntools = ["bin"]\n',
-                         files={".gitignore": "/bin/\n"}, suite=["with_tool", "without_tool"])
+                         files={".gitignore": "/bin/\n", "read.py": READ_PROBE}, suite=["with_tool", "without_tool"])
         (repo / "bin").mkdir()
         (repo / "bin/raven").write_text("tool payload\n")
         self.run_check(repo, "with_tool")
-        self.assertIn("a process was killed", self.run_check(repo, "without_tool", code=1))
+        self.assert_denied(repo, "without_tool", repo / "bin" / "raven")
 
     def producers(self):
         tasks = (f'[tasks.c]\nrun = "{self.mark("c")}"\n'

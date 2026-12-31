@@ -35,6 +35,12 @@ the Odin build directory.
   processes on exit, timeout, interrupt, or when the runner dies.
 * A task runs in `sandbox-exec` with only its derived inputs readable under the checkout. Reading
   any other file kills it, so a wrong guess fails the task and never reuses a stale pass.
+  The runner tests use the project Python through the fixture mise tool directory. For a
+  deliberately disallowed read, the fixture asks macOS about the installed profile with
+  `sandbox_check` before opening the file. It verifies the denial and the fatal rule in the
+  generated profile. A separate test kills its own child shell and checks that the runner
+  reports the signal and records no pass. This avoids creating macOS crash reports on
+  successful test runs. Production tasks still run with the original fatal policy.
 * A pass is recorded only for a complete run whose inputs were the same before and after. The key
   holds the files, directory listings, submodule state, command, environment, tool versions, the
   Odin executable, the macOS build and SDK, producer keys, the runner and the task's config entry.
