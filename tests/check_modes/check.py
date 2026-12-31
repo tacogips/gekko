@@ -84,6 +84,7 @@ GATES = {
         "pasteboard/check.py", "pixel_buffer/check.py", "pixel_buffer/pass/lifetime/verify.py",
         "pixel_buffer/pass/lifetime/verify_traces.py", "pixel_buffer/pass/stalls/test_audit.py",
         "popup/check.py", "projected/controls.py", "quad_store/check.py", "region_blur/check.py",
+        "scripts/check_atomic_access.py",
         "scene_paint/check.py", "status_item/check.py", "surface/check.py", "tests/check_runner/check.py",
         "tests/close_request/check.py", "tests/consumer_gaps/check.py", "tests/dialogs/check.py",
         "tests/draw_helpers/check.py", "tests/file_sheet/check.py", "tests/gekko_ax/check.py",
