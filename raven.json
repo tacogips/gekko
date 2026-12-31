@@ -8,6 +8,7 @@
     "projected/lifetime.qnt": {"traces": 1000},
     "region_blur/lifetime.qnt": {"traces": 1000},
     "tests/accessibility/Press.qnt": {"verify": ["safe"]},
+    "tests/check_runner/reuse.qnt": {"verify": ["safe"], "refute": ["neverReused", "neverRefused"]},
     "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
     "tests/close_request/close.qnt": {"traces": 1000},
     "text/boundaries/boundary.qnt": {"traces": 1000},

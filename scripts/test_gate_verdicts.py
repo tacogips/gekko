@@ -336,7 +336,8 @@ class SharedBuilds(unittest.TestCase):
         def small_copy(h, case):
             root = self.root / "mut" / case
             packages = [d.name for d in ROOT.iterdir()
-                        if d.is_dir() and not d.name.startswith(".") and d.name not in ("tests", "vendor", "bin")]
+                        if not d.name.startswith(".") and d.name not in (
+                            "tests", "vendor", "bin", "_apalache-out", "__pycache__") and d.is_dir()]
             for rel in (*packages, "tests/image_codec", "tests/consumer_gaps/consumer", gaps.RUNNER):
                 shutil.copytree(ROOT / rel, root / rel, dirs_exist_ok=True,
                                 ignore=shutil.ignore_patterns("__pycache__", "lean-odin", "*.olean"))

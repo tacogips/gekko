@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from support import FIXTURE, PYTHON, Case
+from support import toml, FIXTURE, PYTHON, Case
 
 READ_PROBE = Path(__file__).with_name("read_probe.py").read_text()
 
@@ -36,10 +36,8 @@ class Reuse(Case):
         self.assertIn("--- failed exit=77 ---", output)
         profiles = set(self.build.rglob(f"{task}.sb")) - before
         self.assertEqual(len(profiles), 1)
-        rules = [line for line in profiles.pop().read_text().splitlines() if line.startswith("(deny file-read")]
-        self.assertTrue(rules)
-        for rule in rules:
-            self.assertTrue(rule.startswith("(deny file-read* (with send-signal SIGKILL) "), rule)
+        rules = profiles.pop().read_text().splitlines()
+        self.assertIn(f'(deny file-read* (with send-signal SIGKILL) (subpath "{repo}"))', rules)
 
     def test_fixture_uses_project_python(self):
         repo = self.repo({"version": (["python -B version.py"], [])},
@@ -244,7 +242,8 @@ class Reuse(Case):
                    'test "$(cat _apalache-out/generated)" = apalache')
         files = {".gitignore": "/output/\n/.raven\n/_apalache-out\n",
                  "output/checkout/generated": "raven\n", "output/checkout/_apalache-out/generated": "apalache\n"}
-        repo = self.repo({"read": ([command], [])}, files=files)
+        repo = self.repo({"read": ([command], [])}, files=files,
+                         config='[tasks.read]\nretained = ["$raven/generated", "$raven/_apalache-out/generated"]\n')
         (repo / ".raven").symlink_to("output/checkout")
         (repo / "_apalache-out").symlink_to("output/checkout/_apalache-out")
         with patch.dict("os.environ", {"RAVEN_BUILD_ROOT": str(repo / "output")}):
@@ -310,13 +309,14 @@ test "$(cat _apalache-out/generated)" = apalache
 
     def test_force_and_a_later_failure(self):
         flag = self.out / "fail"
-        repo = self.repo({"a": ([f"{self.mark('a')} && test ! -e '{flag}'"], [])})
+        repo = self.repo({"a": ([f"{self.mark('a')} && test ! -f '{flag}'"], [])},
+                         config=f'[outside]\nkeyed = [{toml(str(flag))}]\n')
         self.settled(repo)
         self.run_check(repo, "--force")
         self.assertEqual(self.runs(), ["a"])
         flag.write_text("")
         self.run_check(repo, "--force", code=1)
-        self.assertEqual(self.records(), [])
+        self.assertEqual(len(self.records()), 1)  # The old pass describes the state without the flag.
         self.clear()
         self.run_check(repo, code=1)
         self.assertEqual(self.runs(), ["a"])

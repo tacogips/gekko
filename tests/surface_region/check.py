@@ -18,6 +18,7 @@ import check_runner
 import fault_controls
 import odin_build
 import check_modes
+import check_tools
 import raven_output
 import gate_verdicts
 import shared_build
@@ -123,11 +124,9 @@ class Check:
     def prove(self):
         olean = self.evidence / "olean"
         olean.mkdir()
-        lean_root = self.run("lean-toolchain", ["mise", "where", "github:leanprover/lean4"]).strip()
-        lean = Path(lean_root) / "bin" / "lean"
-        if not lean.is_file():
-            raise gate_verdicts.Reject("the pinned Lean compiler is missing")
-        env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean), RAVEN_TOOL_LEAN=str(lean))
+        env = dict(self.env, RAVEN_LEAN_OLEAN=str(olean), LEAN_PATH=str(olean))
+        check_tools.use_pinned_lean(REPO, env)
+        lean = env["RAVEN_TOOL_LEAN"]
         raven = raven_output.RAVEN
         print(f"proofs of {PROOF}: verify:formal", flush=True)
         self.run("lean-olean", [raven, "lean", "olean", PROOF], env=env)

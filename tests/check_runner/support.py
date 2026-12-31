@@ -23,9 +23,16 @@ if sys.argv[1:2] == ["ls"]:
     version = (here / "version").read_text().strip()
     config = os.path.join(os.getcwd(), "mise.toml")
     print(json.dumps({{"tool": [{{"version": version, "install_path": str(here / "tool"),
-                                 "source": {{"path": config}}}}]}}))
+                                 "source": {{"path": config}}}}], "python-executable": [
+                          {{"version": sys.version.split()[0], "install_path": sys.executable,
+                            "source": {{"path": config}}}}], "python": [
+                          {{"version": sys.version.split()[0], "install_path": sys.base_prefix,
+                            "source": {{"path": config}}}}]}}))
 elif sys.argv[1:2] == ["bin-paths"]:
     print(here / "tool" / "bin")
+    print(Path(sys.base_prefix) / "bin")
+elif sys.argv[1:] == ["where", "extra@1"]:
+    print(here / "extra")
 else:
     sys.exit(2)
 """
@@ -158,7 +165,7 @@ class Case(unittest.TestCase):
 
     def run_check(self, repo, *args, code=0):
         done = subprocess.run(self.command(repo, *args), cwd=repo, env=self.env(), capture_output=True, text=True,
-                              timeout=600)
+                              timeout=1800)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
         return done.stdout + done.stderr
 

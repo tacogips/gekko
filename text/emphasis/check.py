@@ -105,7 +105,7 @@ class Harness:
         say(f"RUN {self.evidence.name}")
         say(f"EVIDENCE {self.evidence}")
 
-    def run(self, name, argv, env=None, expect_fail=False, timeout=3600, cwd=None):
+    def run(self, name, argv, env=None, expect_fail=False, timeout=3600, cwd=None, *, stdout_only=False):
         if not expect_fail:
             argv = odin_build.shared(argv, cwd or REPO)
         self.counter += 1
@@ -116,9 +116,10 @@ class Harness:
             done = subprocess.run(argv, cwd=cwd or REPO, env=env or self.env, capture_output=True,
                                   timeout=timeout)
             rc = done.returncode
-            combined = done.stdout.decode("utf-8", "replace") + done.stderr.decode("utf-8", "replace")
+            stdout = done.stdout.decode("utf-8", "replace")
+            combined = stdout + done.stderr.decode("utf-8", "replace")
         except subprocess.TimeoutExpired:
-            rc, combined = 124, f"timeout after {timeout}s\n"
+            rc, stdout, combined = 124, "", f"timeout after {timeout}s\n"
         with open(log, "w") as f:
             f.write("$ " + " ".join(argv) + f"\n# expect_fail={expect_fail}\n{combined}\n--- EXIT {rc} ---\n")
         self.commands.append({"name": name, "argv": argv, "exit": rc, "log": str(log),
@@ -128,7 +129,7 @@ class Harness:
             raise Gate(f"{name}: timeout, log {log}")
         if (rc != 0) != expect_fail:
             raise Gate(f"{name}: exit {rc}, expected {'failure' if expect_fail else 'success'}, log {log}")
-        return combined
+        return stdout if stdout_only else combined
 
     def finish(self, ok, error):
         manifest = {"overall_exit": 0 if ok else 1, "error": error, "coverage": self.coverage,
@@ -173,7 +174,7 @@ def gate_tools(h):
 def gate_closure(h, label):
     out = h.run(f"closure-{label}", ["mise", "exec", "--", "python", ".agents/skills/odin-package-design/scripts/deps.py",
                                      "text", "--require", "metal", "--forbid", "window", "--forbid", "paths",
-                                     "--forbid-tests-under", "."])
+                                     "--forbid-tests-under", "."], stdout_only=True)
     dirs = {l.strip() for l in out.splitlines() if l.strip()}
     if dirs != {"metal", "text"}:
         raise Gate(f"production source closure is {sorted(dirs)}, expected exactly ['metal', 'text']")
