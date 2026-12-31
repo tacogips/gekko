@@ -2,6 +2,7 @@
 #+build darwin
 package window
 
+import "core:sync"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 
@@ -13,12 +14,12 @@ capture_replay_publication_and_identity :: proc(t: ^testing.T) {
  w: Window
  w.capture.info = {id = Capture_ID(1), sequence = 7}
  w.capture.active_id = 1
- w.capture.phase = u32(Capture_Phase.Staged)
+ sync.atomic_store(&w.capture.phase, u32(Capture_Phase.Staged))
  capture_abandon(&w, 2)
  testing.expect(t, poll_frame_capture(&w, 1) == .Pending)
  capture_submit(&w, 2)
  testing.expect(t, poll_frame_capture(&w, 1) == .Pending)
- testing.expect(t, Capture_Phase(w.capture.phase) == .Staged)
+ testing.expect(t, Capture_Phase(sync.atomic_load(&w.capture.phase)) == .Staged)
  capture_submit(&w, 1)
  capture_abandon(&w, 1)
  testing.expect(t, poll_frame_capture(&w, 1) == .Pending)
@@ -45,7 +46,7 @@ capture_replay_mismatched_identity :: proc(t: ^testing.T) {
  capture_submit(&w, info.id + 1)
  capture_abandon(&w, info.id + 1)
  testing.expect_value(t, poll_frame_capture(&w, info.id), Capture_Status.Pending)
- testing.expect_value(t, Capture_Phase(w.capture.phase), Capture_Phase.Staged)
+ testing.expect_value(t, Capture_Phase(sync.atomic_load(&w.capture.phase)), Capture_Phase.Staged)
  testing.expect_value(t, fixture.discards, 0)
  capture_submit(&w, info.id)
  capture_publish(&w.capture, true)

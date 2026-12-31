@@ -3,13 +3,16 @@ package window
 
 // Fake completion credits only a window a fake backend owns.
 
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
 untouched :: proc(t: ^testing.T, s: ^Gpu_Stats, what: string) {
 	diag: [DIAG_CAPACITY]u8
-	testing.expectf(t, s.completed == 0 && s.failed == 0 && s.finished == 0 && s.err_state == 0 && gpu_error_text(s, diag[:]) == 0,
-		"%s credited completed=%d failed=%d finished=%d err=%d", what, s.completed, s.failed, s.finished, s.err_state)
+	snap := gpu_stats_snapshot(s)
+	err := sync.atomic_load(&s.err_state)
+	testing.expectf(t, snap.completed == 0 && snap.failed == 0 && snap.finished == 0 && err == 0 && gpu_error_text(s, diag[:]) == 0,
+		"%s credited completed=%d failed=%d finished=%d err=%d", what, snap.completed, snap.failed, snap.finished, err)
 }
 
 @(test)
@@ -39,8 +42,8 @@ fake_completion_needs_a_fake_backend :: proc(t: ^testing.T) {
 	f.complete_on_commit = 2
 	copied.frame_commit(&copied, &w)
 	diag: [DIAG_CAPACITY]u8
-	testing.expect_value(t, w.gpu.completed, u32(1))
-	testing.expect_value(t, w.gpu.failed, u32(1))
-	testing.expect_value(t, w.gpu.finished, u32(2))
+	testing.expect_value(t, sync.atomic_load(&w.gpu.completed), u32(1))
+	testing.expect_value(t, sync.atomic_load(&w.gpu.failed), u32(1))
+	testing.expect_value(t, sync.atomic_load(&w.gpu.finished), u32(2))
 	testing.expect_value(t, string(diag[:gpu_error_text(&w.gpu, diag[:])]), "fake GPU error")
 }
