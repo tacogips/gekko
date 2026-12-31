@@ -185,3 +185,8 @@ nested_sandbox = "Applies sandbox profiles in fixture repositories"
 # Control copies link every top-level directory.
 [tasks."verify:ime-answers"]
 reads = ["."]
+
+[tasks."verify:command-keys"]
+always = "Compares AppKit with the keyboard layout in use"
+# The source rule scans the whole tree.
+reads = ["."]

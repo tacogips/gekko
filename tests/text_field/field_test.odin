@@ -13,6 +13,7 @@ import NS "core:sys/darwin/Foundation"
 import ime "../../ime"
 import text "../../text"
 import tf "../../text_field"
+import events "../command_keys/events"
 
 @(test)
 japanese_conversion_is_one_step :: proc(t: ^testing.T) {
@@ -702,8 +703,31 @@ key_equivalents_use_the_shortcuts :: proc(t: ^testing.T) {
 }
 
 @(test)
+shortcuts_read_the_command_character :: proc(t: ^testing.T) {
+	r: Rig
+	rig_init(t, &r)
+	defer rig_destroy(t, &r)
+	f: tf.Field
+	open(t, &r, &f, config(&r), "")
+	defer close_field(t, &r, &f)
+	testing.expect(t, bool(intrinsics.objc_send(NS.BOOL, r.window, "makeFirstResponder:", r.view)), "first responder")
+	NS.scoped_autoreleasepool()
+	type(&r, "x")
+	testing.expect(t, equivalent_on(&r, "つ", "z", 6), "kana undo is handled")
+	testing.expect_value(t, tf.text(&f), "")
+	testing.expect(t, equivalent_on(&r, "っ", "Z", 6, events.COMMAND | events.SHIFT), "kana redo is handled")
+	testing.expect_value(t, tf.text(&f), "x")
+	put_board(&r, "ZZ")
+	testing.expect(t, equivalent_on(&r, "ひ", "v", 9), "kana paste is handled")
+	testing.expect_value(t, tf.text(&f), "xZZ")
+	// The plain letter is a shortcut, the Command letter is not.
+	testing.expect(t, !equivalent_on(&r, "v", "k", 9), "the plain letter decided")
+	testing.expect_value(t, tf.text(&f), "xZZ")
+}
+
+@(test)
 key_equivalents_obey_permit :: proc(t: ^testing.T) {
-	SHIFT_COMMAND :: NS.UInteger(1 << 20 | 1 << 17)
+	SHIFT_COMMAND :: events.COMMAND | events.SHIFT
 	r: Rig
 	rig_init(t, &r)
 	defer rig_destroy(t, &r)
@@ -731,7 +755,7 @@ key_equivalents_obey_permit :: proc(t: ^testing.T) {
 	revision, changes, refused := tf.revision(&f), r.changes, r.refused
 
 	r.deny = true
-	Case :: struct {chars: string, code: u16, flags: NS.UInteger}
+	Case :: struct {chars: string, code: u16, flags: u64}
 	for c in ([]Case{{"v", 9, 1 << 20}, {"x", 7, 1 << 20}, {"z", 6, 1 << 20}, {"z", 6, SHIFT_COMMAND}, {"c", 8, 1 << 20}, {"a", 0, 1 << 20}}) {
 		r.permits = 0
 		settled := r.settled

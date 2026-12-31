@@ -7,8 +7,7 @@ package gekko_text_field
 
 import "base:runtime"
 import "core:strings"
-import NS "core:sys/darwin/Foundation"
-import "base:intrinsics"
+import "core:unicode/utf8"
 import ime "../ime"
 import pasteboard "../pasteboard"
 import tx "../text"
@@ -1096,12 +1095,12 @@ route_equivalent :: proc(user: rawptr, event: rawptr, k: ime.Key_State) -> bool 
 	if k.flags & FLAG_COMMAND == 0 {
 		return false
 	}
-	NS.scoped_autoreleasepool()
-	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
-	if chars == nil {
+	key, found := ime.command_key(event)
+	if !found {
 		return false
 	}
-	c, ok := ime.edit_shortcut(chars->odinString(), k.flags & FLAG_SHIFT != 0, k.flags & FLAG_OPTION != 0, k.flags & FLAG_CONTROL != 0)
+	bytes, n := utf8.encode_rune(key)
+	c, ok := ime.edit_shortcut(string(bytes[:n]), k.flags & FLAG_SHIFT != 0, k.flags & FLAG_OPTION != 0, k.flags & FLAG_CONTROL != 0)
 	if !ok {
 		return false
 	}

@@ -293,6 +293,8 @@ imp_accepts_first_responder :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 
 @(private)
 NS_KEY_DOWN :: NS.UInteger(10)
+@(private)
+NS_KEY_UP :: NS.UInteger(11)
 
 // Reads the fields of a real key event. A host or test may pass any other object; it
 // then only reports that a key is being dispatched.

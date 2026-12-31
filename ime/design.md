@@ -122,6 +122,69 @@ A host that owns more than the session document routes native messages with `Rou
 have no platform import, so editors with their own storage share them. `geometry.odin`
 converts between view and screen points and notifies the input context.
 
+## Command keys
+
+```odin
+command_key :: proc(event: rawptr) -> (key: rune, ok: bool)
+```
+
+On the main thread, pass a borrowed `NSEvent` from a key hook. AppKit retranslates
+its key code in the current keyboard layout with Command and the event's Shift.
+The caller checks the flags for Command, Shift or other modifiers. Control, Option,
+Caps Lock and Function are ignored by the translation.
+
+The result is one non-surrogate UTF-16 unit converted to lowercase, including
+non-ASCII letters. A missing event, another Objective-C object, an event other than
+key down or key up, a missing string, a string of another length or a lone surrogate
+returns `0, false`. The procedure makes no Odin allocations and releases AppKit's
+temporary string before returning.
+
+For example, a `window.Key` hook can route Command-S this way:
+
+```odin
+if .Command in k.modifiers && .Option not_in k.modifiers && .Control not_in k.modifiers {
+	key, ok := ime.command_key(k.event)
+	if ok && key == 's' {
+		// Dispatch Save or Save As according to k.modifiers.
+	}
+}
+```
+
+### What callers must know
+
+Measured with the layouts of this Mac and an ANSI keyboard type:
+
+| Layout | Plain Z V Q S 1 2 [ | `command_key` |
+| --- | --- | --- |
+| ABC | `z v q s 1 2 [` | `z v q s 1 2 [` |
+| Dvorak | `; k ' o 1 2 /` | `; k ' o 1 2 /` |
+| Dvorak - QWERTY Command | `; k ' o 1 2 /` | `z v q s 1 2 [` |
+| Russian | `я м й ы 1 2 х` | `z v q s 1 2 [` |
+| Greek | `ζ ω ; σ 1 2 [` | `z v q s 1 2 [` |
+| Kana | `つ ひ た と ぬ ふ ゛` | `z v q s 1 2 [` |
+
+- **Shift with digits and punctuation depends on the layout.** Shift-Command-/ is `/` on ABC and `?`
+  on Russian, Greek and Kana. A caller with such a shortcut accepts both. Letters are safe.
+- **French needs Shift for digits.** Command with the 2 key is `é`; with Shift it is `2`. This is why
+  Shift is applied.
+- **Keys without a letter** (arrows, Return, Escape, function keys) give control characters, for
+  example U+001C for Left. Use the key code for them.
+- **Made events are translated from their key code.** The characters given to
+  `keyEventWithType:…` or `CGEventKeyboardSetUnicodeString` are ignored. Consumer tests with a
+  letter and a wrong code will fail after the switch; give them the right code or a chosen event.
+- **A few layouts have no Latin letters under Command** (`USLinuxKana` gives kana). There is then no
+  Command-Z, as in AppKit's own menus built from Latin letters.
+
+### Control shortcuts
+
+There is no second mode. The function ignores Control, so Control-R gives `r` with Kana Typing too, and
+Control-`[` gives `[` on the ABC, Russian, Greek and Kana layouts above. A Control shortcut on a letter can use it.
+
+It does not say which control byte a terminal should send. Those differ: on German the key that gives
+Escape with Control is `ä` with Command, and on Polish, Croatian and Slovak QWERTY, Y and Z are exchanged. A
+caller that wants "Control-[ means Escape" on every layout compares `characters` with U+001B. A
+terminal keeps sending `characters`.
+
 ## Gate
 
 `install_gated` adds a per-view gate to the routed adapter. The view owner

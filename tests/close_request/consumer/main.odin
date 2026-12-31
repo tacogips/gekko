@@ -11,6 +11,7 @@ package main
 
 import "core:fmt"
 import "core:os"
+import ime "../../../ime"
 import gm "../../../metal"
 import "../../../window"
 import MTL "vendor:darwin/Metal"
@@ -18,8 +19,6 @@ import MTL "vendor:darwin/Metal"
 KEY_ESCAPE :: 53
 KEY_S :: 1
 KEY_D :: 2
-KEY_W :: 13
-KEY_Q :: 12
 
 Choice :: enum {
 	Save,
@@ -77,11 +76,12 @@ on_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
 		return false
 	}
 	if .Command in k.modifiers {
-		switch k.key_code {
-		case KEY_W:
+		key, _ := ime.command_key(k.event)
+		switch key {
+		case 'w':
 			window.perform_close(w)
 			return true
-		case KEY_Q:
+		case 'q':
 			window.request_quit(w)
 			return true
 		}

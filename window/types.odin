@@ -125,7 +125,7 @@ Key_Kind :: enum u8 {
 
 Key :: struct {
 	kind:      Key_Kind,
-	key_code:  u16, // hardware key code
+	key_code:  u16, // hardware position; use ime.command_key(event) for Command letters
 	flags:     u64,
 	modifiers: Modifiers,
 	is_repeat: bool, // Down only

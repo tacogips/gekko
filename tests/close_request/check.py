@@ -51,7 +51,7 @@ SCENARIOS = ["close", "clean-close", "late", "quit", "clean-quit", "modal", "for
 SCENARIO_TIMEOUT = 10
 HANG_TIMEOUT = 5  # the terminate-later control blocks inside terminate:
 TEST_FILE = "window/close_request_test.odin"
-MUTATION_TREE = ("window", "metal", "vendor/raven/quint-odin", TESTDIR)
+MUTATION_TREE = ("window", "metal", "ime", "text", "vendor/raven/quint-odin", TESTDIR)
 SUFFIXES = (".odin", ".metal", ".qnt", ".py", ".lean")
 
 
