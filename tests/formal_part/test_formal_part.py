@@ -48,6 +48,12 @@ class FormalPart(unittest.TestCase):
 
     def test_admits_profile(self):
         self.replay()
+
+    def test_indented_advice(self):
+        self.plan += '  if it reads only its traces, add:\n  {"version":1}\n'
+        self.replay()
+        self.plan = PLAN.replace("model  ", "  model  ")
+        self.rejects()
         self.plan = PLAN.replace(", 1 run", "")
         self.replay()
 

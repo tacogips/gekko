@@ -50,7 +50,8 @@ def _check(plan, config, mise, root, kind, path, *, replay=None, profile=None, f
 
     planned = {}
     for line in plan.splitlines():
-        if not line.strip():
+        # Raven indents its advice below an entry; an entry itself starts the line.
+        if not line.strip() or line[0].isspace():
             continue
         tag = line.split()[0]
         pattern = {"model": MODEL, "replay": REPLAY, "proof": PROOF}.get(tag)
