@@ -362,6 +362,7 @@ base=f05554317bfec81b8901d9a61462d338f275833a
 git cat-file -e "$base^{commit}" 2>/dev/null || git fetch -q --depth=1 origin "$base"
 python -B "$safety/check.py" --base "$base"
 python -B "$safety/test_check.py"
+python -B scripts/check_atomic_access.py
 bin/raven builds odin test "$safety/examples" -vet -vet-nil-deref -vet-uninitialized -vet-atomic-access -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true
 '''
 

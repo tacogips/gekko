@@ -112,7 +112,7 @@ scope_new :: proc(real: ^MTL.CommandBuffer, events: []Event, proxy_fail: ^int) -
 	s := (^Scope)(libc.calloc(1, size_of(Scope)))
 	if s == nil {return nil}
 	intrinsics.atomic_add(&live_blocks, 1)
-	s.refs = 1
+	intrinsics.atomic_store_explicit(&s.refs, 1, .Relaxed)
 	s.owner_thread = thread_id()
 	s.open = true
 	real->retain()
