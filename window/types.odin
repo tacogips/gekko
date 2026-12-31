@@ -42,12 +42,12 @@ Backdrop_Fallback :: bd.Backdrop_Fallback
 Appearance :: bd.Appearance
 
 Config :: struct {
-	nonactivating: bool, // show without activating the application
+	nonactivating: bool, // show without activating the application; preserve Regular
 	capture_drawable: bool, // opt in to drawable capture for ordinary AppKit runs
 	title:     string, // borrowed through run
 	width:     f64, // initial content size in logical points; finite and positive
 	height:    f64,
-	activate:  bool, // bring the application forward
+	activate:  bool, // ordinary runs request activation once per process, on a running turn
 	utility_panel: bool, // nonactivating key panel; incompatible with activate or nonactivating
 	key_mode:  Key_Mode,
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
@@ -292,6 +292,12 @@ Frame_Deferral :: enum u8 {
 // Native operations. The AppKit backend is production; the fake used by tests and
 // replay implements the same procedures and records an ordered ledger.
 Backend :: struct {
+	policy:      proc(b: ^Backend) -> Policy,
+	set_policy:  proc(b: ^Backend, policy: Policy),
+	app_state:   proc(b: ^Backend) -> (running, active: bool),
+	activate:    proc(b: ^Backend),
+	activation:  ^Activation, // lifetime: owned by the process or the fake backend
+
 	data:         rawptr,
 	fake:         bool, // set by fake_backend; a copy of that backend keeps it
 	preflight:    proc(b: ^Backend) -> Failure, // main thread, no running loop; before acquisition

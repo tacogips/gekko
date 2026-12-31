@@ -16,7 +16,15 @@ import MTK "vendor:darwin/MetalKit"
 import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
 
+appkit_activation: Activation
+turn_wanted: bool
+
 appkit_backend := Backend {
+	policy       = ak_policy,
+	set_policy   = ak_set_policy,
+	app_state    = ak_app_state,
+	activate     = ak_activate,
+	activation   = &appkit_activation,
 	preflight    = ak_preflight,
 	acquire      = ak_acquire,
 	release      = ak_release,
@@ -47,10 +55,9 @@ appkit_backend := Backend {
 
 // ---- resident variant ------------------------------------------------------------------
 //
-// The production backend for `run_resident`. It differs from `appkit_backend` in exactly
-// three entries: preflight only inspects an existing accessory application and never
-// changes policy, detach also orders a still-open window out after the ordinary detach, and
-// update refreshes display state from the owner. The loop entries stay but are never used.
+// The resident backend inspects the existing Accessory app, brings a requested window
+// forward immediately, and orders a still-open window out after detaching. Its owner
+// controls the event loop and display updates.
 
 resident_backend := Backend {
 	preflight    = ak_resident_preflight,
@@ -60,7 +67,7 @@ resident_backend := Backend {
 	detach       = ak_resident_detach,
 	close_native = ak_close_native,
 	prepare_loop = ak_prepare_loop,
-	front        = ak_front,
+	front        = ak_resident_front,
 	sample       = ak_sample,
 	display      = ak_display,
 	run_loop     = ak_run_loop,
@@ -136,6 +143,11 @@ ak_resident_detach :: proc(b: ^Backend, w: ^Window) {
 // tracking callbacks during orderOut see no bound session. `ak_detach` itself
 // is unchanged for ordinary and resident callers.
 retained_backend := Backend {
+	policy       = ak_policy,
+	set_policy   = ak_set_policy,
+	app_state    = ak_app_state,
+	activate     = ak_activate,
+	activation   = &appkit_activation,
 	preflight    = ak_preflight,
 	acquire      = ak_acquire,
 	release      = ak_release,
@@ -188,29 +200,35 @@ ak_update :: proc(b: ^Backend, w: ^Window) {
 	}
 }
 
+ak_policy :: proc(_: ^Backend) -> Policy {
+	app := AK.Application.sharedApplication()
+	return Policy(intrinsics.objc_send(NS.Integer, app, "activationPolicy"))
+}
+
+ak_set_policy :: proc(_: ^Backend, policy: Policy) {
+	app := AK.Application.sharedApplication()
+	intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(policy))
+}
+
+ak_app_state :: proc(_: ^Backend) -> (bool, bool) {
+	app := AK.Application.sharedApplication()
+	return bool(app->isRunning()), intrinsics.objc_send(bool, app, "isActive")
+}
+
+ak_activate :: proc(_: ^Backend) {
+	AK.Application.sharedApplication()->activate()
+}
+
 ak_preflight :: proc(b: ^Backend) -> Failure {
-	if !bool(NS.Thread.isMainThreadStatic()) {
-		return .Not_Main_Thread
-	}
-	nsapp := AK.Application.sharedApplication()
-	if nsapp->isRunning() {
-		return .Nested_Run
-	}
-	nsapp->setActivationPolicy(.Regular)
-	return .None
+	if !bool(NS.Thread.isMainThreadStatic()) do return .Not_Main_Thread
+	if AK.Application.sharedApplication()->isRunning() do return .Nested_Run
+	return preflight_policy(b, false)
 }
 
 ak_nonactivating_preflight :: proc(b: ^Backend) -> Failure {
-	if !bool(NS.Thread.isMainThreadStatic()) {return .Not_Main_Thread}
-	app := AK.Application.sharedApplication()
-	if app->isRunning() {return .Nested_Run}
-	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) {
-		intrinsics.objc_send(bool, app, "setActivationPolicy:", NS.Integer(RESIDENT_POLICY_ACCESSORY))
-	}
-	if intrinsics.objc_send(NS.Integer, app, "activationPolicy") != NS.Integer(RESIDENT_POLICY_ACCESSORY) {
-		return .Bad_Config
-	}
-	return .None
+	if !bool(NS.Thread.isMainThreadStatic()) do return .Not_Main_Thread
+	if AK.Application.sharedApplication()->isRunning() do return .Nested_Run
+	return preflight_policy(b, true)
 }
 
 // ---- GPU completion (Metal thread) ---------------------------------------------
@@ -644,11 +662,30 @@ ak_prepare_loop :: proc(b: ^Backend, w: ^Window) -> bool {
 	return true
 }
 
+ak_activation_turn :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	activation_turn(&appkit_backend, turn_wanted)
+}
+
 ak_run_loop :: proc(b: ^Backend, w: ^Window) {
+	when !WINDOW_HIDDEN_PRESENTATION {
+		turn_wanted = w.config.activate && !w.stopped && !w.config.nonactivating
+		if turn_wanted && b.activation != nil && !b.activation.asked {
+			block := NS.Block_createLocal(nil, ak_activation_turn)
+			if block != nil {
+				// lifetime: the main run loop copies the block; it captures no Window.
+				run_loop := NS.RunLoop.mainRunLoop()
+				intrinsics.objc_send(nil, run_loop, "performBlock:", block)
+				block->release()
+			}
+		}
+	}
 	AK.Application.sharedApplication()->run()
+	turn_wanted = false
 }
 
 ak_loop_stop :: proc(b: ^Backend, w: ^Window) {
+	turn_wanted = false
 	AK.Application.sharedApplication()->stop(nil)
 }
 
@@ -670,9 +707,16 @@ ak_renderer :: proc(b: ^Backend, w: ^Window) -> ^gm.Renderer {
 	return &w.native_state.renderer
 }
 
-// Fronts the window, makes the view first responder, activates only when requested and
-// rechecks key and responder state.
+// Fronts the ordinary window and restores its keyboard focus.
 ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
+	return front_window(w, false)
+}
+
+ak_resident_front :: proc(b: ^Backend, w: ^Window) -> bool {
+	return front_window(w, w.config.activate)
+}
+
+front_window :: proc(w: ^Window, activate: bool) -> bool {
 	when WINDOW_HIDDEN_PRESENTATION {
 		return ak_front_hidden(w)
 	}
@@ -700,8 +744,8 @@ ak_front :: proc(b: ^Backend, w: ^Window) -> bool {
 	if w.stopped {
 		return true
 	}
-	if w.config.activate {
-		AK.Application.sharedApplication()->activate()
+	if activate {
+		ak_activate(nil)
 	}
 	if w.stopped {
 		return true

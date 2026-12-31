@@ -1,6 +1,7 @@
 {
   "version": 1,
   "models": {
+    "ime/discard.qnt": {"verify": ["safe"], "refute": ["noDeferred", "noTold", "noRefusedEnd"], "traces": 1000},
     "ime/multiline.qnt": {"verify": ["safe"], "traces": 1000},
     "layout/directed.qnt": {"verify": ["safe"]},
     "pasteboard/pasteboard.qnt": {"verify": ["safe"]},
@@ -23,7 +24,8 @@
   },
   "replays": {
     "gputest/replay": {"inputs": []},
-    "ime/replay": {"inputs": []},
+    "ime/replay": {"inputs": [], "models": ["ime/composition.qnt"]},
+    "ime/discard_replay": {"inputs": [], "models": ["ime/discard.qnt"]},
     "tests/close_request/replay": {"inputs": []},
     "tests/dialogs/replay": {"inputs": []},
     "tests/file_sheet/replay": {"inputs": []},

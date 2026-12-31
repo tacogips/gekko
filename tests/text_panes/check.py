@@ -36,8 +36,8 @@ WINDOW = ("text_subviews_keep_the_window_verified", "text_subviews_count_as_focu
 SUITES = {PANES: "text_panes_test", "ime": "gekko_ime", "window": "window"}
 CONTROLS = (
     ("open-gate", "ime/route.odin",
-     "!gate_permitted(s, kind) || (s.route.permit",
-     "(s.route.permit",
+     "if !gate_permitted(s, kind) {",
+     "if false {",
      "late_text_reaches_no_editor", "late native messages change neither revision"),
     ("kept-composition", "text_panes/native.odin",
      "if document_marked(self) {\n\t\thow := p.policy",
@@ -46,7 +46,7 @@ CONTROLS = (
     ("open-while-resolving", "text_panes/native.odin",
      "p.phase == .Open && !p.resolving && p.g.current",
      "p.phase == .Open && p.g.current",
-     "discard_cannot_edit", "discard callback cannot insert a second copy"),
+     "resolve_cannot_edit", "a native edit inside resolve changes no document"),
     ("close-now", "text_panes/panes.odin",
      "if g.moving > 0 || !idle(p) {",
      "if g.moving > 0 {",

@@ -89,7 +89,7 @@ GATES = {
         "tests/close_request/check.py", "tests/consumer_gaps/check.py", "tests/dialogs/check.py",
         "tests/draw_helpers/check.py", "tests/file_sheet/check.py", "tests/gekko_ax/check.py",
         "tests/gekko_input/check.py", "tests/gekko_side/check.py", "tests/geometry_startup/check.py",
-        "tests/motion/check.py", "tests/nested_svg/check.py", "tests/resident_unattended/check.py",
+        "tests/ime_answers/check.py", "tests/motion/check.py", "tests/nested_svg/check.py", "tests/resident_unattended/check.py",
         "tests/resident_window/check.py", "tests/rest_gekko/check.py", "tests/surface_region/check.py",
         "tests/svg_image/check.py", "tests/text_panes/check.py", "tests/unattended_status_item/check.py",
         "tests/unattended_window/check.py", "text/boundaries/check.py", "text/emphasis/check.py",

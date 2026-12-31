@@ -282,10 +282,10 @@ def control_trace(h, replay, directed):
 
 
 CONTROLS = [
-    ("kept-composition", "swap_resolves_once", "text_field/slot.odin",
-     "\t\tif was_composing {\n", "\t\tif was_composing && false {\n", "discard count"),
-    ("open-client", "blur_policy", "text_field/field.odin",
-     "\t\tf.refusing = true\n", "", "late insert after blur"),
+    ("kept-composition", "swap_resolves_once", "ime/appkit.odin",
+     "\tif owe do discard_marked_text(view)\n", "\t_ = owe\n", "discard count"),
+    ("open-client", "blur_policy", "ime/route.odin",
+     "\tif s.discard.sending {\n\t\ts.last = .Rejected\n\t\treturn false\n\t}\n", "", "late insert after blur"),
     ("scalar-stops", "emoji_moves_and_deletes_whole", "text_field/motion.odin",
      "if k < len(units) && units[k] == unit {", "if true {", "emoji caret"),
     ("unsealed-typing", "undo_steps", "text_field/field.odin",

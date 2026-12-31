@@ -10,6 +10,7 @@ designs. Each focused task is part of the `mise run check` suite.
 | Side view and replacement | 11 tests and six detected mutations via `verify:gekko-side`. Unattended Metal readback checked the original content, side pane and replacement. Window identity, frame and title were preserved. | Visible exchange, live resize, overlapping views and their cursor behavior, and full-screen behavior |
 | Accessibility and file filters | 11 tests, the presenter validation fixture and four detected mutations via `verify:gekko-ax` | VoiceOver navigation and interaction |
 | Text panes in one window | 28 pane tests, the isolated class refusal, 37 IME tests, two window subview tests, 111 native trace replays and nine detected controls via [`verify:text-panes`](gekko-text-panes.md) | Editor host adoption, real click-to-focus, live input methods, candidate window placement and VoiceOver |
+| IME answers and process activation | Windowless IME adapter and activation tests via [`verify:ime-answers`](gekko-ime-answers.md). The clipping proof and discard-model replay are part of `verify:formal`. | Update the two consumers, repeat the Finder sequence with Japanese input, and check real foreground behavior. |
 | Existing window behavior | 362 tests selected for unattended execution, two Lean audits and 102 lifecycle replays. The replay rejected each altered observable in its negative control. | The legacy front-ordering test requires a window and is outside the unattended selection |
 
 Replacement clears the outgoing cursor state and tracks primary, secondary

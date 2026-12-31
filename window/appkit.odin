@@ -117,7 +117,7 @@ defer_frame :: proc(w: ^Window) -> bool {
 
 // Bring a live window back from the Dock and restore keyboard input to
 // its content view. Call on the main thread outside window callbacks.
-// The window's activation setting also applies to subsequent requests.
+// Ordinary refocus orders the window forward and restores its first responder.
 request_focus :: proc(w: ^Window) -> bool {
 	if !bool(NS.Thread.isMainThreadStatic()) || w == nil || !deliverable(w) ||
 	   w.config.nonactivating || w.config.unattended || w.depth != 0 || w.in_draw || w.b == nil || w.b.front == nil { return false }

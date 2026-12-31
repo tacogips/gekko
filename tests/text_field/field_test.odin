@@ -828,12 +828,14 @@ allocation_failure_is_atomic :: proc(t: ^testing.T) {
 			fault := Fault{inner = context.allocator}
 			allocator := mem.Allocator{fault_proc, &fault}
 			f: tf.Field
+			original: Shot
 			testing.expect_value(t, tf.init(&f, config(&r, true), hooks(&r), "one\ntwo", allocator), tf.Error.None)
 			if which != .Show {
 				tf.slot_show(&r.slot, &f)
 				type(&r, "x")
 				testing.expect_value(t, tf.layout(&f, spec(54)), tf.Error.None)
 				if which == .Commit {
+					original = shoot(&f)
 					mark(&r, "に")
 				}
 			}
@@ -855,7 +857,13 @@ allocation_failure_is_atomic :: proc(t: ^testing.T) {
 			}
 			fault.armed = false
 			if fault.fired {
-				testing.expectf(t, shoot(&f) == before, "%v: allocation %d changed state", which, n)
+				if which == .Commit {
+					testing.expectf(t, !shoot(&f).marked && r.discards == 1, "allocation %d ends the composition and reports it", n)
+					value := tf.text(&f)
+					testing.expect(t, value == string(before.text[:before.n]) || value == string(original.text[:original.n]))
+				} else {
+					testing.expectf(t, shoot(&f) == before, "%v: allocation %d changed state", which, n)
+				}
 				if which == .Layout {
 					testing.expectf(t, r.invalidations == refreshed, "failed layout %d refreshed coordinates", n)
 				}

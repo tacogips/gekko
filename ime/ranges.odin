@@ -73,3 +73,23 @@ bytes_to_range :: proc(value: string, lo, hi: int) -> (r: Range, ok: bool) {
 	}
 	return Range{uint(ulo), uint(uhi - ulo)}, true
 }
+
+// Intersects a nonempty query with value and widens the ends to whole scalars.
+// The caller supplies valid UTF-8. Returned byte offsets borrow no storage.
+clip_range :: proc(value: string, r: Range) -> (lo, hi: int, actual: Range, ok: bool) {
+	if is_missing(r) || r.length == 0 do return 0, 0, MISSING, false
+	end := r.location + min(r.length, max(uint) - r.location)
+	start, stop := -1, len(value)
+	unit, low, high := uint(0), uint(0), uint(0)
+	for c, i in value {
+		if unit >= end {stop = i; break}
+		next := unit + (2 if c >= 0x10000 else 1)
+		if start < 0 && next > r.location {
+			start, low = i, unit
+		}
+		high = next
+		unit = next
+	}
+	if start < 0 do return 0, 0, MISSING, false
+	return start, stop, {low, high - low}, true
+}

@@ -181,3 +181,7 @@ nested_sandbox = "Applies sandbox profiles in fixture repositories"
 
 [tasks."test:check-runner"]
 nested_sandbox = "Applies sandbox profiles in fixture repositories"
+
+# Control copies link every top-level directory.
+[tasks."verify:ime-answers"]
+reads = ["."]
