@@ -82,7 +82,7 @@ IMPORTS = {
     "surface/region.odin": {"../gpu", "placement", "core:sys/darwin/Foundation"},
     "surface/placement/placement.odin": {"core:math"},
     "surface/geometry.odin": {"core:sys/darwin/Foundation"},
-    "surface/hooks.odin": set(),
+    "surface/hooks.odin": {"base:intrinsics"},
     "surface/surface.odin": {"base:intrinsics", "../gpu", "../metal", "core:sys/darwin/Foundation",
                              "vendor:darwin/Metal"},
     "surface/geometry_test.odin": {"core:fmt", "core:os", "core:strings", "core:testing",
