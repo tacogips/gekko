@@ -25,6 +25,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import check_runner
@@ -50,7 +52,7 @@ TEST_PACKAGES = ("gpu", "region_blur", "tests/region_blur", "region_blur/consume
 CONSUMER_IMPORTS = {
     "core:fmt", "core:os", "core:testing", "core:time", "../../gpu", "../../gputest", "../../region_blur", "../../surface",
 }
-SEED, TRACES, STEPS = 12345, 100, 60
+SEED, STEPS = 12345, 60
 DIRECTED = ["fillAndRetireTest", "exhaustionTest", "reinitTest", "encodingTest"]
 MUTATION_TREE = ("region_blur", "surface", "gpu", "metal", "gputest", "tests/region_blur")
 PINNED_DIRS = MUTATION_TREE
@@ -102,6 +104,8 @@ class Harness:
         self.builds = shared_build.Builds()
 
     def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=shared_build.CHILD_SECONDS):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         self.counter += 1
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
@@ -200,14 +204,15 @@ def gate_quint(h):
     found = {p.name[: -len(".itf.json")] for p in directed.glob("*.itf.json")}
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
-    env = dict(h.env, RAVEN_RUNNER="region_blur/replay")
-    out = h.run("quint-random", ["bin/raven", "quint", "test", spec, "safe", TRACES, STEPS, SEED], env=env)
-    replay_count(out, TRACES, "random")
+    try:
+        formal_part.replayed(spec, "region_blur/replay", samples=1000, steps=STEPS, traces=1000, seed=SEED)
+    except formal_part.Missing as error:
+        raise Gate(str(error)) from error
     exe = h.evidence / "bin" / "replay"
     h.run("replay-build", ["odin", "build", "region_blur/replay", "-vet", f"-out:{exe}"])
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
-    h.coverage.update(directed_traces=len(files), random_traces=TRACES)
+    h.coverage.update(directed_traces=len(files))
     return exe, directed
 
 

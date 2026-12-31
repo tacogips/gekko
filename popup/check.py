@@ -27,6 +27,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "scripts"))
+import odin_build
+import formal_part
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import raven_output  # noqa: E402
@@ -41,7 +43,7 @@ DEFINES = [
     "-define:ODIN_TEST_THREADS=1",
 ]
 SPEC = "popup/owner.qnt"
-SEED, TRACES, STEPS = 12345, 100, 60
+SEED, STEPS = 12345, 60
 SIM_SEEDS, SIM_SAMPLES = (17, 101, 2026), 3000
 DIRECTED = ["menuPressRun", "outsideRun", "escapeRun", "chordRun", "replaceRun", "heldPressRun", "blurRun",
             "passiveRun", "passiveKeepRun"]
@@ -128,6 +130,8 @@ class Harness:
         return out
 
     def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=900):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         log = self.number(name)
         argv = [str(a) for a in argv]
         try:
@@ -218,13 +222,14 @@ def gate_quint(h):
     found = {p.name[: -len(".itf.json")] for p in directed.glob("*.itf.json")}
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
-    env = dict(h.env, RAVEN_RUNNER="popup/replay")
-    out = h.run("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
-    replay_count(out, TRACES, "random")
+    try:
+        formal_part.replayed(SPEC, "popup/replay", samples=1000, steps=STEPS, traces=1000, seed=SEED)
+    except formal_part.Missing as error:
+        raise Gate(str(error)) from error
     exe = h.build("replay-build", "popup/replay", flags=["-vet"]).path
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
-    h.coverage.update(directed_traces=len(files), random_traces=TRACES, safe_seeds=len(SIM_SEEDS))
+    h.coverage.update(directed_traces=len(files), safe_seeds=len(SIM_SEEDS))
     return exe, directed
 
 

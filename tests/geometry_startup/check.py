@@ -35,6 +35,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import fault_controls
+import odin_build as shared_odin
 import gate_verdicts  # noqa: E402
 import owned_group  # noqa: E402
 
@@ -147,7 +148,7 @@ def run(name, argv, cwd=None, env=None, timeout=TIMEOUT):
     the child died of a signal, 127 when it could not start."""
     state["counter"] += 1
     log = state["run_dir"] / "logs" / f"{state['counter']:03d}-{re.sub(r'[^A-Za-z0-9_.-]', '_', name)}.log"
-    argv = [str(a) for a in argv]
+    argv = shared_odin.shared(argv, cwd or REPO)
     out = ""
     try:
         p = subprocess.Popen(argv, cwd=cwd or REPO, env=env or os.environ, stdout=subprocess.PIPE,

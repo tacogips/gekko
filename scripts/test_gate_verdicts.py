@@ -13,6 +13,12 @@ import shared_build  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def compiler_command(argv):
+    if Path(argv[0]).name == "raven" and argv[1:3] == ["builds", "odin"]:
+        return ["odin", *argv[3:]]
+    return argv
+
+
 def driver(rel):
     """A check driver as a module, so that the tests run its parser and its own job graph."""
     spec = importlib.util.spec_from_file_location(rel.replace("/", "_")[:-3], ROOT / rel)
@@ -321,7 +327,7 @@ class SharedBuilds(unittest.TestCase):
             builds = shared_build.Builds()
 
             def run(self, name, argv, expect_fail=False, timeout=900):
-                argv = [str(a) for a in argv]
+                argv = compiler_command([str(a) for a in argv])
                 test.calls.append((name, argv, expect_fail))
                 if name == "control-runner-in-tests-mutant":
                     return gaps.DUPLICATE
@@ -376,7 +382,8 @@ class SharedBuilds(unittest.TestCase):
             builds = shared_build.Builds()
 
             def run(self, name, argv, **kwargs):
-                test.calls.append((name, [str(a) for a in argv], False))
+                argv = compiler_command([str(a) for a in argv])
+                test.calls.append((name, argv, False))
                 if argv[0] == "odin":
                     return "", ""
                 return test.output([str(a) for a in argv], False), ""

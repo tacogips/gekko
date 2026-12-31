@@ -3,7 +3,7 @@
 Usage: check.py [--root DIR] [--list]
 
 Reads mise.toml, the shell files and every Python file outside vendor, .agents and
-tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R16) and a task or
+tests/check_modes. Compiles nothing. Every failure names a rule (R1 to R18) and a task or
 file:line. R12 requires the fatal bad-memory define on every `odin test` in mise.toml.
 ALLOWED lists the literals that stay, with their exact number per file.
 
@@ -96,7 +96,8 @@ GATES = {
         "window/retirement/controls.py",
     )
 }
-GATES.update({"tests/fault_controls/test_fault_controls.py": 5, "tests/raven_output/test_output.py": 2})
+GATES.update({"tests/fault_controls/test_fault_controls.py": 5, "tests/raven_output/test_output.py": 2,
+              "tests/formal_part/test_formal_part.py": 1, "tests/odin_build/test_odin_build.py": 1})
 FORMAL_CALLS = {
     "scene_paint/check.py": (2, "mutated copy and its staged baseline"),
     "status_item/check.py": (1, "mutated copy"),
@@ -307,6 +308,31 @@ def order_rules(report, text, all_tasks):
                 report.fail("R16", current, "wait_for needs a preceding reason and may name at most three tasks")
 
 
+def raven_rules(report, all_tasks):
+    if all_tasks.get("verify:formal", {}).get("run") != "bin/raven verify":
+        report.fail("R18", "verify:formal", "run must be exactly bin/raven verify")
+    seen, pending = set(), ["test"]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        task = all_tasks.get(name, {})
+        pending.extend(requested(task))
+        if name == "build:raven":
+            continue
+        for script in run_lines(task):
+            for _, line in code_lines(script):
+                for command in ODIN.finditer(line):
+                    if command.group(1) not in ("build", "test"):
+                        continue
+                    prefix = line[:command.start()].rstrip()
+                    if not re.search(r"(?:^|\s)bin/raven builds$", prefix):
+                        report.fail("R17", name, f"direct {command.group(1)}: {line.strip()}")
+                    elif "build:raven" not in depends(task):
+                        report.fail("R17", name, "inline Raven build or test requires build:raven")
+
+
 def tasks(report, text):
     data = tomllib.loads(text)
     all_tasks = data.get("tasks", {})
@@ -321,6 +347,10 @@ def tasks(report, text):
         if name not in BENCHMARKS:
             for script in scripts:
                 for line in optimized_lines(script):
+                    if name == "build:raven" and "odin build vendor/raven/cli " in line:
+                        line = line.replace("-o:size", "", 1)
+                        if not OPTIMIZED.search(line):
+                            continue
                     report.fail("R1", name, f"optimized build outside the helper: {line[:100]}")
                 shell(report, name, script)
         bad_memory(report, name, scripts)
@@ -330,6 +360,16 @@ def tasks(report, text):
         uses_extra = any(m.group(2) == "extra" for s in scripts for m in ASSIGNMENT.finditer(s))
         if uses_extra and not any(unconditional_odin(s) for s in scripts):
             report.fail("R5", name, "uses extra but has no unconditional odin command")
+    raven_build = run_lines(all_tasks.get("build:raven", {}))
+    size_flags = sum(line.count("-o:size") for script in raven_build for _, line in code_lines(script)
+                     if "odin build vendor/raven/cli " in line)
+    other_size = sum(line.count("-o:size") for name, task in all_tasks.items() if name != "build:raven"
+                     for script in run_lines(task) for _, line in code_lines(script))
+    if other_size:
+        report.fail("R1", "mise.toml", "only build:raven may request -o:size")
+    if size_flags != 1:
+        report.fail("R1", "build:raven", f"expected one -o:size Raven build, found {size_flags}")
+    raven_rules(report, all_tasks)
     for name in INLINE_BENCHMARKS:
         builds = sum(line.count("-o:speed") for s in run_lines(all_tasks.get(name, {})) for _, line in code_lines(s))
         if builds != 1:

@@ -38,6 +38,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import fault_controls
 import gate_verdicts
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -105,6 +106,8 @@ class Harness:
         say(f"EVIDENCE {self.evidence}")
 
     def run(self, name, argv, env=None, expect_fail=False, timeout=3600, cwd=None):
+        if not expect_fail:
+            argv = odin_build.shared(argv, cwd or REPO)
         self.counter += 1
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]

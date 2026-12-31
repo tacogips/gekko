@@ -222,6 +222,18 @@ class Controls(unittest.TestCase):
                      'depends = ["build:raven", "test:text"]\nwait_for = ["verify:atlas"]',
                      '[tasks."verify:window-text"]')
 
+    def test_size_optimization_is_reserved_for_raven(self):
+        self.rejects("R1", "mise.toml", "-o:none", "-o:size", '[tasks."test:shapes"]')
+        self.rejects("R1", "mise.toml", "-o:size", "-o:none", '[tasks."build:raven"]')
+
+    def test_suite_build_requires_raven(self):
+        self.rejects("R17", "mise.toml", "bin/raven builds odin test ui", "odin test ui")
+        self.rejects("R17", "mise.toml", 'depends = ["build:raven"]', 'depends = []', '[tasks."test:ui"]')
+
+    def test_formal_uses_raven_job_selection(self):
+        self.rejects("R18", "mise.toml", 'run = "bin/raven verify"', 'run = "bin/raven verify --jobs 2"',
+                     '[tasks."verify:formal"]')
+
     def test_empty_scan(self):
         with tempfile.TemporaryDirectory() as temporary:
             (Path(temporary) / "mise.toml").write_text("[tasks.test]\n")

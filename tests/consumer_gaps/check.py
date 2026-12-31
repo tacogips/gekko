@@ -32,6 +32,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import fault_controls
 import check_runner
+import odin_build
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
@@ -125,6 +126,8 @@ class Harness:
 
     def run(self, name, argv, expect_fail=False, timeout=shared_build.CHILD_SECONDS):
         """Runs one child in its own process group; 124 is a timeout."""
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"

@@ -389,6 +389,12 @@ module lifecycle {
   pure val ALL: Set[(str, int, int, int)] =
     OPS.map(o => 0.to(1).map(sl => 0.to(1).map(ci => 1.to(2).map(st => (o, sl, ci, st))).flatten()).flatten()).flatten()
 
+  // Only begin reads the color index and only make_color reads storage.
+  pure def canon(t: (str, int, int, int)): (str, int, int, int) =
+    (t._1, t._2, if (t._1 == "begin") t._3 else 0, if (t._1 == "make_color") t._4 else 1)
+
+  pure val CANON: Set[(str, int, int, int)] = ALL.map(t => canon(t))
+
   // The current binding the wrapper would hold for this operation.
   pure def goodGen(s: S, t: (str, int, int, int)): int =
     if (isFixtureOp(t._1)) s.f.gen
@@ -429,7 +435,8 @@ module lifecycle {
   action step = {
     nondet pick = 0.to(5).oneOf()
     nondet raw = ALL.oneOf()
-    val live = ALL.filter(u => isEnabled(cur, u))
+    val on = CANON.filter(u => isEnabled(cur, u))
+    val live = ALL.filter(u => on.contains(canon(u)))
     nondet good = (if (live.size() == 0) ALL else live).oneOf()
     val t = if (pick == 0) raw else good
     nondet gm = 0.to(3).oneOf()
@@ -546,6 +553,15 @@ module lifecycle {
     childrenOk, pinConservation, emptyClean, encoderOk, balanced, consumedOk, stagedOk,
     observingOk, targetOk, scopeNone, scopeOk
   }
+
+  val canonOk: bool = ALL.forall(t => mkGood(cur, t) == mkGood(cur, canon(t)))
+
+  run canonicalCandidatesTest =
+    init.expect(CANON.size() == 60 and ALL.size() == 224 and canonOk)
+      .then(doApply(mk("init", 0, 0, 0, 0, 0))).expect(canonOk)
+      .then(doApply(mk("make_color", 0, 0, 2, 0, 1))).expect(canonOk)
+      .then(doApply(mk("make_color", 1, 0, 1, 0, 1))).expect(canonOk)
+      .then(doApply(mk("begin", 0, 1, 0, 0, 3))).expect(canonOk and k.nth(0).gen == 4)
 
   // ---- directed witnesses (replayed in Odin) -------------------------------------------
   // Generations: init -> F=1; make_color slot 0 -> C0=2; first begin -> K0=3.

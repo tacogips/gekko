@@ -51,6 +51,12 @@ def declared(package):
     return sum(p.read_text().count("@(test)") for p in Path(package).glob("*_test.odin"))
 
 
+def compiler_command(argv):
+    if Path(argv[0]).name == "raven" and argv[1:3] == ["builds", "odin"]:
+        return ["odin", *argv[3:]]
+    return argv
+
+
 class Stub:
     """Stands for the compiler and for every binary it builds."""
 
@@ -68,6 +74,7 @@ class Stub:
     # ---- the compiler --------------------------------------------------------------------
 
     def compile(self, argv, cwd):
+        argv = compiler_command(argv)
         verb, target = argv[1], Path(argv[2])
         package = target if target.is_absolute() else Path(cwd) / target
         outs = [a[5:] for a in argv if a.startswith("-out:")]
@@ -79,12 +86,14 @@ class Stub:
             # so that equal trees give equal identities.
             collections["raven"] = Path(collections.get("gekko", DRIVERS)) / "vendor/raven"
         digest = shared_build.closure_digest(package, ".", collections)
-        flags = tuple(a for a in argv[3:] if not a.startswith(("-out:", "-collection:", "-export-dependencies",
+        compile_flags = argv[3:argv.index("--")] if "--" in argv else argv[3:]
+        flags = tuple(a for a in compile_flags if not a.startswith(("-out:", "-collection:", "-export-dependencies",
                                                                "-define:ODIN_TEST_NAMES=")))
         # A test run of `odin test` and a test build of the same inputs compile the same thing.
         kind = "test" if verb == "test" or "-build-mode:test" in argv else "build"
         flags = tuple(a for a in flags if a != "-build-mode:test")
         names = [a.split("=", 1)[1].split(",") for a in argv if a.startswith("-define:ODIN_TEST_NAMES=")]
+        names += [a.split(":", 1)[1].split(",") for a in argv if a.startswith("-tests:")]
         with self.lock:
             self.builds.append(((kind, digest, flags), argv))
         pristine = self.unchanged(package)
@@ -120,6 +129,7 @@ class Stub:
     # ---- the children --------------------------------------------------------------------
 
     def child(self, argv, cwd, env):
+        argv = compiler_command(argv)
         if argv[0] == "odin" and argv[1] in ("build", "test"):
             if argv[1] == "build":
                 digest, pristine, _, package, _ = self.compile(argv, cwd)
@@ -842,7 +852,7 @@ class TextGraph(unittest.TestCase):
         """Expands `mise run task` from mise.toml. A nested `mise run` is a new invocation, with
         its own dependencies; the caret verifier runs with a recording command runner."""
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]
-        counts = {"text": 0, "proof": 0, "check": 0}
+        counts = {"text": 0, "proof": 0, "check": 0, "replay_plan": 0}
         check_media = load("scripts/check_media.py")
         caret = load(".riela/workflows/caret-boundaries/verify.py")
         folder = Path(tempfile.mkdtemp(prefix="text-graph."))
@@ -855,8 +865,14 @@ class TextGraph(unittest.TestCase):
             elif argv[1:3] == ["quint", "check"] and argv[-1].endswith("boundary.qnt"):
                 counts["check"] += 1
 
+        def planned(model, replay, *, samples, traces):
+            self.assertEqual((model, replay), ("text/boundaries/boundary.qnt", "text/boundaries/replay"))
+            self.assertEqual((samples, traces), (1000, 1000))
+            counts["replay_plan"] += 1
+
         def media(words):
             with mock.patch.object(sys, "argv", words), mock.patch.object(caret, "run", command), \
+                    mock.patch.object(caret.formal_part, "replayed", planned), \
                     mock.patch.object(check_media.runpy, "run_path", lambda path: {"verify": caret.verify}), \
                     mock.patch.object(check_media, "active_home", lambda: folder), \
                     mock.patch.object(check_media.os, "chdir"), mock.patch("sys.stdout"), \
@@ -901,10 +917,10 @@ class TextGraph(unittest.TestCase):
         return counts
 
     def test_the_aggregate_and_the_standalone_task_do_each_step_once(self):
-        once = {"text": 1, "proof": 0, "check": 0}
+        once = {"text": 1, "proof": 0, "check": 0, "replay_plan": 1}
         self.assertEqual(self.trace("test"), once)
         self.assertEqual(self.trace("verify:window-text"), once)
-        self.assertEqual(self.trace(), {"text": 0, "proof": 1, "check": 1})
+        self.assertEqual(self.trace(), {"text": 0, "proof": 1, "check": 1, "replay_plan": 0})
 
     def test_the_suite_shares_text_and_allows_the_window_check_to_overlap(self):
         tasks = tomllib.loads((DRIVERS / "mise.toml").read_text())["tasks"]

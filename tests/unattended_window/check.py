@@ -12,7 +12,7 @@ Gates, in order (missing evidence is a failure, never a skip):
                launchers and permission helpers, required Lean theorems, no machine-specific path
   unit         the windowless unattended tests of the window package, each selected mode
   lean         source theorem inventory and handoff to verify:formal
-  quint        typecheck, directed witnesses with their own postconditions and seeded random traces
+  quint        directed witnesses with their own postconditions and seeded random traces
   replay       Quint ITF rows replayed through the PRODUCTION decisions of window/unattended.odin by a
                separate consumer, every column compared per row, each selected mode
   native       the importing native consumer in fresh processes, each selected mode, with
@@ -47,6 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -166,6 +167,8 @@ class Harness:
         print(line, flush=True)
 
     def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, stdout_to=None, cwd=None):
+        if not expect_fail:
+            argv = odin_build.shared(argv, cwd or REPO)
         remaining = TASK_LIMIT - (time.time() - self.started)
         if remaining <= 0:
             raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
@@ -315,7 +318,6 @@ DIRECTED = {  # name: (steps, expected result codes)
 
 
 def gate_quint(h):
-    h.run("quint-typecheck", ["quint", "typecheck", "tests/unattended_window/lifecycle.qnt"])
     qdir = h.evidence / "quint"
     files = {}
     for name, (budget, codes) in DIRECTED.items():

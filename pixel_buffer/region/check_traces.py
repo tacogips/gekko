@@ -21,6 +21,7 @@ import sys as _raven_sys
 
 _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[2]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
+import odin_build
 import raven_output
 sys.path.insert(0, str(ROOT / "pixel_buffer"))
 try:
@@ -41,6 +42,8 @@ def require(ok, message):
 
 
 def run(log, argv, cwd=ROOT, expected=0, timeout=1800):
+    if expected == 0:
+        argv = odin_build.shared(argv, cwd)
     args = list(map(str, argv))
     print(json.dumps(dict(argv=args, cwd=str(cwd), log=log.name, expected=expected,
                           env={k: os.getenv(k) for k in ("MISE_JOBS", "TMPDIR", "TMP", "TEMP")})),
@@ -117,8 +120,10 @@ def audit_quint_output(output, directed=None):
         # summary can hide an additional truncated or failed test result.
         tests = [line for line in lines if re.match(r"(?:ok|fail)(?:\s|$)", line)]
         summaries = [line for line in lines if re.match(r"\d+\s+(?:passing|failing)\b", line)]
-        require(tests == [f"ok {directed} passed 1 test(s)"] and len(summaries) == 1
-                and re.fullmatch(r"1 passing \(\d+ms\)", summaries[0]) is not None,
+        names = [directed] if isinstance(directed, str) else list(directed)
+        expected = [f"ok {name} passed 1 test(s)" for name in names]
+        require(sorted(tests) == sorted(expected) and len(summaries) == 1
+                and re.fullmatch(rf"{len(names)} passing \(\d+ms\)", summaries[0]) is not None,
                 f"invalid directed Quint output {directed}")
     else:
         invariants = [line for line in lines if line.startswith("Checked invariants")]

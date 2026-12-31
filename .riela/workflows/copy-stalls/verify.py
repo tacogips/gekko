@@ -11,6 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import odin_build
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
 
@@ -26,6 +27,7 @@ def contract():
 
 
 def run(log, command, required=None, **extra):
+    command = odin_build.shared(command, ROOT)
     print('$', *command, file=log, flush=True)
     result = subprocess.run(['mise', 'exec', '--', *command], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

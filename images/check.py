@@ -21,6 +21,7 @@ import time
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -115,6 +116,8 @@ class Run:
 def run_cmd(run, name, argv, extra_env=None, timeout=900, cwd=None, expect_nonzero=False):
     """Run one foreground command to termination, writing a complete log. Returns
     (exit status, stdout, log path)."""
+    if not expect_nonzero:
+        argv = odin_build.shared(argv, cwd or ROOT)
     env = dict(run.env)
     env.update(extra_env or {})
     log = run.art / f"{name}.log"

@@ -15,7 +15,7 @@ Gates (every gate fails closed; repository tree is never modified):
   2. lean_diff      Fresh oleans in <work>/lean/olean, evaluate Gekko.Text.Sweep.vectors,
                     compare all 6 rows (lengths, values, errors, nil on row 5) against real
                     Odin index_table_init + caret_stop_units + public caret_boundaries
-  3. quint_replay   100 Quint traces via `bin/raven quint test` (`RAVEN_RUNNER=text/sweep/replay`)
+  3. quint_replay   formal replay admission and tampered trace rejection
                     plus observable-corruption negative controls (`units`, `cursor`)
   4. advance_bounds Test-only build (`-define:SWEEP_COUNT_ADVANCES=true`) exercising allocation
                     failures, invalid inputs, oracle equivalence and executable advance bounds
@@ -53,6 +53,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -171,6 +173,8 @@ class Runner:
         cwd: Path | None = None,
         quiet: bool = False,
     ) -> tuple[int, str, str, Path]:
+        if not expect_fail:
+            argv = odin_build.shared(argv, cwd or REPO)
         self.counter += 1
         log_path = self.work / "logs" / f"{self.counter:03d}-{name}.log"
         str_argv = [str(a) for a in argv]
@@ -374,15 +378,10 @@ def main : IO Unit := do
 
 
 def gate_quint_replay_and_controls(r: Runner) -> None:
-    # 1. Full 100-trace replay via pinned Raven runner.
-    replay_env = dict(r.env, RAVEN_RUNNER="text/sweep/replay")
-    _, out_100, _, log_100 = r.run(
-        "quint-replay-100",
-        ["bin/raven", "quint", "test", "text/sweep/sweep.qnt", "safe", "100", "60", "12345"],
-        env=replay_env,
-    )
-    if len(re.findall(r"^Replayed 100 traces$", out_100, re.M)) != 1:
-        raise CheckError(f"expected 'Replayed 100 traces' in {log_100}")
+    try:
+        formal_part.replayed("text/sweep/sweep.qnt", "text/sweep/replay", samples=1000, traces=1000)
+    except formal_part.Missing as error:
+        raise CheckError(str(error)) from error
 
     # 2. Standalone replay negative controls on corrupted observables.
     replay_bin = r.work / "bin" / "replay"
@@ -506,7 +505,6 @@ def gate_quint_replay_and_controls(r: Runner) -> None:
 
 
 def gate_advance_bounds_and_alloc(r: Runner) -> None:
-    test_bin = r.work / "bin" / "sweep-counter-tests"
     _, out, err, log_path = r.run(
         "sweep-counter-tests",
         [
@@ -518,8 +516,9 @@ def gate_advance_bounds_and_alloc(r: Runner) -> None:
             "-define:SWEEP_COUNT_ADVANCES=true",
             "-define:ODIN_TEST_THREADS=1",
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-            "-define:ODIN_TEST_NAMES=caret_sweep_matches_rank_oracle,caret_sweep_invalid_inputs_fail_closed,caret_sweep_allocation_failures,caret_sweep_advance_bounds",
-            f"-out:{test_bin}",
+            "--",
+            "-tests:gekko_text.caret_sweep_matches_rank_oracle,gekko_text.caret_sweep_invalid_inputs_fail_closed,"
+            "gekko_text.caret_sweep_allocation_failures,gekko_text.caret_sweep_advance_bounds",
         ],
     )
     combined = out + "\n" + err

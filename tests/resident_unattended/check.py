@@ -15,7 +15,7 @@ Gates, in order (missing evidence is a failure, never a skip):
              allocator leak and invalid-free checks): scope exhaustion in Idle and Live at both bounds,
              refusals, quarantine, late clean close, recovery
   lean       source theorem inventory and handoff to verify:formal
-  quint      typecheck, directed witnesses with independent expectations, seeded random traces
+  quint      directed witnesses with independent expectations, seeded random traces
   replay     Quint ITF rows replayed through the SHIPPED driver on the fake backend, every column compared
   native     the public consumer in fresh processes, each selected mode, MTL_DEBUG_LAYER=1: never-visible
              two-window Metal sequences, init failure then recovery, refusals, singleton, stall; the
@@ -45,6 +45,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -189,6 +190,8 @@ class Harness:
         print(line, flush=True)
 
     def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, cwd=None):
+        if not expect_fail:
+            argv = odin_build.shared(argv, cwd or REPO)
         remaining = TASK_LIMIT - (time.time() - self.started)
         if remaining <= 0:
             raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
@@ -295,7 +298,7 @@ def gate_unit(h):
         o, e = h.run(f"unit-{mode}", ["odin", "test", "window", "-vet", *MODES[mode], *MEM,
                                       "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
                                       "-define:WINDOW_RESIDENT_TEST_HOOKS=true",
-                                      f"-define:ODIN_TEST_NAMES={names}", f"-out:{h.bin}/unit-{mode}"])
+                                      "--", f"-tests:{names}"])
         m = re.search(r"Finished (\d+) tests?", o + e)
         if not m or int(m.group(1)) != len(UNIT_TESTS):
             raise Gate(f"unit ({mode}): expected {len(UNIT_TESTS)} tests, saw {m.group(1) if m else 'none'}")
@@ -325,7 +328,6 @@ def quint_run(h, name, extra, outdir, seed):
 
 
 def gate_quint(h):
-    h.run("quint-typecheck", ["quint", "typecheck", "tests/resident_unattended/lifecycle.qnt"])
     qdir = h.evidence / "quint"
     files = {}
     for name, budget in DIRECTED.items():

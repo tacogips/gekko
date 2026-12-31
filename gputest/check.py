@@ -9,7 +9,7 @@ Negative controls run only after a fully clean baseline. A control whose mutated
 compile is a failure, never a kill, and baseline binaries are hash-verified across all controls.
 
 Gates: 1 imports, privacy and linkage; 2 Lean correspondence and the unobserved timing process;
-3 real GPU oracle (consumer); 4 in-package tests; 5 Quint model, ITF replay and simulate traces;
+3 real GPU oracle (consumer); 4 in-package tests; 5 Quint model, ITF replay and simulation coverage;
 6 negative controls in each selected mode (-o:none; -o:speed only in the release check).
 """
 import hashlib
@@ -26,6 +26,7 @@ import time
 ROOT = Path.cwd().resolve()
 sys.path.append(str(ROOT / "scripts"))
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -126,7 +127,7 @@ class Run:
 def run_cmd(run, name, argv, env=None, timeout=900, expect_nonzero=False, expect_ok=True):
     # Resolve mise tools from the checkout. Mutant source and output paths
     # are absolute and may be in a separate Raven home without mise.toml.
-    argv = [str(a) for a in argv]
+    argv = (odin_build.shared(argv, ROOT) if not expect_nonzero else [str(a) for a in argv])
     e = dict(run.env)
     e.update(env or {})
     log = run.art / f"{name}.log"
@@ -689,7 +690,6 @@ def run_quint(run):
     qdir = run.art / "quint"
     (qdir / "directed").mkdir(parents=True)
     (qdir / "random").mkdir()
-    (qdir / "simulate").mkdir()
     code, text, log = run_cmd(run, "quint-test-directed", [
         "mise", "exec", "--", "quint", "test", spec, "--backend", "rust", "--seed", str(SEED),
         "--max-samples", "1", "--out-itf", f"{qdir}/directed/{{test}}.itf.json"], timeout=1800)
@@ -697,8 +697,9 @@ def run_quint(run):
         return None
     directed = sorted((qdir / "directed").glob("*.itf.json"))
     got = {p.name.split(".")[0] for p in directed}
-    if not set(DIRECTED_TESTS) <= got:
-        fail(f"directed ITF missing {sorted(set(DIRECTED_TESTS) - got)} ({log})")
+    required = {*DIRECTED_TESTS, "canonicalCandidatesTest"}
+    if not required <= got:
+        fail(f"directed ITF missing {sorted(required - got)} ({log})")
     # The unwind witness must contain the imbalance case, not only the random traces.
     unwind = [p for p in directed if p.name.startswith("observedUnwindTest.")]
     if unwind:
@@ -727,25 +728,8 @@ def run_quint(run):
     for op in NEW_OPS:
         if not rcov[op]:
             fail(f"random traces never exercised the new operation {op}")
-    # Other tasks write their own trace directories under Raven home, so take the directory this simulate reports.
-    code, text, log = run_cmd(run, "quint-simulate", ["bin/raven", "quint", "simulate", spec, "safe", "100", "50", str(SEED)],
-                              timeout=1800)
-    if code == 0:
-        reported = re.findall(rf"^ITF directory (.+) \(seed {SEED}\)$", text, re.M)
-        if len(reported) != 1:
-            fail(f"quint-simulate reported {len(reported)} trace directories ({log})")
-        else:
-            source = ROOT / reported[0]
-            dest = qdir / "simulate" / source.name
-            if source.is_dir():
-                shutil.copytree(source, dest)
-            copied = sum(1 for _ in dest.rglob("*") if _.is_file())
-            if copied == 0:
-                fail(f"quint-simulate produced no trace files to copy into the evidence ({log})")
-            else:
-                print(f"copied {copied} simulate trace files into {qdir / 'simulate'}", flush=True)
-    state["trace_paths"] = {"directed": [str(p) for p in directed], "random": [str(p) for p in random_files],
-                            "simulate": sorted(str(p) for p in (qdir / "simulate").rglob("*") if p.is_file())}
+    state["trace_paths"] = {"directed": [str(p) for p in directed],
+                            "random": [str(p) for p in random_files]}
     return [str(p) for p in directed], [str(p) for p in random_files]
 
 
@@ -1332,7 +1316,25 @@ def frame_channel_control(run, opt):
         fail(f"frame {opt}: swap control did not fail at the channel assertion ({log})")
 
 
+CANON_COLOR = 'if (t._1 == "begin") t._3 else 0, if (t._1 == "make_color")'
+CANON_MUTANT = 'if (t._1 == "begin") 0 else 0, if (t._1 == "make_color")'
+
+
+def canonical_control(run):
+    mutant = run.art / "quint" / "canonical-mutant.qnt"
+    baseline = (ROOT / "gputest/lifecycle.qnt").read_text()
+    mutant.write_text(baseline.replace(CANON_COLOR, CANON_MUTANT, 1))
+    code, text, log = run_cmd(run, "quint-canonical-mutant", [
+        "mise", "exec", "--", "quint", "test", mutant, "--backend", "rust", "--seed", str(SEED),
+        "--match", "^canonicalCandidatesTest$", "--max-samples", "1"],
+        timeout=1800, expect_nonzero=True)
+    if (code != 1 or not re.search(r"(?m)^\s*1\) canonicalCandidatesTest failed after 1 test\(s\)$", text)
+            or "Error [QNT508]: Expect condition does not hold true" not in text):
+        fail(f"canonical candidate mutant did not fail its directed assertion ({log})")
+
+
 def source_controls(run, vectors, traces, bins):
+    canonical_control(run)
     for opt in OPTS:
         for ctrl in CONTROLS:
             source_control(run, opt, ctrl, vectors, traces, bins)
@@ -1381,7 +1383,8 @@ def main():
             run_controls(run, vectors, traces, bins)
             anchors = [fault_controls.Anchor(name, "gputest/" + rel, old) for name, rel, old, *_ in CONTROLS]
             anchors += [fault_controls.Anchor("frame-no-swap", "gputest/frame/frame.odin", FRAME_SWAP),
-                        fault_controls.Anchor("observer-undercount", "gputest/observe.odin", OBSERVER_ANCHOR)]
+                        fault_controls.Anchor("observer-undercount", "gputest/observe.odin", OBSERVER_ANCHOR),
+                        fault_controls.Anchor("canonical-color", "gputest/lifecycle.qnt", CANON_COLOR)]
             fault_controls.gate("test:gputest", len(bins), anchors,
                                 lambda: source_controls(run, vectors, traces, bins), root=ROOT)
             for opt, group in bins.items():

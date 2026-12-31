@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_runner
 import fault_controls
+import odin_build
 import check_modes
 import raven_output
 import gate_verdicts
@@ -87,6 +88,8 @@ class Check:
         self.rows = evidence / "placement-rows.txt"
 
     def run(self, label, argv, expected=0, env=None):
+        if expected == 0:
+            argv = odin_build.shared(argv, REPO)
         argv = [str(arg) for arg in argv]
         log = self.evidence / f"{label}.log"
         with log.open("w") as stream:

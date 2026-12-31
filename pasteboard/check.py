@@ -30,6 +30,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
 import fault_controls
 import gate_verdicts
+import odin_build as shared_odin
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -156,6 +157,8 @@ class Harness:
     # ---- command runner ------------------------------------------------------------
     def run(self, name, argv, mode=None, seed=None, expect_fail=False, env=None, timeout=3600):
         self.counter += 1
+        if not expect_fail:
+            argv = shared_odin.shared(argv, REPO)
         log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
         try:

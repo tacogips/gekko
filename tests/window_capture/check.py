@@ -11,7 +11,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.append(str(ROOT / 'scripts'))
+import formal_part
 import gate_verdicts  # noqa: E402
+import odin_build
 import shared_build  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -55,6 +57,8 @@ def main():
             print(message, file=output, flush=True)
 
         def run(name, args, timeout=shared_build.CHILD_SECONDS, env=None, expect_failure=False):
+            if not expect_failure:
+                args = odin_build.shared(args, ROOT)
             say(f'[{name}] $ ' + ' '.join(map(str, args)))
             output.flush()
             offset = log.stat().st_size
@@ -123,15 +127,17 @@ def main():
                 raise RuntimeError('capture tests or replay witness missing')
             capture_selections(run, env, names)
             say('proofs of window/capture/proofs/Capture.lean: verify:formal')
-            say('proofs of window/capture/lifecycle.qnt: verify:formal')
-            model = str(ROOT / 'window/capture/lifecycle.qnt')
+            model = 'window/capture/lifecycle.qnt'
             witnesses = ('reuse', 'abandon_unrelated', 'reuse_before_account', 'early',
                          'false_disposition', 'mismatched_identity', 'unread_close', 'drain')
-            declared = re.findall(r'^\s*run\s+(\w+)\s*=', Path(model).read_text(), re.MULTILINE)
+            declared = re.findall(r'^\s*run\s+(\w+)\s*=', (ROOT / model).read_text(), re.MULTILINE)
             if set(declared) != set(witnesses) or len(declared) != len(witnesses):
                 raise RuntimeError('Quint witnesses and replay inventory differ')
-            for name in witnesses:
-                run('quint-' + name, ['quint', 'test', model, '--match', '^' + name + '$'], env=env)
+            try:
+                formal_part.modelled(model, runs=len(witnesses))
+            except formal_part.Missing as exc:
+                raise RuntimeError(str(exc)) from exc
+            say(f'{model}: verify:formal covers all {len(witnesses)} directed witnesses')
             with check_runner.exclusive("screen"):
                 run('consumer', [str(raven_output.home() / 'window-capture-probe')], timeout=30, env=env)
                 run('consumer-disabled', [str(raven_output.home() / 'window-capture-probe'), '--disabled'], timeout=30, env=env)

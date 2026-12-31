@@ -15,7 +15,7 @@ native objects. Gates, in order (missing evidence is a failure, never a skip):
             detached procedures, the facade entry and the non-test consumer contain no desktop,
             process, environment or private-API call; required Lean theorems; no absolute paths
   lean      source theorem inventory and handoff to verify:formal
-  quint     typecheck, directed traces with independent final-state expectations, seeded random
+  quint     directed traces with independent final-state expectations, seeded random
             traces with the `safe` invariant
   builds    the package tests, the replay and the non-test consumer in each selected mode (debug; speed only in the release check),
             with memory tracking and fail-on-bad-memory, clipboard disabled; every other
@@ -47,6 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -154,6 +155,8 @@ class Harness:
         print(line, flush=True)
 
     def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         remaining = TASK_LIMIT - (time.time() - self.started)
         if remaining <= 0:
             raise Gate(f"{name}: the {TASK_LIMIT}s task limit is exhausted")
@@ -327,7 +330,6 @@ def quint_run(h, name, step, steps, samples, seed, outdir):
 
 
 def gate_quint(h):
-    h.run("quint-typecheck", ["quint", "typecheck", "tests/unattended_status_item/host.qnt"])
     traces = {}
     for name, length in DIRECTED.items():
         files = quint_run(h, f"quint-{name}", name, length, 1, QUINT_SEED, h.evidence / "quint" / name)

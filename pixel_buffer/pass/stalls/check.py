@@ -18,6 +18,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import audit  # noqa: E402
 sys.path.append(str(ROOT / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -112,7 +113,7 @@ def resolve_odin_scratch():
 def run_logged(cmd_records, evidence, log_rel, argv, env=None, expected=(0,), timeout=1800,
                stdout_path=None, stderr_path=None, scratch=None):
     ok_codes = (expected,) if isinstance(expected, int) else tuple(expected)
-    args = [str(a) for a in argv]
+    args = odin_build.shared(argv, ROOT) if ok_codes == (0,) else [str(a) for a in argv]
     start = time.monotonic()
     if stdout_path is not None and stderr_path is not None:
         with Path(stdout_path).open("wb") as fout, Path(stderr_path).open("wb") as ferr:

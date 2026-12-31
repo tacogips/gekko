@@ -370,7 +370,7 @@ module scene_paint {
     doInitFault(a, b)
   }
 
-  action stepDraw = {
+  action stepDrawPick = {
     nondet g = 0.to(4).oneOf()
     nondet z = 1.to(3).oneOf()
     nondet s = 1.to(2).oneOf()
@@ -379,7 +379,7 @@ module scene_paint {
     doDraw(g, z, s, l, f)
   }
 
-  action stepDrawFault = {
+  action stepDrawFaultPick = {
     nondet g = 0.to(4).oneOf()
     nondet z = 1.to(3).oneOf()
     nondet s = 1.to(2).oneOf()
@@ -389,7 +389,7 @@ module scene_paint {
     doDrawFault(g, z, s, l, f, site)
   }
 
-  action stepCapture = {
+  action stepCapturePick = {
     nondet slot = 0.to(1).oneOf()
     nondet g = 0.to(4).oneOf()
     nondet z = 1.to(4).oneOf()
@@ -399,7 +399,7 @@ module scene_paint {
     doCapture(slot, g, z, s, l, f)
   }
 
-  action stepCaptureFault = {
+  action stepCaptureFaultPick = {
     nondet slot = 0.to(1).oneOf()
     nondet g = 0.to(4).oneOf()
     nondet z = 1.to(4).oneOf()
@@ -409,6 +409,12 @@ module scene_paint {
     nondet site = 1.to(9).oneOf()
     doCaptureFault(slot, g, z, s, l, f, site)
   }
+
+  // Avoid exploring picks when every assignment would be disabled.
+  action stepDraw = all { cur.pending == 0, stepDrawPick }
+  action stepDrawFault = all { cur.pending == 0, cur.live == 1, cur.mode != "Capture", stepDrawFaultPick }
+  action stepCapture = all { (cur.outs.nth(0).held == 0 or cur.outs.nth(1).held == 0), stepCapturePick }
+  action stepCaptureFault = all { (cur.outs.nth(0).held == 0 or cur.outs.nth(1).held == 0), cur.live == 1, cur.mode != "Draw", stepCaptureFaultPick }
 
   action stepRelease = {
     nondet slot = 0.to(1).oneOf()

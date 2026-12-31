@@ -29,6 +29,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import check_runner
@@ -107,6 +108,8 @@ class Harness:
         self.lock = threading.Lock()
 
     def run(self, name, argv, expect_fail=False, env=None, stdout_to=None, timeout=shared_build.CHILD_SECONDS):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"

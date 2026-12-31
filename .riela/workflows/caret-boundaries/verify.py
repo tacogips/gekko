@@ -14,6 +14,8 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 
 PKG = 'text/boundaries'
@@ -104,6 +106,7 @@ def same_evidence(inputs, env):
 
 def run(log, command, required=None, pinned=None, **extra):
     """Run with the `pinned` effective environment, or else through mise."""
+    command = odin_build.shared(command, ROOT)
     print('$', *command, file=log, flush=True)
     if pinned is None:
         argv, env = ['mise', 'exec', '--', *command], filtered(os.environ)
@@ -173,8 +176,11 @@ def verify(base, log, prove, text_tested=False, *, formal=True):
         run(log, ['odin', 'run', PKG+'/consumer', '-vet', '-o:'+mode,
                   '-out:'+str(out/('consumer-'+mode))],
             r'^CARET_EQUIVALENT cases=[1-9]\d{2,} leaks=0 bad_frees=0$', pinned=env)
-    run(log, [raven, 'quint', 'test', PKG+'/boundary.qnt', 'safe', '100', '60', '12345'],
-        r'^Replayed 100 traces$', pinned=env, RAVEN_RUNNER=PKG+'/replay')
+    if formal:
+        run(log, [raven, 'quint', 'test', PKG+'/boundary.qnt', 'safe', '100', '60', '12345'],
+            r'^Replayed 100 traces$', pinned=env, RAVEN_RUNNER=PKG+'/replay')
+    else:
+        formal_part.replayed(PKG+'/boundary.qnt', PKG+'/replay', samples=1000, traces=1000)
     run(log, ['python', '-B', PKG+'/check.py', str(out/'controls')], r'^CARET_BOUNDARIES_OK$', pinned=env)
     unchanged(before, snapshot(ROOT, INPUTS))
     same_evidence(inputs, env)

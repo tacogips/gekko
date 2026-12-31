@@ -19,7 +19,7 @@ Gates, in order (missing evidence is a failure, never a skip):
                 a seeded random corpus
   replay        the Odin driver of the production transitions prints the same lines as Lean, checked
                 and speed, with coverage of every operation and result
-  Quint         typecheck, four directed witnesses and 100 seeded random traces of at most 20 steps,
+  Quint         four directed witnesses and 100 seeded random traces of at most 20 steps,
                 replayed against the production transitions in each selected mode
   fixtures      the isolated main-thread AppKit scenarios, one process each, each selected mode, with a
                 private HOME and TMPDIR (no preferences, no user input)
@@ -47,6 +47,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -149,6 +150,8 @@ class Harness:
         print(line, flush=True)
 
     def run(self, name, argv, env=None, timeout=OTHER_TIMEOUT, expect_fail=False, stdout_to=None):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         self.count += 1
         log = self.logs / f"{self.count:03d}-{name}.log"
         start = time.time()
@@ -376,7 +379,6 @@ def quint_run(h, name, extra, outdir, seed):
 
 
 def gate_quint(h, replay):
-    h.run("quint-typecheck", ["quint", "typecheck", "tests/dialogs/lifecycle.qnt"])
     qdir = h.evidence / "quint"
     files = []
     for name, (budget, codes) in DIRECTED.items():

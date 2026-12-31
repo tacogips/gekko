@@ -1,8 +1,12 @@
 """Scheduler, locks and supervisor, on small repositories."""
+from contextlib import redirect_stdout
+import io
+import os
 import signal
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from support import PYTHON, RUNNER, Case, alive, kill, wait_for
 
@@ -75,6 +79,38 @@ class Scheduler(Case):
         running = [self.start(r, "--jobs", "3") for r in (first, second)]
         self.assertEqual([p.wait(timeout=600) for p in running], [0, 0])
         self.assertEqual(self.overlap("times"), 2)
+
+    def test_helper_reports_wait_after_slots_are_released(self):
+        import check_runner
+
+        for busy in (False, True):
+            with self.subTest(busy=busy):
+                output = io.StringIO()
+                with patch.dict(os.environ, self.env(), clear=True), \
+                     patch.object(check_runner, "_own_slot", []) as acquired, \
+                     redirect_stdout(output):
+                    holders = []
+                    try:
+                        if busy:
+                            for _ in range(2):
+                                locks = check_runner.try_slot()
+                                self.assertIsNotNone(locks)
+                                holders.extend(locks)
+                        finished = 11.4 if busy else 10.0
+                        with patch.object(check_runner.time, "monotonic", side_effect=[10.0, finished]), \
+                             patch.object(check_runner.time, "sleep",
+                                          side_effect=lambda _: check_runner.close_all(holders)) as sleep:
+                            check_runner.ensure_slot()
+                            self.assertTrue(acquired)
+                            self.assertEqual(sleep.call_count, int(busy))
+                    finally:
+                        check_runner.close_all(holders)
+                        check_runner.close_all(acquired)
+                expected = [
+                    "check helper: waiting for a machine slot",
+                    "check helper: waited 1.4 s for a machine slot",
+                ] if busy else []
+                self.assertEqual(output.getvalue().splitlines(), expected)
 
     def long_task(self):
         """Records its own pid and a grandchild in another session, then sleeps."""

@@ -27,6 +27,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.append(str(REPO / "scripts"))
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import check_runner
@@ -41,7 +43,7 @@ _RAVEN_PROJECT = _RavenPath(__file__).resolve().parents[1]
 _raven_sys.path.insert(0, str(_RAVEN_PROJECT / "scripts"))
 import raven_output
 MODES = check_modes.modes()
-SEED, TRACES, STEPS = 12345, 100, 60
+SEED, STEPS = 12345, 60
 SPEC = "text_field/slot.qnt"
 DIRECTED = ["deferredSwapTest", "commitOnSwapTest", "cancelOnBlurTest", "latestSwapWinsTest",
             "acceptedDeferredCommitTest", "vetoedDeferredCommitTest"]
@@ -99,6 +101,8 @@ class Harness:
         self.lock = threading.Lock()
 
     def run(self, name, argv, expect_fail=False, env=None, timeout=shared_build.CHILD_SECONDS):
+        if not expect_fail:
+            argv = odin_build.shared(argv, REPO)
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
@@ -175,10 +179,11 @@ def lane_raven(h):
     h.run("replay-build", ["odin", "build", "text_field/replay", "-vet", f"-out:{exe}"])
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.run("replay-directed", [exe, *files]), len(files), "directed")
-    env = dict(h.env, RAVEN_RUNNER="text_field/replay")
-    out = h.run("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
-    replay_count(out, TRACES, "random")
-    h.coverage.update(directed_traces=len(files), random_traces=TRACES)
+    try:
+        formal_part.replayed(SPEC, "text_field/replay", samples=1000, steps=STEPS, traces=1000, seed=SEED)
+    except formal_part.Missing as error:
+        raise Gate(str(error)) from error
+    h.coverage.update(directed_traces=len(files))
     return exe, directed
 
 

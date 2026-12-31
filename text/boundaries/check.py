@@ -48,6 +48,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -124,6 +125,8 @@ class Runner:
         timeout: int = 1800,
         cwd: Path | None = None,
     ) -> tuple[int, str, str, Path]:
+        if not expect_fail:
+            argv = odin_build.shared(argv, cwd or REPO)
         self.counter += 1
         log_path = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
         str_argv = [str(a) for a in argv]

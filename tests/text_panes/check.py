@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import check_runner
 import fault_controls
+import formal_part
+import odin_build
 import check_modes
 import raven_output
 import gate_verdicts
@@ -78,6 +80,8 @@ class Run:
         self.builds = shared_build.Builds()
 
     def command(self, name, args, cwd=ROOT, require=True):
+        if not (not require):
+            args = odin_build.shared(args, cwd)
         args = list(map(str, args))
         log = self.out / f"{name}.log"
         with log.open("wb") as output:
@@ -155,14 +159,10 @@ def model(run, mode):
         raise RuntimeError("Directed Quint trace names differ from the design")
     exe = run.build(REPLAY, mode, "replay")
     run.replay(exe, paths, "replay-directed")
-    _, randomized = run.command("model-random", [RAVEN, "quint", "simulate", SPEC, "safe", 100, 60, 12345])
-    match = re.search(r"^ITF directory (.+) \(seed 12345\)$", randomized, re.M)
-    if match is None:
-        raise RuntimeError("Missing random trace directory")
-    random_paths = sorted((ROOT / match[1]).glob("*.itf.json"))
-    if len(random_paths) != 100:
-        raise RuntimeError(f"expected 100 random traces, found {len(random_paths)}")
-    run.replay(exe, random_paths, "replay-random")
+    try:
+        formal_part.replayed(SPEC, REPLAY, samples=1000, traces=1000)
+    except formal_part.Missing as error:
+        raise RuntimeError(str(error)) from error
     baseline = json.loads((directed / "commitThenMoveTest.itf.json").read_text())
     index = len(baseline["states"])-1
     baseline["states"][index]["s"]["focus"] = {"#bigint": "1"}

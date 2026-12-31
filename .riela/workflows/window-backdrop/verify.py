@@ -13,6 +13,8 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from raven_workflow import prepare_raven
 from raven_workflow import snapshot, unchanged
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 from gate_verdicts import BACKDROP_MUTATIONS as MUTATIONS, check_backdrop_mutations as check_mutations
 
@@ -28,6 +30,7 @@ def contract():
 
 
 def run(log, command, required=None, **extra):
+    command = odin_build.shared(command, ROOT)
     print('$', *command, file=log, flush=True)
     result = subprocess.run(['mise', 'exec', '--', *command], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -103,8 +106,11 @@ def verify(base, log, prove, *, formal=True):
             r'^Finished [1-9]\d* tests? in .*All tests were successful\.')
         run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode))],
             r'^BACKDROP_CONSUMER_OK opaque=1 transparent=1 blurred=1 resumed=1 hit=1$')
-    run(log, [raven, 'quint', 'test', PKG+'/appearance.qnt', 'safe', '100', '60', '12345'],
-        r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
+    if formal:
+        run(log, [raven, 'quint', 'test', PKG+'/appearance.qnt', 'safe', '100', '60', '12345'],
+            r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
+    else:
+        formal_part.replayed(PKG+'/appearance.qnt', PKG+'/replay', samples=1000, traces=1000)
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^BACKDROP_CONTROLS_OK$')

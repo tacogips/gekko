@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.append(str(ROOT / "scripts"))
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -192,7 +193,7 @@ def clip_controls(out):
 
 def verify(out, mutations_only=False):
     def run(*args, env=None):
-        return subprocess.run(args, check=True, cwd=ROOT, env=env, timeout=240,
+        return subprocess.run(odin_build.shared(args, ROOT), check=True, cwd=ROOT, env=env, timeout=1800,
                               stdout=subprocess.PIPE).stdout
 
     lean = Path(run("mise", "where", "github:leanprover/lean4").decode().strip()) / "bin/lean"

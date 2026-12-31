@@ -1393,11 +1393,15 @@ def ensure_slot():
     if os.environ.get("CHECK_UNDER_RUNNER"):
         return
     with _registry:
+        started = time.monotonic()
         announced = False
         while not _own_slot:
             locks = try_slot()
             if locks:
                 _own_slot.extend(locks)
+                waited = time.monotonic() - started
+                if waited >= 1:
+                    print(f"check helper: waited {waited:.1f} s for a machine slot", flush=True)
                 return
             if not announced:
                 print("check helper: waiting for a machine slot", flush=True)

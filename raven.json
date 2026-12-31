@@ -1,17 +1,24 @@
 {
   "version": 1,
   "models": {
-    "ime/multiline.qnt": {"verify": ["safe"]},
+    "ime/multiline.qnt": {"verify": ["safe"], "traces": 1000},
     "layout/directed.qnt": {"verify": ["safe"]},
     "pasteboard/pasteboard.qnt": {"verify": ["safe"]},
-    "popup/owner.qnt": {"refute": ["noChoice", "noNested", "noKeep", "noPassive"]},
-    "scene_paint/painter.qnt": {"samples": 100},
+    "popup/owner.qnt": {"refute": ["noChoice", "noNested", "noKeep", "noPassive"], "traces": 1000},
+    "projected/lifetime.qnt": {"traces": 1000},
+    "region_blur/lifetime.qnt": {"traces": 1000},
     "tests/accessibility/Press.qnt": {"verify": ["safe"]},
     "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
-    "text/sweep/sweep.qnt": {"verify": ["safe"]},
+    "tests/close_request/close.qnt": {"traces": 1000},
+    "text/boundaries/boundary.qnt": {"traces": 1000},
+    "text/sweep/sweep.qnt": {"verify": ["safe"], "traces": 1000},
+    "text_field/slot.qnt": {"traces": 1000},
+    "text_panes/panes.qnt": {"traces": 1000},
     "ui/scene.qnt": {"verify": ["safe"]},
+    "window/backdrop/appearance.qnt": {"traces": 1000},
     "window/capture/lifecycle.qnt": {"verify": ["safe"]},
-    "window/fixture/scale.qnt": {"verify": ["safe"]}
+    "window/fixture/scale.qnt": {"verify": ["safe"], "traces": 1000},
+    "window/retirement/lifetime.qnt": {"traces": 1000}
   },
   "replays": {
     "gputest/replay": {"inputs": []},

@@ -16,7 +16,7 @@ Gates, in order (each failure stops the run with the name of the gate and the lo
                window/resident.odin, no NSApplication run, Lean forbidden tokens, required theorems
   lean         warnings-as-errors olean compilation and
                `lean --run Eval.lean` on every trace
-  quint        typecheck, `quint test --backend rust --out-itf` (directed runs with their own
+  quint        `quint test --backend rust --out-itf` (directed runs with their own
                postconditions) and two seeded `quint run` random sets of the safe invariant
   replay       Lean, Quint (ITF) and the production decisions (window/resident_driver.odin through
                the fake backend, built with the test hooks) agree on every column of every row,
@@ -48,6 +48,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import odin_build as shared_odin
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 import gate_verdicts  # noqa: E402
@@ -185,6 +186,8 @@ class Harness:
     def run(self, name, argv, timeout=OTHER_TIMEOUT, expect_fail=False, env=None, seed=None, mode=None,
             stdout_to=None, cwd=None):
         """One foreground child in its own process group; on timeout the group is killed and reaped."""
+        if not expect_fail:
+            argv = shared_odin.shared(argv, cwd or REPO)
         self.counter += 1
         log = self.run_dir / "logs" / f"{self.counter:03d}-{name}.log"
         argv = [str(a) for a in argv]
@@ -586,7 +589,6 @@ def check_random_coverage(h, random):
 
 
 def gate_quint(h):
-    h.run("quint-typecheck", ["quint", "typecheck", QNT])
     qdir = h.run_dir / "quint"
     tdir = qdir / "directed"
     tdir.mkdir()

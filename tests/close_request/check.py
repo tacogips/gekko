@@ -30,6 +30,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_runner
 import fault_controls
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 
 from pathlib import Path as _RavenPath
@@ -43,7 +45,7 @@ MODES = check_modes.modes()
 SPEC = f"{TESTDIR}/close.qnt"
 REPLAY = f"{TESTDIR}/replay"
 CONSUMER = f"{TESTDIR}/consumer"
-SEED, TRACES, STEPS = 12345, 100, 60
+SEED, STEPS = 12345, 60
 DIRECTED = ["closeTest", "reopenTest", "quitOrderTest", "quitRefusedTest", "teardownTest", "reentryTest"]
 SCENARIOS = ["close", "clean-close", "late", "quit", "clean-quit", "modal", "foreign", "nohook", "nohook-quit"]
 SCENARIO_TIMEOUT = 10
@@ -87,6 +89,7 @@ class Harness:
 
     def run(self, name, argv, env=None, timeout=900):
         """Runs one child in its own process group. Returns (exit, stdout, stderr); 124 is a timeout."""
+        argv = odin_build.shared(argv, REPO)
         with self.lock:
             self.counter += 1
             log = self.evidence / "logs" / f"{self.counter:03d}-{name}.log"
@@ -160,14 +163,15 @@ def gate_quint(h):
     found = {p.name[: -len(".itf.json")] for p in directed.glob("*.itf.json")}
     if found != set(DIRECTED):
         raise Gate(f"directed traces {sorted(found)} != {sorted(DIRECTED)}")
-    env = dict(h.env, RAVEN_RUNNER=REPLAY)
-    out = h.ok("quint-random", ["bin/raven", "quint", "test", SPEC, "safe", TRACES, STEPS, SEED], env=env)
-    replay_count(out, TRACES, "random")
+    try:
+        formal_part.replayed(SPEC, REPLAY, samples=1000, steps=STEPS, traces=1000, seed=SEED)
+    except formal_part.Missing as error:
+        raise Gate(str(error)) from error
     exe = h.evidence / "bin" / "replay"
     h.ok("replay-build", ["odin", "build", REPLAY, "-vet", f"-out:{exe}"])
     files = sorted(directed.glob("*.itf.json"))
     replay_count(h.ok("replay-directed", [exe, *files]), len(files), "directed")
-    h.coverage.update(directed_traces=len(files), random_traces=TRACES)
+    h.coverage.update(directed_traces=len(files))
     return exe, directed
 
 
@@ -181,7 +185,7 @@ def gate_tests(h):
         out = h.ok(label, ["odin", "test", "window", "-vet", f"-o:{mode}",
                            "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_THREADS=1",
                            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                           f"-define:ODIN_TEST_NAMES={selected}", f"-out:{h.evidence / 'bin' / label}"])
+                           "--", f"-tests:{selected}"])
         m = re.search(r"Finished (\d+) tests?", out)
         if not m or int(m.group(1)) != len(names) or "All tests were successful." not in out:
             raise Gate(f"{label}: expected {len(names)} passing tests")

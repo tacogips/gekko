@@ -34,6 +34,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
 import check_runner
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import shared_build  # noqa: E402
@@ -135,6 +136,7 @@ class Harness:
         return rc, out + err
 
     def ok(self, name, argv, timeout=shared_build.CHILD_SECONDS):
+        argv = odin_build.shared(argv, REPO)
         rc, out = self.run(name, argv, timeout=timeout)
         if rc != 0:
             raise Gate(f"{name}: exit {rc}, see {self.evidence / 'logs'}")

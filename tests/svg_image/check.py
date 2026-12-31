@@ -16,6 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_runner
 import fault_controls
+import odin_build
 import check_modes
 import raven_output
 import gate_verdicts
@@ -81,6 +82,8 @@ class Check:
         self.env = dict(os.environ, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch), NO_COLOR="1")
 
     def run(self, label, args, expected=0, env=None):
+        if expected == 0:
+            args = odin_build.shared(args, REPO)
         args = list(map(str, args))
         log = self.evidence / f"{label}.log"
         with log.open("w") as stream:

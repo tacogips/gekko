@@ -94,7 +94,15 @@ reads = ["."]
 reads = ["."]
 
 [tasks."verify:formal"]
-slow_reason = "The first run after a change of Raven or of many proofs checks all of them; later runs reuse results. Owned by the Raven repair."
+slow_reason = """
+Gate attempt 5 took 1019 s cold for 198 parts on a machine shared with other suites.
+At 11:43 the 15-minute load average was 35. Raven reported 199 s of verification
+slot waits across parts and 3572 s summed over part durations. The largest part
+durations were checks of window/capture/lifecycle.qnt (264 s) and ui/scene.qnt
+(228 s), the gputest/lifecycle.qnt model (179 s), the proof
+pixel_buffer/optimization/Staging.lean (154 s), and the check of
+tests/accessibility/Press.qnt (150 s). Part durations include contention.
+"""
 reads = ["."]
 # 38 minutes alone; about 137 on a machine with load 65.
 timeout_minutes = 180

@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT / "scripts"))
 sys.path.append(str(ROOT / "pixel_buffer"))
 import fault_controls
+import odin_build
 import check_modes  # noqa: E402
 import gate_verdicts  # noqa: E402
 import inventory  # noqa: E402
@@ -167,6 +168,8 @@ def sha(path):
 
 
 def run_cmd(run, label, argv, timeout=1200, env=None, ok=(0,), cwd=ROOT):
+    if ok == (0,):
+        argv = odin_build.shared(argv, cwd)
     log = run.art / f"{label}.log"
     t0 = time.time()
     try:
@@ -597,15 +600,15 @@ def quint_stage(run):
     print(f"proofs of {spec}: verify:formal", flush=True)
     qdir = run.art / "quint"
     qdir.mkdir()
-    directed = []
-    for name in DIRECTED:
-        _, text, _ = run_cmd(run, f"quint-test-{name}", [
-            "mise", "exec", "--", "quint", "test", spec, "--backend", "rust", "--seed", SEED, "--match", f"^{name}$",
-            "--max-samples", 1, "--out-itf", str(qdir / f"{name}.{{}}.itf.json")], timeout=900)
-        files = sorted(qdir.glob(f"{name}*.itf.json"))
-        if len(files) != 1:
-            fail(f"{name}: expected exactly one trace, found {len(files)}")
-        directed += files
+    match = "^(" + "|".join(DIRECTED) + ")$"
+    run_cmd(run, "quint-test-directed", [
+        "mise", "exec", "--", "quint", "test", spec, "--backend", "rust", "--seed", SEED, "--match", match,
+        "--max-samples", 1, "--out-itf", str(qdir / "{test}.itf.json")], timeout=1800)
+    traces = {p.name.removesuffix(".itf.json"): p for p in qdir.glob("*.itf.json")}
+    if set(traces) != set(DIRECTED) or any(path.stat().st_size == 0 for path in traces.values()):
+        fail(f"directed trace files differ from {DIRECTED}: {sorted(traces)}")
+        return
+    directed = [traces[name] for name in DIRECTED]
     rand = random_traces(run, spec, qdir)
     cov = {}
     for label, group in (("directed", directed), ("random", rand)):
@@ -682,7 +685,6 @@ def host_define(text):
 def bench_stage(run):
     # Same source: a counting build (counters on) in the selected mode and, in the release check,
     # a timing build without counters first.
-    # The Odin package name is gekko_pixel_buffer; ODIN_TEST_NAMES needs the qualified name.
     v = run.manifest_extra["versions"]
     ctx = [f"-define:PIXEL_BUFFER_HOST_MODEL=model_{host_define(v['host-model'])}",
            f"-define:PIXEL_BUFFER_OS_VERSION=macOS_{host_define(v['os-version'])}",
@@ -701,9 +703,9 @@ def bench_stage(run):
                             ("on" if counters else "off"))
         _, text, _ = run_cmd(run, label, ["odin", "test", PKG, "-collection:gekko=.", "-define:PIXEL_BUFFER_BENCH=true",
                                           "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_FANCY=false",
-                                          "-define:ODIN_TEST_NAMES=gekko_pixel_buffer.test_benchmark_direct_vs_copy",
                                           f"-define:PIXEL_BUFFER_FLAGS={flags}", *ctx,
-                                          f"-out:{run.art / label}", *extra], env={"MTL_DEBUG_LAYER": "0"}, timeout=1800)
+                                          *extra, "--", "-tests:gekko_pixel_buffer.test_benchmark_direct_vs_copy"],
+                                env={"MTL_DEBUG_LAYER": "0"}, timeout=1800)
         # Exactly one selected test must have run and passed; a name mismatch would run zero or all.
         if not re.search(r"Finished 1 test\b", text) or not re.search(r"The test was successful|All tests were successful", text):
             fail(f"{label}: expected exactly the benchmark test to run and succeed")

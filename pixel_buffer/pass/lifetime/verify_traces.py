@@ -48,13 +48,18 @@ def require_distinct(states, seen, path):
 
 def generate(work, log):
     print(f"proofs of {SPEC.relative_to(ROOT)}: verify:formal", flush=True)
+    directed = work / "directed"
+    directed.mkdir()
+    match = "^(" + "|".join(DIRECTED) + ")$"
+    out = run(log, ["quint", "test", SPEC, "--backend", "rust", "--seed", 41,
+                    "--match", match, "--max-samples", 1,
+                    "--out-itf", "{test}.itf.json"], cwd=directed)
+    audit_quint_output(out, DIRECTED)
+    traces = {p.name.removesuffix(".itf.json"): p for p in directed.glob("*.itf.json")}
+    require(traces.keys() == DIRECTED.keys(), f"unexpected directed traces: {sorted(traces)}")
     files = []
     for name, steps in DIRECTED.items():
-        out = run(log, ["quint", "test", SPEC, "--backend", "rust", "--seed", 41,
-                        "--match", f"^{name}$", "--max-samples", 1,
-                        "--out-itf", name+".{}.itf.json"], cwd=work)
-        audit_quint_output(out, name)
-        path, = work.glob(name+"*.itf.json")
+        path = traces[name]
         require(len(load(path)) == steps+1, f"bad length {name}")
         files.append(path)
     for seed in (41, 73):

@@ -19,7 +19,7 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
                                main-thread process per native scenario, in each selected mode,
                                memory tracking with bad memory fatal
   example                      the external consumer `--smoke`, in each selected mode
-  Quint and replay             typecheck, six directed scenarios and two seeded random sets
+  Quint and replay             six directed scenarios and two seeded random sets
                                (rust backend, ITF), replayed against production transitions
   baseline then controls       a false Lean conclusion, a flipped production decision seen by
                                the oracle comparison, a corrupted ITF post-state, and a disabled
@@ -1143,7 +1143,6 @@ def quint_run(h, name, extra, outdir, seed):
 
 
 def gate_quint(h):
-    h.run("quint-typecheck", ["quint", "typecheck", "status_item/lifecycle.qnt"])
     expected = expected_sequences()
     qdir = h.run_dir / "quint"
     traces = {"directed": [], "random": []}

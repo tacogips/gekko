@@ -9,6 +9,8 @@ import sys
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.append(str(REPO / "scripts"))
+import formal_part
+import odin_build
 import check_modes  # noqa: E402
 import check_tools  # noqa: E402
 
@@ -18,6 +20,8 @@ OUT = Path(os.environ['RAVEN_RUN_DIR'])
 
 
 def run(args, *, env=None, expected=0):
+    if expected == 0:
+        args = odin_build.shared(args, REPO)
     print('+', ' '.join(map(str, args)), flush=True)
     result = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     print(result.stdout, end='', flush=True)
@@ -73,9 +77,7 @@ def main():
     if 'before.live.text expected' not in output or f'step {reset_index} action reset' not in output:
         raise RuntimeError('corrupt reset pre-state did not fail at the reset row')
     run([str(binary), str(trace)])
-    env = os.environ.copy()
-    env['RAVEN_RUNNER'] = 'ime/multiline_replay'
-    run([RAVEN, 'quint', 'test', MODEL, 'safe', '100', '60', '12345'], env=env)
+    formal_part.replayed(MODEL, "ime/multiline_replay", samples=1000, traces=1000)
     for mode in check_modes.modes():
         # The replay's own refusal and accounting tests; its binary also fails on any leak.
         run(['odin', 'test', 'ime/multiline_replay', '-vet', '-o:' + mode,

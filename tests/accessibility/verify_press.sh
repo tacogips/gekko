@@ -11,5 +11,5 @@ quint run "$root/tests/accessibility/Press.qnt" --backend rust --invariant safe 
 mkdir "$RAVEN_RUN_DIR/press-directed"
 quint test "$root/tests/accessibility/Press.qnt" --backend rust --max-samples 1 --out-itf "$RAVEN_RUN_DIR/press-directed/{test}.itf.json" --verbosity 1
 cd "$root"
-odin build accessibility/replay -vet -o:none -out:"$RAVEN_RUN_DIR/press-replay"
+bin/raven builds odin build accessibility/replay -vet -o:none -out:"$RAVEN_RUN_DIR/press-replay"
 "$RAVEN_RUN_DIR/press-replay" "$RAVEN_RUN_DIR/press-traces" "$RAVEN_RUN_DIR/press-directed"

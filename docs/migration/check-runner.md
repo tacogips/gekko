@@ -79,9 +79,10 @@ with check_runner.exclusive("screen"): ...
 ```
 
 * `parallel` uses the shared machine slots for every extra child. Its default width is the slot
-  count. The first job stays on the calling thread so it can own signals. Resource waits of at
-  least one second are printed by `exclusive`. A worker that needs a
-  named resource must acquire it itself when its caller runs workers in parallel.
+  count. The first job stays on the calling thread so it can own signals. For waits of at least
+  one second, `ensure_slot` reports machine-slot wait time in standalone checks and `exclusive`
+  reports named-resource wait time. A worker that needs a named resource must acquire it itself
+  when its caller runs workers in parallel.
 * `fault_controls.gate(task, real, anchors, body)` requires a completed real test count and checks
   exact source anchors before it decides whether to run the fault body. Bad-input rejections are
   ordinary tests. Changing a mutation site or the check that detects it calls for a run with
@@ -94,6 +95,20 @@ with check_runner.exclusive("screen"): ...
   `status_item/detached_replay_test.odin` needed that one-line change.
 * `binary.log` holds the compiler output, also when reused. The stored file is read-only and is
   named `binary`; copy it if the process name or a signature matters.
+
+## Compiled programs during `mise run test`
+
+Ordinary linked programs and test commands use `bin/raven builds odin` inline or
+through `scripts/odin_build.py`. Raven owns the program store and uses
+`RAVEN_COMPILE_SLOTS=4` for those builds. The test executable runs on every task
+invocation. Tests that need a binary path, exported dependencies or a
+`-build-mode:test` build can use `check_runner.odin_binary` and `run_tests`.
+This compiled test store already works under `mise run test`. The stores use
+separate paths and keep staged mutations private.
+
+Emaki and Bukko can adopt compile reuse in their normal test tasks first.
+Use Raven for ordinary linked programs or `odin_binary` when the checker
+needs the binary path. Adopt task pass reuse once the tasks declare narrow inputs.
 
 ## Adopting in another repository
 
@@ -187,6 +202,8 @@ check needs focus. The other `extra` tasks were not run.
 | `verify:window-text` ran all of `test:text` again | `.riela/workflows/caret-boundaries/verify.py` | `test:text` is a dependency and runs once. Window fixture native checks take the screen lock. |
 | `check_media.py` runs the `prove` and `verify` stages, which repeat the Lean and Quint checks, for six workflows | `scripts/check_media.py` | The suite passes `formal=False` for both stages. They preserve the contract stamp and native checks. Riela runs the proofs through the default entry point. |
 | `test_media_gate.py` runs in two suite tasks | `mise.toml`, `verify:projected-pass` and `verify:window-text` | keep one |
+| 12 seeded random simulations and replays in task drivers | `docs/migration/faster-gekko.md` | `verify:formal` runs the 1000-sample profiles and replays every trace. Drivers fail admission if their model or replay is missing, skipped or weaker. |
+| Second GPU lifecycle simulation and individual pixel-buffer witness processes | `gputest/check.py`, `pixel_buffer/check.py`, `pixel_buffer/pass/lifetime/verify_traces.py` | Retained the original coverage check and merged the witness processes after comparing every trace. |
 | Gates run `lean prove` then `lean olean` on the same file | `popup/check.py`, `layout/check.py` | The drivers compile oleans and compare results. `verify:formal` supplies the axiom audit. |
 
 ## Verification

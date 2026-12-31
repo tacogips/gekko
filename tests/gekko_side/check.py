@@ -15,6 +15,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts"))
 import check_runner
 import fault_controls
+import odin_build
 import check_modes
 import raven_output
 import gate_verdicts
@@ -49,6 +50,7 @@ CONTROLS = (
 
 
 def run(out, env, label, argv, cwd=REPO):
+    argv = odin_build.shared(argv, cwd)
     log = out / f"{label}.log"
     with subprocess.Popen(argv, cwd=cwd, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, process_group=0) as child:

@@ -166,6 +166,15 @@ else:
                     (self.bin / name).write_text(original)
                     self.config.unlink(missing_ok=True)
 
+    def test_suite_defers_formal_commands(self):
+        with (patch.object(verify, 'run') as run,
+              patch.object(verify.formal_part, 'replayed') as replayed):
+            verify.verify(self.root, self.log, True, formal=False)
+            verify.verify(self.root, self.log, False, text_tested=True, formal=False)
+        replayed.assert_called_once_with(verify.PKG+'/boundary.qnt', verify.PKG+'/replay',
+                                         samples=1000, traces=1000)
+        self.assertFalse(any(call.args[1][:2] == ['bin/raven', 'quint'] for call in run.call_args_list))
+
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run:
             with self.assertRaises(FileNotFoundError):
