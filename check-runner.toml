@@ -94,6 +94,8 @@ reads = ["."]
 reads = ["."]
 
 [tasks."verify:formal"]
+# Preserve an explicit host budget when this task starts Raven.
+pass_env = ["RAVEN_VERIFY_SLOTS"]
 slow_reason = """
 Gate attempt 5 took 1019 s cold for 198 parts on a machine shared with other suites.
 At 11:43 the 15-minute load average was 35. Raven reported 199 s of verification
