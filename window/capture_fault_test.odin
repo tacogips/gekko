@@ -2,6 +2,7 @@
 #+build darwin
 package window
 
+import "core:sync"
 import "core:testing"
 
 Capture_Fault_Fixture :: struct {
@@ -193,9 +194,9 @@ capture_partial_unwind :: proc(t: ^testing.T) {
   testing.expect_value(t, f.encoders, 1 if failure == 3 else 0)
   testing.expect_value(t, w.capture.next_id, u64(0))
   testing.expect_value(t, w.capture.active_id, Capture_ID(0))
-  testing.expect_value(t, w.capture.phase, u32(Capture_Phase.Empty))
-  testing.expect_value(t, w.gpu.submitted, u32(0))
-  testing.expect_value(t, w.gpu.finished, u32(0))
+  testing.expect_value(t, sync.atomic_load(&w.capture.phase), u32(Capture_Phase.Empty))
+  testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0))
+  testing.expect_value(t, sync.atomic_load(&w.gpu.finished), u32(0))
   testing.expect(t, w.capture.buffer == nil && w.capture.block == nil && w.capture.mapping == nil)
   capture_abandon(&w, 0)
   testing.expect_value(t, f.buffer_releases, 0 if failure == 4 else 1)

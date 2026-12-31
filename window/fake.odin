@@ -5,6 +5,7 @@ package window
 // ordered ledger of every native effect so tests can assert acquisition and release
 // order, and it lets tests script failures at each step.
 
+import "core:sync"
 import bd "backdrop"
 import gm "../metal"
 
@@ -166,7 +167,7 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		release = proc(b: ^Backend, w: ^Window, slot: Slot) {
 			f := fake_of(b)
 			fake_note(f, .Release, slot)
-			if slot == .Renderer && Capture_Phase(w.capture.phase) != .Empty {
+			if slot == .Renderer && Capture_Phase(sync.atomic_load(&w.capture.phase)) != .Empty {
 				capture_clear(w)
 			}
 			if slot == .Renderer && f.owns_renderer {

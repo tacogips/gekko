@@ -7,6 +7,7 @@ package window
 // by calling the production code twice. Windowless: no AppKit, no GPU.
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 // ---- coordinates: boundaries ---------------------------------------------------
@@ -469,13 +470,13 @@ boundary_gpu_diagnostic_capacity_and_destination :: proc(t: ^testing.T) {
 	gpu_record(&empty_first, false, "later")
 	n = gpu_error_text(&empty_first, buf[:])
 	testing.expect_value(t, n, 0)
-	testing.expect_value(t, empty_first.failed, 2)
+	testing.expect_value(t, sync.atomic_load(&empty_first.failed), 2)
 
 	// Success alone never publishes a diagnostic.
 	clean: Gpu_Stats
 	gpu_record(&clean, true, "ignored")
 	testing.expect_value(t, gpu_error_text(&clean, buf[:]), 0)
-	testing.expect_value(t, clean.completed, 1)
+	testing.expect_value(t, sync.atomic_load(&clean.completed), 1)
 }
 
 @(test)
@@ -486,9 +487,9 @@ boundary_gpu_snapshot_edge_states :: proc(t: ^testing.T) {
 	testing.expect(t, snap.settled && snap.submitted == 0 && snap.finished == 0)
 	testing.expect(t, !gpu_outstanding(&s))
 	// A saturated submission counter refuses to wrap and leaves the value intact.
-	s.submitted = max(u32)
+	sync.atomic_store(&s.submitted, max(u32))
 	testing.expect(t, !counter_inc(&s.submitted))
-	testing.expect_value(t, s.submitted, max(u32))
+	testing.expect_value(t, sync.atomic_load(&s.submitted), max(u32))
 	// A failure on the very last completion keeps the sample unsettled.
 	t2: Gpu_Stats
 	counter_inc(&t2.submitted)
