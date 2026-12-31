@@ -32,9 +32,40 @@ class SweepTests(unittest.TestCase):
     def test_only_zombies_or_no_members_are_accepted(self):
         self.sweep(error=self.denial)
         self.sweep(error=self.denial, members=[(42, 5), (43, 5)])
+        repeated = PermissionError(errno.EPERM, "group still denied")
         with self.assertRaises(PermissionError) as caught:
-            self.sweep(error=self.denial, members=[(42, 5), (43, 2)])
+            self.retry([self.denial, repeated, repeated], [[(42, 5), (43, 2)]] * 3)
         self.assertIs(caught.exception, self.denial)
+
+    def retry(self, signals, snapshots):
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with (mock.patch.object(owned_group.sys, "platform", "darwin"),
+              mock.patch.object(owned_group.os, "killpg", side_effect=signals) as kill,
+              mock.patch.object(owned_group, "read_members", side_effect=snapshots) as read,
+              mock.patch("time.monotonic", side_effect=lambda: now),
+              mock.patch("time.sleep", side_effect=sleep),
+              mock.patch.object(owned_group, "_RETRY_INTERVAL", 5, create=True)):
+            try:
+                owned_group.sweep_group(42)
+            finally:
+                self.assertEqual(kill.call_args_list, [mock.call(42, signal.SIGKILL)] * len(signals))
+                self.assertEqual(read.call_args_list, [mock.call(42)] * len(snapshots))
+                self.assertEqual(now, 5 * (len(signals) - 1))
+
+    def test_exiting_member_becomes_zombie(self):
+        self.retry([self.denial, self.denial], [[(43, 2)], [(43, 5)]])
+
+    def test_signal_succeeds_after_retry(self):
+        self.retry([self.denial, None], [[(43, 2)]])
+
+    def test_group_disappears_after_retry(self):
+        gone = ProcessLookupError(errno.ESRCH, "gone")
+        self.retry([self.denial, gone], [[(43, 2)]])
 
     def test_inspection_error_is_chained(self):
         inspection = OSError("sysctl failed")
