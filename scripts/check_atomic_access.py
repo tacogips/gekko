@@ -25,6 +25,10 @@ def files(*patterns):
 
 def check(root, package, atomic=True):
     command = ["odin", "check", str(package), "-no-entry-point"]
+    # The external replay imports the test-only observation API. Exercise
+    # the hook bodies here as well as the ordinary surface package above.
+    if package == Path("surface/replay"):
+        command.append("-define:SURFACE_TEST_HOOKS=true")
     if atomic:
         command.append("-vet-atomic-access")
     return subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
