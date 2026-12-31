@@ -105,3 +105,90 @@ list_matches_list_nav :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+list_page_moves :: proc(t: ^testing.T) {
+	// 264 - 2*6 = 252 interior; 252 / 28 = 9 visible rows per page.
+	box := Rect{0, 0, 200, 264}
+	for wrap in ([2]bool{false, true}) {
+		s := List_Spec{row_height = 28, pad = 6, wrap = wrap}
+		l: List
+		list_reset(&l, 20, 0)
+		// Page down advances by 9 rows and scrolls by one page.
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Down))
+		testing.expect_value(t, l.cursor, 9)
+		testing.expect_value(t, l.scroll, 252)
+		// Next page down lands on 18; scroll clamps to list_limit = (20-9)*28 = 308.
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Down))
+		testing.expect_value(t, l.cursor, 18)
+		testing.expect_value(t, l.scroll, 308)
+		// Next page down clamps to the last row (19); does not wrap even when wrap is true.
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Down))
+		testing.expect_value(t, l.cursor, 19)
+		testing.expect_value(t, l.scroll, 308)
+		// At last row with cursor visible, page down is a no-op.
+		testing.expect(t, !list_move(&l, s, box, nil, .Page_Down))
+		testing.expect_value(t, l.cursor, 19)
+
+		// Page up steps back by 9 rows and keeps the cursor visible.
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Up))
+		testing.expect_value(t, l.cursor, 10)
+		testing.expect_value(t, l.scroll, 56)
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Up))
+		testing.expect_value(t, l.cursor, 1)
+		testing.expect_value(t, l.scroll, 0)
+		// Page up clamps at first row (0), never wrapping.
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Up))
+		testing.expect_value(t, l.cursor, 0)
+		testing.expect_value(t, l.scroll, 0)
+		testing.expect(t, !list_move(&l, s, box, nil, .Page_Up))
+
+		// No-cursor and out-of-range cursor match Up/Down conventions.
+		list_reset(&l, 20, -1)
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Down))
+		testing.expect_value(t, l.cursor, 0)
+		list_reset(&l, 20, -1)
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Up))
+		testing.expect_value(t, l.cursor, 19)
+		list_reset(&l, 20, 0)
+		l.cursor = 99
+		testing.expect(t, list_move(&l, s, box, nil, .Page_Up))
+		testing.expect_value(t, l.cursor, 19)
+	}
+}
+
+@(test)
+list_page_disabled_and_edges :: proc(t: ^testing.T) {
+	// BOX interior is 172; 172 / 28 = 6 rows per page.
+	disabled := [16]bool{}
+	disabled[0] = true
+	disabled[7] = true
+	disabled[8] = true
+	disabled[15] = true
+	l: List
+	list_reset(&l, len(disabled), -1)
+	testing.expect(t, list_move(&l, SPEC, BOX, disabled[:], .Page_Down))
+	testing.expect_value(t, l.cursor, 1)
+	// 1 + 6 = 7 (disabled), 8 (disabled) -> lands on 9.
+	testing.expect(t, list_move(&l, SPEC, BOX, disabled[:], .Page_Down))
+	testing.expect_value(t, l.cursor, 9)
+	// 9 + 6 = 15 (disabled), last enabled is 14 -> lands on 14.
+	testing.expect(t, list_move(&l, SPEC, BOX, disabled[:], .Page_Down))
+	testing.expect_value(t, l.cursor, 14)
+	testing.expect(t, !list_move(&l, SPEC, BOX, disabled[:], .Page_Down))
+	// 14 - 6 = 8 (disabled), 7 (disabled) -> lands on 6.
+	testing.expect(t, list_move(&l, SPEC, BOX, disabled[:], .Page_Up))
+	testing.expect_value(t, l.cursor, 6)
+	// 6 - 6 = 0 (disabled), first enabled is 1 -> lands on 1.
+	testing.expect(t, list_move(&l, SPEC, BOX, disabled[:], .Page_Up))
+	testing.expect_value(t, l.cursor, 1)
+	testing.expect(t, !list_move(&l, SPEC, BOX, disabled[:], .Page_Up))
+
+	// Degenerate box smaller than one row still advances by one row.
+	tiny := Rect{0, 0, 100, 16}
+	list_reset(&l, 5, 0)
+	testing.expect(t, list_move(&l, SPEC, tiny, nil, .Page_Down))
+	testing.expect_value(t, l.cursor, 1)
+	testing.expect(t, list_move(&l, SPEC, tiny, nil, .Page_Up))
+	testing.expect_value(t, l.cursor, 0)
+}

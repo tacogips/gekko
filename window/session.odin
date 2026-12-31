@@ -24,6 +24,12 @@ config_valid :: proc(c: Config, h: Hooks) -> bool {
 	if c.width > 1.0e6 || c.height > 1.0e6 || len(c.title) > MAX_TITLE_BYTES {
 		return false
 	}
+	if !finite(c.min_width) || !finite(c.min_height) || c.min_width < 0 || c.min_height < 0 {
+		return false
+	}
+	if c.min_width > c.width || c.min_height > c.height {
+		return false
+	}
 	if c.key_mode == .Text_Client && c.installer == nil {
 		return false
 	}

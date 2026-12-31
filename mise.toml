@@ -101,6 +101,16 @@ run = "python -B layout/check.py"
 depends = ["build:raven"]
 run = "python -B status_item/check.py"
 
+[tasks."test:overlay"]
+description = "Test the nonactivating overlay panel without showing it"
+depends = ["build:raven"]
+run = "bin/raven builds odin test overlay -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -threads:1"
+
+[tasks."test:native-menu"]
+description = "Test the native menu builder"
+depends = ["build:raven"]
+run = "bin/raven builds odin test native_menu -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -threads:1"
+
 [tasks."verify:projected-pass"]
 description = "Verify projected Metal textures and rollback with Lean, Quint and native checks"
 depends = ["build:raven"]
@@ -194,7 +204,7 @@ run = "python -B tests/svg_image/check.py"
 
 [tasks.test]
 # verify:formal is the longest task; first in the list, it runs beside the native checks.
-depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output"]
+depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:overlay", "test:native-menu", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
@@ -381,6 +391,8 @@ production_deps accessibility/press --forbid window --forbid gpu --forbid metal 
 production_deps accessibility/nodes --forbid window --forbid gpu --forbid metal --forbid ui
 production_deps accessibility/replay --require accessibility/press --forbid window --forbid gpu --forbid metal
 production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
+production_deps overlay --forbid native_menu --forbid gpu --forbid metal --forbid window --forbid ui --forbid text --forbid bridge --forbid popup --forbid status_item --forbid scene_paint
+production_deps native_menu --forbid overlay --forbid gpu --forbid metal --forbid window --forbid ui --forbid text --forbid bridge --forbid popup --forbid status_item --forbid scene_paint
 production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal
 production_deps dialogs/file_sheet --require dialogs/file_sheet/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal --forbid bridge --forbid paths
 production_deps dialogs/file_sheet/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal --forbid bridge --forbid paths
