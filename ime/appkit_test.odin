@@ -415,8 +415,8 @@ test_native_selector_dispatch :: proc(t: ^testing.T) {
  testing.expect_value(t, free_session.last, Error.Rejected)
  testing.expect_value(t, session_read(&free_session).text, "prebase")
  n_expect_range(t, c1->selectedRange(), 3, 0)
- n_expect_range(t, c1->markedRange(), 0, 3)
- testing.expect_value(t, free_rec.changes, 1)
+ n_expect_range(t, c1->markedRange(), NOT_FOUND, 0)
+ testing.expect_value(t, free_rec.changes, 2)
  testing.expect_value(t, detach(v1), Error.None)
  testing.expect_value(t, session_destroy(&free_session), Error.None)
 
@@ -463,8 +463,9 @@ test_native_selector_dispatch :: proc(t: ^testing.T) {
 	testing.expect_value(t, uint(sub->length()), uint(2))
 	testing.expect_value(t, sub->string()->odinString(), "😀")
 	actual = n_range(9, 9)
-	testing.expect(t, c1->attributedSubstringForProposedRange(n_range(2, 1), &actual) == nil) // splits the pair
-	n_expect_range(t, actual, NOT_FOUND, 0)
+	sub = c1->attributedSubstringForProposedRange(n_range(2, 1), &actual)
+	if testing.expect(t, sub != nil) do testing.expect_value(t, sub->string()->odinString(), "😀")
+	n_expect_range(t, actual, 1, 2)
 	testing.expect(t, c1->attributedSubstringForProposedRange(NF, &actual) == nil)
 	testing.expect(t, c1->attributedSubstringForProposedRange(n_range(1, 0), &actual) == nil)
 

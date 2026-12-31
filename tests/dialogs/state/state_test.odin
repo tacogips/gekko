@@ -159,3 +159,11 @@ admission_order :: proc(t: ^testing.T) {
 	testing.expect_value(t, a, state.Admit.Not_Main)
 	testing.expect_value(t, m.token, tok)
 }
+
+@(test)
+activation_rule :: proc(t: ^testing.T) {
+	testing.expect(t, !state.wants_activation(false, false))
+	testing.expect(t, !state.wants_activation(false, true))
+	testing.expect(t, state.wants_activation(true, false))
+	testing.expect(t, !state.wants_activation(true, true))
+}

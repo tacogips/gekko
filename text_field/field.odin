@@ -138,7 +138,6 @@ Field :: struct {
 	text_rev:    u64, // layout staleness
 	in_use:      int,
 	validating:  bool,
-	refusing:    bool, // the host is ending a composition
 	has_column:  bool,
 	column:      f64,
 	stops:       [dynamic]int, // caret stops of the text at `stops_rev`; owned, see field_stops
@@ -971,16 +970,12 @@ resolve_now :: proc(f: ^Field, how: Resolve) -> ime.Error {
 	if !composing(f) {
 		return .None
 	}
+	ime.discard_hold(&f.session)
 	c, changed, err := resolve_quiet(f, how)
+	ime.discard_release(&f.session)
 	if err != .None {
 		refuse(f, refusal_of(f, err))
 		return err
-	}
-	if active(f) {
-		was := f.refusing
-		f.refusing = true
-		ime.discard_marked_text(f.session.view)
-		f.refusing = was
 	}
 	if changed {
 		notify(f, c)
@@ -1005,9 +1000,6 @@ route_permit :: proc(user: rawptr, kind: ime.Message_Kind) -> bool {
 	f := (^Field)(user)
 	if kind == .Query {
 		return true
-	}
-	if f.refusing {
-		return false
 	}
 	return f.hooks.permit == nil || f.hooks.permit(f.hooks.user)
 }

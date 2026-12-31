@@ -355,6 +355,10 @@ See the [glide example](tests/motion/consumer/main.odin) and run
 `mise run verify:motion` (no window) and `mise run smoke:motion` (shows one). The full contract is in
 [docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
 
+## Native dialogs
+
+App-modal dialogs in a Regular process preserve its activation state. An inactive Accessory app asks for activation when presenting a dialog.
+
 ## Native file sheet
 
 The sheet accepts up to `file_sheet.MAX_EXTENSIONS` (64) bare file extensions.

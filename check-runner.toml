@@ -117,3 +117,7 @@ reads = ["."]
 reads = ["."]
 [tasks."verify:triangles"]
 reads = ["."]
+
+# Control copies link every top-level directory.
+[tasks."verify:ime-answers"]
+reads = ["."]

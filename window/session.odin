@@ -67,7 +67,9 @@ window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: 
 		w.phase = .Closed
 		return false
 	}
-	if pf := b.preflight(b); pf != .None {
+	pf := b.preflight(b)
+	if pf == .None && b.fake do pf = preflight_policy(b, config.nonactivating)
+	if pf != .None {
 		w.failure = pf
 		w.phase = .Closed
 		return false

@@ -140,6 +140,9 @@ Session :: struct {
 	route:       Route, // empty unless the host routes native messages
 	key:         Key_State, // the key event being dispatched
 	delivering:  bool, // Route.deliver is running
+	discard: Discard_State, // adapter-owned transition state
+	answered: Answered, // last valid native ranges, without borrowed text
+	generation: u64, // published document and selection revision
 }
 
 // ---------------------------------------------------------------------------------
@@ -348,7 +351,7 @@ session_destroy :: proc(s: ^Session) -> Error {
 		}
 		return .None
 	}
-	if s.bound || s.busy > 0 || s.pins > 0 {
+	if s.bound || s.busy > 0 || s.pins > 0 || s.discard.sending {
 		return .Busy
 	}
 	snapshot_free(&s.live, s.allocator)
@@ -394,6 +397,7 @@ session_reset :: proc(s: ^Session, src: string, sel_lo, sel_hi: int) -> Error {
 	}
 	displaced := s.live
 	s.live = snap
+	s.generation += 1
 	snapshot_free(&displaced, s.allocator)
 	return .None
 }
@@ -414,17 +418,26 @@ session_select :: proc(s: ^Session, lo, hi: int) -> Error {
 	}
 	s.live.sel_lo = lo
 	s.live.sel_hi = hi
+	s.generation += 1
 	return .None
 }
 
 // ---------------------------------------------------------------------------------
 // Mutations. Each records its outcome in s.last.
 
+@(private)
+// lifetime: the caller owns s, and flush guards it while the input context runs.
+record_edit :: proc(s: ^Session, marked: bool, err: Error) {
+	if s == nil do return
+	s.last = err
+	if marked && !s.has_mark do ended(s)
+	flush(s)
+}
+
 mark_text :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error {
+	marked := s != nil && s.has_mark
 	err := mark_text_inner(s, payload, rel, repl)
-	if s != nil {
-		s.last = err
-	}
+	record_edit(s, marked, err)
 	return err
 }
 
@@ -487,6 +500,7 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 		s.has_mark = false
 		s.has_saved = false
 		s.saved = {}
+		s.generation += 1
 		notify(s, .Mark, old_view)
 		snapshot_free(&old_live, s.allocator)
 		if had_saved {
@@ -501,6 +515,7 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 		s.saved = old_live // original idle snapshot moves into rollback storage
 		s.has_saved = true
 	}
+	s.generation += 1
 	notify(s, .Mark, old_view)
 	if had_saved {
 		snapshot_free(&old_live, s.allocator)
@@ -509,10 +524,9 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 }
 
 insert_text :: proc(s: ^Session, payload: string, repl: Range) -> Error {
+	marked := s != nil && s.has_mark
 	err := insert_text_inner(s, payload, repl)
-	if s != nil {
-		s.last = err
-	}
+	record_edit(s, marked, err)
 	return err
 }
 
@@ -556,6 +570,7 @@ insert_text_inner :: proc(s: ^Session, payload: string, repl: Range) -> Error {
 	s.has_mark = false
 	s.has_saved = false
 	s.saved = {}
+	s.generation += 1
 	notify(s, .Commit, old_view)
 	snapshot_free(&old_live, s.allocator)
 	if had_saved {
@@ -566,10 +581,9 @@ insert_text_inner :: proc(s: ^Session, payload: string, repl: Range) -> Error {
 
 // Keeps visible bytes and selection, ends the composition. Idle is a no-op.
 unmark :: proc(s: ^Session) -> Error {
+	marked := s != nil && s.has_mark
 	err := unmark_inner(s)
-	if s != nil {
-		s.last = err
-	}
+	record_edit(s, marked, err)
 	return err
 }
 
@@ -595,6 +609,7 @@ unmark_inner :: proc(s: ^Session) -> Error {
 	s.has_mark = false
 	s.has_saved = false
 	s.saved = {}
+	s.generation += 1
 	notify(s, .Unmark, old_view)
 	snapshot_free(&old_saved, s.allocator)
 	return .None
@@ -602,10 +617,9 @@ unmark_inner :: proc(s: ^Session) -> Error {
 
 // Restores the original document and selection by move. Idle is a no-op.
 cancel :: proc(s: ^Session) -> Error {
+	marked := s != nil && s.has_mark
 	err := cancel_inner(s)
-	if s != nil {
-		s.last = err
-	}
+	record_edit(s, marked, err)
 	return err
 }
 
@@ -630,6 +644,7 @@ cancel_inner :: proc(s: ^Session) -> Error {
 	s.saved = {}
 	s.has_saved = false
 	s.has_mark = false
+	s.generation += 1
 	notify(s, .Cancel, old_view)
 	snapshot_free(&old_live, s.allocator)
 	return .None
@@ -673,16 +688,21 @@ has_marked_text :: proc(s: ^Session) -> bool {
 	return s != nil && s.inited && s.has_mark
 }
 
-// Borrowed bytes of a valid nonempty span.
+// Borrowed bytes of the nonempty intersection widened to scalar boundaries.
 substring :: proc(s: ^Session, r: Range) -> (str: string, actual: Range, ok: bool) {
-	if s == nil || !s.inited || is_missing(r) {
+	if s == nil || !s.inited || is_missing(r) || r.length == 0 {
 		return "", MISSING, false
 	}
-	lo, hi, rok := resolve_range(&s.live.table, r)
-	if !rok || lo == hi {
-		return "", MISSING, false
+	table := &s.live.table
+	total := uint(table.units[len(table.units) - 1])
+	if r.location >= total do return "", MISSING, false
+	end := r.location + min(r.length, total - r.location)
+	lo := text.table_utf16_to_byte(table, int(r.location))
+	hi := text.table_utf16_to_byte(table, int(end))
+	if text.table_byte_to_utf16(table, hi) != int(end) {
+		hi = text.table_utf16_to_byte(table, int(end) + 1)
 	}
-	return string(s.live.bytes[lo:hi]), r, true
+	return string(s.live.bytes[lo:hi]), units_range(table, lo, hi), true
 }
 
 rect_valid :: proc(r: Rect) -> bool {

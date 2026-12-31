@@ -422,10 +422,11 @@ test_surrogate_interior_is_rejected_everywhere :: proc(t: ^testing.T) {
 	testing.expect_value(t, insert_text(&s, "x", Range{1, 1}), Error.Invalid_Range)
 	testing.expect_value(t, mark_text(&s, "x", MISSING, Range{0, 2}), Error.Invalid_Range)
 	testing.expect_value(t, c.count, before)
-	_, _, ok := substring(&s, Range{2, 1})
-	testing.expect(t, !ok)
-	_, _, ok = substring(&s, Range{1, 1})
-	testing.expect(t, !ok)
+	for request in ([2]Range{{2, 1}, {1, 1}}) {
+		value, actual, ok := substring(&s, request)
+		testing.expect(t, ok && value == "😀" && actual == Range{1, 2})
+	}
+	ok: bool
 	_, _, ok = first_rect(&s, Range{2, 0})
 	testing.expect(t, !ok)
 
@@ -456,8 +457,12 @@ test_substring_limits :: proc(t: ^testing.T) {
 	str, _, ok = substring(&s, Range{3, 1})
 	testing.expect(t, ok)
 	testing.expect_value(t, str, "b")
-	// Empty spans, end caret, one past the end and wrapping fail.
-	for r in ([?]Range{{0, 0}, {4, 0}, {4, 1}, {5, 0}, {0, 5}, {1, max(uint)}, {max(uint), 0}, MISSING}) {
+	str, actual, ok = substring(&s, Range{0, 5})
+	testing.expect(t, ok && str == "a😀b" && actual == Range{0, 4})
+	str, actual, ok = substring(&s, Range{1, max(uint)})
+	testing.expect(t, ok && str == "😀b" && actual == Range{1, 3})
+	// Empty spans and starts at or past the end fail.
+	for r in ([?]Range{{0, 0}, {4, 0}, {4, 1}, {5, 0}, {max(uint), 0}, MISSING}) {
 		_, a2, ok2 := substring(&s, r)
 		testing.expectf(t, !ok2, "range %v must fail", r)
 		testing.expect_value(t, a2, MISSING)

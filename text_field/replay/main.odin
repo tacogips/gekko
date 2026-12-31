@@ -238,6 +238,7 @@ apply :: proc(row: q.Record) {
 		send_text(CHARS[token], false)
 		g.holds = 0
 	case "escape":
+		g.holds = 0
 		intrinsics.objc_send(nil, g.view, "cancelOperation:", (^NS.Object)(nil))
 	case:
 		fail("unknown action %q", g.op)

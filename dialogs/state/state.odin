@@ -182,3 +182,8 @@ release :: proc(m: ^Machine, token: u64) {
 		m.result, m.index, m.has_path = .Unavailable, -1, false
 	}
 }
+
+// An inactive accessory process must ask to bring its modal window forward.
+wants_activation :: proc(accessory, active: bool) -> bool {
+	return accessory && !active
+}

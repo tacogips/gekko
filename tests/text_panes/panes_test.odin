@@ -110,6 +110,22 @@ discard_cannot_edit :: proc(t: ^testing.T) {
 }
 
 @(test)
+resolve_cannot_edit :: proc(t: ^testing.T) {
+	pool := test_pool()
+	defer pool->drain()
+	r: rig.Rig
+	rig.init(&r)
+	defer rig.destroy(&r)
+	a, b := marked_pair(t, &r, .Commit)
+	a.on_signal = proc(e: ^rig.Editor, signal: rig.Signal) {
+		if signal == .Resolve do rig.send(e.view, "x")
+	}
+	take_focus(t, &r, b.id)
+	testing.expect(t, doc(a).text == "abに" && !doc(a).has_mark && a.discards == 1,
+		"a native edit inside resolve changes no document")
+}
+
+@(test)
 refused_commit_cancels :: proc(t: ^testing.T) {
 	pool := test_pool()
 	defer pool->drain()
@@ -595,11 +611,12 @@ busy_retirement_only_retries_detach :: proc(t: ^testing.T) {
 	testing.expect(t, !done && close_err == .None && state.calls == 1)
 	testing.expect(t, ime.bound_session(rawptr(old)) == &state.session)
 	testing.expect_value(t, panes.group_destroy(&r.group), panes.Error.Busy)
-	testing.expect(t, intrinsics.objc_send(NS._NSRange, old, "selectedRange").location == NS.UInteger(ime.NOT_FOUND))
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, old, "selectedRange"), NS._NSRange{})
 	testing.expect(t, state.calls == 1)
 	state.session.busy -= 1
 	panes.service(&r.group)
 	testing.expect(t, ime.bound_session(rawptr(old)) == nil && state.calls == 1)
+	testing.expect_value(t, intrinsics.objc_send(NS._NSRange, old, "selectedRange"), NS._NSRange{NS.UInteger(ime.NOT_FOUND), 0})
 	testing.expect_value(t, panes.group_destroy(&r.group), panes.Error.None)
 }
 
