@@ -64,6 +64,10 @@ Config :: struct {
 	// Off by default. Records a failed final fence at renderer release as .Gpu, so the Result of the
 	// run reports it. An earlier failure and its diagnostic are kept.
 	report_release_failure: bool,
+	// Optional minimum content size in logical points; 0 leaves the axis unconstrained.
+	// Finite, non-negative, and at most width/height when set.
+	min_width:  f64,
+	min_height: f64,
 }
 
 Native :: struct {

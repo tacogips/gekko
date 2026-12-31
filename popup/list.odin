@@ -5,7 +5,7 @@ import "core:math"
 
 List :: struct {count, cursor: int, scroll: f64} // cursor -1: none
 List_Spec :: struct {row_height, pad: f64, wrap: bool} // pad: free space above and below the rows
-Move :: enum u8 {Up, Down, Home, End}
+Move :: enum u8 {Up, Down, Home, End, Page_Up, Page_Down}
 
 list_reset :: proc "contextless" (l: ^List, count: int, cursor := 0) {
 	n := max(count, 0)
@@ -58,12 +58,23 @@ list_scan :: proc "contextless" (l: List, disabled: []bool, from, step: int) -> 
 	return -1
 }
 
+@(private)
+list_page :: proc "contextless" (s: List_Spec, box: Rect, count: int) -> int {
+	interior := box.h - 2 * s.pad
+	if !(s.row_height > 0 && interior > 0 && in_limit(interior)) {return 1}
+	n := math.floor(interior / s.row_height + EPS)
+	if !(n >= 1) {return 1}
+	if n >= f64(count) {return max(count, 1)}
+	return int(n)
+}
+
 list_move :: proc "contextless" (l: ^List, s: List_Spec, box: Rect, disabled: []bool, m: Move) -> (changed: bool) {
 	old := l^
 	first := list_scan(l^, disabled, 0, 1)
 	last := list_scan(l^, disabled, l.count - 1, -1)
 	if first < 0 {return false}
 	at := l.cursor
+	scroll_step := f64(0)
 	switch m {
 	case .Home:
 		at = first
@@ -87,8 +98,35 @@ list_move :: proc "contextless" (l: ^List, s: List_Spec, box: Rect, disabled: []
 			}
 			at = n
 		}
+	case .Page_Up, .Page_Down:
+		down := m == .Page_Down
+		page := list_page(s, box, l.count)
+		if at >= l.count {
+			at = last
+		} else if at < 0 {
+			at = first if down else last
+		} else if down {
+			if at >= last {
+				at = last
+			} else {
+				target := last if page >= last - at else at + page
+				at = list_scan(l^, disabled, target, 1)
+				scroll_step = f64(page) * s.row_height
+			}
+		} else {
+			if at <= first {
+				at = first
+			} else {
+				target := first if page >= at - first else at - page
+				at = list_scan(l^, disabled, target, -1)
+				scroll_step = -f64(page) * s.row_height
+			}
+		}
 	}
 	l.cursor = at
+	if scroll_step != 0 && s.row_height > 0 && in_limit(scroll_step) {
+		l.scroll += scroll_step
+	}
 	interior, row_top := box.h - 2 * s.pad, f64(at) * s.row_height
 	if row_top + s.row_height > l.scroll + interior {l.scroll = row_top + s.row_height - interior}
 	if row_top < l.scroll {l.scroll = row_top}
