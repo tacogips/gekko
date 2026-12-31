@@ -76,7 +76,7 @@ NO_IMPORTS = ("window/frame_clock.odin", "window/reduce_motion.odin")
 PRODUCTION = NO_IMPORTS + ("window/frame_clock_darwin.odin", "window/reduce_motion_darwin.odin")
 NATIVE_COPY = ("window", "metal", "gpu", "tests")
 SUFFIXES = (".odin", ".metal", ".py")
-PINNED = ("window", "metal", "gpu", "tests/motion")
+PINNED = ("window", "metal", "gpu", "tests/motion", "tests/screen_diagnostics")
 SKIP_MOVE = "SKIP move: one display"
 
 

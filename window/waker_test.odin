@@ -158,20 +158,23 @@ waker_owner_refusals_coalescing_and_release :: proc(t: ^testing.T) {
 
 WAKER_ROUNDS :: 1000
 WAKER_BURST :: 100_000
+// Hang guard: 88 runs took 23–523 ms, and one burst exceeded 1 s during eleven parallel check tasks.
+WAKER_BURST_BOUND :: 30 * time.Second
 
 @(private = "file")
 Waker_Native :: struct {
 	waker:     Waker,
 	go_:       sync.Sema,
-	signalled: time.Tick, // written by the signaller before its signal
+	signalled: time.Tick, // published by sent before the wake
+	sent:      bool, // atomic
 	calls:     int, // main thread
+	called_at: time.Tick, // main thread
 	burst_sent: bool, // atomic
 	stop:       bool, // atomic: a round failed, so the signaller leaves
 }
 
 @(private = "file")
-waker_run_until :: proc(n: ^Waker_Native, calls: int, bound: time.Duration) -> bool {
-	start := time.tick_now()
+waker_run_until :: proc(n: ^Waker_Native, calls: int, start: time.Tick, bound: time.Duration) -> bool {
 	for n.calls < calls {
 		left := bound - time.tick_since(start)
 		if left <= 0 {return false}
@@ -184,9 +187,15 @@ waker_run_until :: proc(n: ^Waker_Native, calls: int, bound: time.Duration) -> b
 // that the runner calls the test on the main thread.
 @(test)
 waker_native_delivers_across_threads :: proc(t: ^testing.T) {
-	n := new(Waker_Native)
+	n, alloc_err := new(Waker_Native)
+	if !testing.expect_value(t, alloc_err, nil) {return}
 	defer free(n)
-	call :: proc(k: ^Waker, user: rawptr) {(^Waker_Native)(user).calls += 1}
+	call :: proc(k: ^Waker, user: rawptr) {
+		// lifetime: the test owns state until the waker is released.
+		state := (^Waker_Native)(user)
+		state.calls += 1
+		state.called_at = time.tick_now()
+	}
 	if !testing.expect_value(t, waker_start(&n.waker, call, n), Waker_Error.None) {return}
 	defer waker_release(&n.waker)
 
@@ -201,6 +210,7 @@ waker_native_delivers_across_threads :: proc(t: ^testing.T) {
 				intrinsics.cpu_relax()
 			}
 			n.signalled = time.tick_now()
+			intrinsics.atomic_store_explicit(&n.sent, true, .Release)
 			waker_signal(&n.waker)
 		}
 	})
@@ -208,9 +218,19 @@ waker_native_delivers_across_threads :: proc(t: ^testing.T) {
 	latency: [WAKER_ROUNDS]time.Duration
 	delivered := 0
 	for round in 0 ..< WAKER_ROUNDS {
+		intrinsics.atomic_store(&n.sent, false)
+		posted := time.tick_now()
 		sync.sema_post(&n.go_)
-		if !waker_run_until(n, round + 1, time.Second) {break}
-		latency[round] = time.tick_since(n.signalled)
+		// One run, ended only by the delivery or the bound: a slice that ends earlier would
+		// serve the source on the next entry and hide a missing wake.
+		got := waker_run_until(n, round + 1, posted, 2 * time.Second)
+		sent := intrinsics.atomic_load_explicit(&n.sent, .Acquire)
+		if !testing.expectf(t, sent && time.tick_diff(posted, n.signalled) <= time.Second,
+			"round %d: signaller missed its deadline", round + 1) {break}
+		elapsed := time.tick_diff(n.signalled, n.called_at) if got else max(time.Duration)
+		if !testing.expectf(t, elapsed <= time.Second,
+			"round %d: no delivery within one second of signal", round + 1) {break}
+		latency[round] = elapsed
 		delivered += 1
 	}
 	if delivered < WAKER_ROUNDS {
@@ -233,16 +253,22 @@ waker_native_delivers_across_threads :: proc(t: ^testing.T) {
 		intrinsics.atomic_store(&n.burst_sent, true)
 	})
 	if !testing.expect(t, burst != nil) {return}
-	for !intrinsics.atomic_load(&n.burst_sent) {
+	burst_start := time.tick_now()
+	for !intrinsics.atomic_load(&n.burst_sent) && time.tick_since(burst_start) < WAKER_BURST_BOUND {
 		CF.RunLoopRunInMode(CF.kRunLoopDefaultMode, 0.001, true)
 	}
+	burst_duration := time.tick_since(burst_start)
+	finished := intrinsics.atomic_load(&n.burst_sent)
 	thread.destroy(burst)
+	if !testing.expectf(t, finished, "signaller did not finish the burst within %v (waited %v)",
+		WAKER_BURST_BOUND, burst_duration) {return}
 	CF.RunLoopRunInMode(CF.kRunLoopDefaultMode, 0.05, false)
 	testing.expect(t, n.calls >= 1 && n.calls <= WAKER_BURST)
 	testing.expect(t, !waker_poll(&n.waker), "the burst left a signal undelivered")
+	log.infof("waker burst of %d signals: %v, %d calls", WAKER_BURST, burst_duration, n.calls)
 	seen := n.calls
 	waker_signal(&n.waker)
-	testing.expect(t, waker_run_until(n, seen + 1, time.Second), "no delivery after the burst")
+	testing.expect(t, waker_run_until(n, seen + 1, time.tick_now(), time.Second), "no delivery after the burst")
 
 	// (c) Nothing is delivered after the release, also not a signal that was pending.
 	waker_signal(&n.waker)

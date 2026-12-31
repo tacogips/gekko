@@ -10,7 +10,9 @@ import "base:runtime"
 import "core:fmt"
 import "core:time"
 import "../../../window"
+import screen "../../screen_diagnostics"
 import NS "core:sys/darwin/Foundation"
+import AK "vendor:darwin/AppKit"
 
 Id :: ^NS.Object
 
@@ -133,6 +135,8 @@ reached :: proc(a: ^App, done: bool, what: string, args: ..any) -> bool {
 	if done {return true}
 	if waited(a) >= WAIT_TURNS {
 		expect(a, false, what, ..args)
+		fmt.printfln("visibility=%v frame_clock_phase=%v", window.current_visibility(a.w), window.frame_clock_phase(a.w))
+		screen.report_cover(window.native_window(a.w), screen.screen_locked())
 		close_now(a)
 	}
 	return false
@@ -143,7 +147,7 @@ frames_turn :: proc(a: ^App) {
 	s := &a.script
 	switch s.step {
 	case 0:
-		if s.turn < 10 {return}
+		if !reached(a, window.current_visibility(a.w) == .Visible, "window did not become visible before starting the frame clock") {return}
 		s.keep = true
 		s.started_at = time.tick_now()
 		start_clock(a)
@@ -394,6 +398,11 @@ turn :: proc "c" (user: rawptr, _: ^NS.Timer) {
 script_start :: proc(a: ^App) -> bool {
 	if a.script.name == "" {return true}
 	expect(a, !window.frame_clock_start(a.w), "a start inside init was accepted")
+	if a.script.name == "frames" {
+		win := window.native_window(a.w)
+		if win == nil {return false}
+		win->setLevel(AK.FloatingWindowLevel)
+	}
 	// Away from the origin, where the windows of other checks open.
 	intrinsics.objc_send(nil, native(a), "setFrameOrigin:", NS.Point{400, 400})
 	block := NS.Block_createGlobalWithParam(a, turn)

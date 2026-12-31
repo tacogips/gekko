@@ -113,5 +113,7 @@ timeout_minutes = 180
 reads = ["."]
 
 # raven verify <path> reads raven.json and the models it names.
+[tasks."verify:scene"]
+reads = ["."]
 [tasks."verify:triangles"]
 reads = ["."]
