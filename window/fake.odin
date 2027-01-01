@@ -33,6 +33,9 @@ Fake_Op :: enum u8 {
 	Terminate,
 	Clock_On,
 	Clock_Off,
+	Set_Policy,
+	Activate,
+	Toggle_Full_Screen,
 }
 
 Ledger_Entry :: struct {
@@ -46,6 +49,10 @@ Fake :: struct {
 	counts:          [Fake_Op]int,
 	// Scripted behavior.
 	preflight_fail:  Failure,
+	policy:          Policy,
+	active:          bool,
+	refuse_policy:   bool,
+	activation:      Activation,
 	fail_acquire:    bool,
 	fail_slot:       Slot,
 	fail_prepare:    bool,
@@ -93,6 +100,9 @@ Fake :: struct {
 	fail_clock:      bool,
 	clock_id:        int, // the live frame source, zero for none
 	clock_ids:       int, // sources made so far
+	full_screen_facts: Full_Screen_Facts,
+	full_screen_samples: int,
+	toggle_script:   proc(w: ^Window, f: ^Fake),
 	user:            rawptr, // free for the test or replay driver
 }
 
@@ -104,6 +114,7 @@ fake_init :: proc(f: ^Fake) {
 	f.decision = .Draw
 	f.material_supported = true
 	f.visible = true
+	f.full_screen_facts.can = true
 	f.b = fake_backend(f)
 }
 
@@ -221,6 +232,7 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		run_loop = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)
 			fake_note(f, .Run_Loop)
+			activation_turn(b, w.config.activate && !w.stopped && !w.config.nonactivating)
 			if f.loop_script != nil {
 				f.loop_script(w, f)
 			}
@@ -296,6 +308,20 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		reduce_motion = proc(b: ^Backend, w: ^Window) -> bool {
 			return fake_of(b).reduced_motion
 		},
+		full_screen = proc(b: ^Backend, w: ^Window) -> Full_Screen_Facts {
+			// lifetime: the fake owner outlives its backend.
+			f := fake_of(b)
+			f.full_screen_samples += 1
+			return f.full_screen_facts
+		},
+		toggle_full_screen = proc(b: ^Backend, w: ^Window) {
+			// lifetime: the fake owner outlives its backend and its synchronous script.
+			f := fake_of(b)
+			fake_note(f, .Toggle_Full_Screen)
+			if f.toggle_script != nil {
+				f.toggle_script(w, f)
+			}
+		},
 		terminate = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)
 			fake_note(f, .Terminate)
@@ -343,4 +369,17 @@ fake_complete :: proc(w: ^Window, ok: bool) {
 // reaches nobody, even if a newer one exists. True if the host heard a tick.
 fake_frame :: proc(w: ^Window, f: ^Fake, id: int, now_us, interval_us: i64) -> bool {
 	return id != 0 && id == f.clock_id && window_frame_tick(w, now_us, interval_us)
+}
+
+// lifetime: f owns both its backend and the state shared by successive fake runs.
+fake_activation :: proc(f: ^Fake) {
+	f.b.activation = &f.activation
+	f.b.policy = proc(b: ^Backend) -> Policy {return fake_of(b).policy}
+	f.b.set_policy = proc(b: ^Backend, policy: Policy) {
+		f := fake_of(b)
+		fake_note(f, .Set_Policy)
+		if !f.refuse_policy do f.policy = policy
+	}
+	f.b.app_state = proc(b: ^Backend) -> (bool, bool) {return true, fake_of(b).active}
+	f.b.activate = proc(b: ^Backend) {fake_note(fake_of(b), .Activate)}
 }

@@ -8,7 +8,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from support import PYTHON, RUNNER, Case, alive, kill, wait_for
+from support import toml, PYTHON, RUNNER, Case, alive, kill, wait_for
 
 sys.path.insert(0, str(RUNNER.parent))
 
@@ -219,7 +219,8 @@ class Supervisor(Case):
                 "time.sleep(300 if not os.path.exists(sys.argv[2]) else 0);c.kill()")
         long = f"exec {PYTHON} -c \"{code}\" '{self.out}/pids' '{self.out}/again'"
         repo = self.repo({"long": ([long], []), "after": ([self.mark("after")], ["long"]),
-                          "free": ([self.mark("free")], [])}, suite=["long", "after", "free"])
+                          "free": ([self.mark("free")], [])}, suite=["long", "after", "free"],
+                         config=f'[outside]\nkeyed = [{toml(str(self.out / "again"))}]\n')
         runner = self.start(repo, "--jobs", "1")
         wait_for(lambda: (self.out / "pids").exists() and len((self.out / "pids").read_text().split()) == 3,
                  what="the task to start")

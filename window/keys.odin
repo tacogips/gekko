@@ -3,6 +3,7 @@ package window
 // macOS virtual key codes, named after Apple's kVK_ constants (HIToolbox/Events.h). They
 // compare with Key.key_code and with any integer type. A code names the *position* of a key:
 // KEY_A is where A sits on an ANSI keyboard, not the letter the active layout types.
+// For Command shortcuts based on a character, use ime.command_key(Key.event).
 // KEY_DELETE is Backspace; KEY_FORWARD_DELETE is the other one.
 
 KEY_A :: 0x00

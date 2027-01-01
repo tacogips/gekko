@@ -99,7 +99,7 @@ edit_command :: proc(selector: string) -> (Edit_Command, bool) {
 	return {}, false
 }
 
-// chars is charactersIgnoringModifiers. Command must be held; Option or Control gives false.
+// chars is the character of command_key. Command must be held; Option or Control gives false.
 edit_shortcut :: proc(chars: string, shift, option, control: bool) -> (Edit_Command, bool) {
 	if option || control || len(chars) != 1 {
 		return {}, false

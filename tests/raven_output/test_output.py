@@ -22,13 +22,13 @@ REPLAY_CASES = ("dialogs", "file_sheet", "unattended_window")
 PARSERS = ("atlas/check.py", "layout/check.py", "quad_store/check.py", "surface/check.py",
            "projected/controls.py", "window/backdrop/controls.py")
 LEGACY_DIRECTORY = ".raven"
-LEGACY_REFERENCE = re.compile(re.escape(LEGACY_DIRECTORY) + r"(?!\w)")
+LEGACY_REFERENCE = re.compile(r"(?<![\w)\]])" + re.escape(LEGACY_DIRECTORY) + r"(?!\w)")  # a directory, not an attribute such as ctx.raven
 RETIRED_HELPER = re.compile(r"\b(?:build_paths\.py|run_dir\.py|audit_axioms\.py)\b")
 ALLOWED_LEGACY_LINES = {
     "tests/check_runner/test_inputs.py": 10,  # Exercise legacy link compatibility and direct output.
-    "scripts/check_runner.py": 1,  # Admit existing legacy links to the sandbox.
+    "scripts/check_runner.py": 4,  # Skips, denies or follows an existing legacy link.
+    "tests/check_runner/test_reuse.py": 1,  # Fixture with a legacy directory.
     ".agents/odin-safety/check.py": 1,  # Directory exclusion.
-    ".agents/skills/odin-package-design/scripts/deps.py": 1,  # Submodule section name.
     "atlas/check.py": 1,  # Closure exclusion.
     "gputest/check.py": 1,  # Staging exclusion.
     "layout/check.py": 1,  # Closure exclusion.

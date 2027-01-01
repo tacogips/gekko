@@ -61,7 +61,7 @@ TESTS = {
 # against the changed window package, so everything that imports it is copied too.
 NATIVE_COPY = ("window", "metal", "gpu", "popup", "shapes", "accessibility", "tests")
 SUFFIXES = (".odin", ".metal", ".py", ".lean", ".qnt")
-PINNED = ("ui", "shapes", "window", "accessibility", "gputest", "popup", "gpu", "metal", "tests/draw_helpers")
+PINNED = ("ui", "shapes", "window", "accessibility", "gputest", "popup", "gpu", "metal", "tests/draw_helpers", "tests/screen_diagnostics")
 
 
 class Gate(Exception):

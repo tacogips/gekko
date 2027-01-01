@@ -1,6 +1,7 @@
 {
   "version": 1,
   "models": {
+    "ime/discard.qnt": {"verify": ["safe"], "refute": ["noDeferred", "noTold", "noRefusedEnd"], "traces": 1000},
     "ime/multiline.qnt": {"verify": ["safe"], "traces": 1000},
     "layout/directed.qnt": {"verify": ["safe"]},
     "pasteboard/pasteboard.qnt": {"verify": ["safe"]},
@@ -8,8 +9,10 @@
     "projected/lifetime.qnt": {"traces": 1000},
     "region_blur/lifetime.qnt": {"traces": 1000},
     "tests/accessibility/Press.qnt": {"verify": ["safe"]},
+    "tests/check_runner/reuse.qnt": {"verify": ["safe"], "refute": ["neverReused", "neverRefused"]},
     "tests/check_runner/locks.qnt": {"verify": ["safe", "progress"]},
     "tests/close_request/close.qnt": {"traces": 1000},
+    "tests/full_screen/full_screen.qnt": {"verify": ["safe"], "refute": ["noToggle", "noExpiry", "noKeptFailure", "noStopInMotion"], "traces": 1000},
     "text/boundaries/boundary.qnt": {"traces": 1000},
     "text/sweep/sweep.qnt": {"verify": ["safe"], "traces": 1000},
     "text_field/slot.qnt": {"traces": 1000},
@@ -22,8 +25,10 @@
   },
   "replays": {
     "gputest/replay": {"inputs": []},
-    "ime/replay": {"inputs": []},
+    "ime/replay": {"inputs": [], "models": ["ime/composition.qnt"]},
+    "ime/discard_replay": {"inputs": [], "models": ["ime/discard.qnt"]},
     "tests/close_request/replay": {"inputs": []},
+    "tests/full_screen/replay": {"inputs": [], "models": ["tests/full_screen/full_screen.qnt"], "flags": ["-define:FULL_SCREEN_TICKS=3"]},
     "tests/dialogs/replay": {"inputs": []},
     "tests/file_sheet/replay": {"inputs": []},
     "text/boundaries/replay": {"inputs": []},

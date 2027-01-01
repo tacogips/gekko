@@ -13,6 +13,7 @@ import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import ime "../../ime"
 import tf "../../text_field"
+import events "../command_keys/events"
 
 Rig :: struct {
 	view, window:  ^NS.Object,
@@ -258,15 +259,23 @@ action :: proc(r: ^Rig, name: string) {
 	intrinsics.objc_send(nil, r.view, "performSelector:withObject:", ObjC.sel_registerName(cname), (^NS.Object)(nil))
 }
 
-// One performKeyEquivalent:, Command by default.
-equivalent :: proc(r: ^Rig, chars: string, code: u16, flags := NS.UInteger(1 << 20)) -> bool {
-	s := ns_string(chars)
-	defer (^NS.Object)(s)->release()
-	event := intrinsics.objc_send(^NS.Object, class_object("NSEvent"),
-		"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-		NS.UInteger(10), NS.Point{}, flags, f64(0), NS.Integer(0), (^NS.Object)(nil),
-		(^NS.Object)(s), (^NS.Object)(s), NS.BOOL(false), u16(code))
-	return bool(intrinsics.objc_send(NS.BOOL, r.view, "performKeyEquivalent:", event))
+// One performKeyEquivalent:, Command by default, on a layout with one character for the key.
+equivalent :: proc(r: ^Rig, chars: string, code: u16, flags := events.COMMAND) -> bool {
+	return equivalent_on(r, chars, chars, code, flags)
+}
+
+// One performKeyEquivalent: whose plain and Command characters are chosen apart.
+equivalent_on :: proc(r: ^Rig, plain, command: string, code: u16, flags := events.COMMAND) -> bool {
+	p, c := ns_string(plain), ns_string(command)
+	defer {
+		(^NS.Object)(p)->release()
+		(^NS.Object)(c)->release()
+	}
+	a := events.Answers{type = events.DOWN, flags = flags, code = code, plain = p, command = c}
+	// lifetime: this call owns a, p and c until the chosen event is disposed.
+	e := events.event(&a)
+	defer events.dispose(e)
+	return bool(intrinsics.objc_send(NS.BOOL, r.view, "performKeyEquivalent:", e))
 }
 
 // One keyDown: whose interpretation runs `script`.

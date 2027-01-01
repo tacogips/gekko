@@ -768,4 +768,93 @@ example : lookup [(1, 1), (4, 2), (1, 1)] 4 = some 3 := by first | rfl | decide
 example : lookup [(1, 1), (4, 2), (1, 1)] 2 = none := by first | rfl | decide
 example : lookup [(1, 1), (4, 2), (1, 1)] 5 = none := by first | rfl | decide
 
+/-! ### Query clipping to scalar boundaries -/
+
+def clipEnd (loc len total : Nat) : Nat := loc + min len (total - loc)
+
+theorem clipEnd_le (loc len total : Nat) (h : loc ≤ total) :
+    clipEnd loc len total ≤ total := by
+  have := Nat.min_le_right len (total - loc)
+  unfold clipEnd
+  omega
+
+theorem clipEnd_no_wrap (loc len total limit : Nat) (h : loc ≤ total) (ht : total ≤ limit) :
+    clipEnd loc len total ≤ limit :=
+  Nat.le_trans (clipEnd_le loc len total h) ht
+
+def clipLo (ws : Widths) (u : Nat) : Nat := rU ws u
+def clipHi (ws : Widths) (u : Nat) : Nat :=
+  if U ws (rU ws u) = u then rU ws u else rU ws u + 1
+
+private theorem floor_bounds (ws : Widths) (v : Nat) (h : Valid ws) :
+    U ws (rU ws v) ≤ v ∧
+    (rU ws v < ws.length → v < U ws (rU ws v + 1) ∧ U ws (rU ws v + 1) ≤ U ws (rU ws v) + 2) := by
+  induction ws generalizing v with
+  | nil => simp [U, rU, rank, pre]
+  | cons x xs ih =>
+    have hx := h x (by simp)
+    have hw : x.2 ≤ 2 := by
+      rcases hx with e | e | e | e <;> subst x <;> decide
+    have ht : Valid xs := fun p hp => h p (by simp [hp])
+    by_cases fits : x.2 ≤ v
+    · have tail := ih (v - x.2) ht
+      simp only [rU, rank, fits, ite_true, U, pre, List.length_cons, Nat.add_comm 1] at tail ⊢
+      refine ⟨by omega, ?_⟩
+      intro internal
+      have bounds := tail.2 (by omega)
+      omega
+    · simp [rU, rank, fits, U, pre]
+      omega
+
+private theorem ceiling_bounds (ws : Widths) (v : Nat) (h : Valid ws)
+    (hv : v ≤ U ws ws.length) :
+    clipHi ws v ≤ ws.length ∧ v ≤ U ws (clipHi ws v) ∧ U ws (clipHi ws v) ≤ v + 1 := by
+  unfold clipHi
+  split
+  · next eq => exact ⟨rU_le ws v, by omega, by omega⟩
+  · next ne =>
+      have le := rU_le ws v
+      have bounds := floor_bounds ws v h
+      have lt : rU ws v < ws.length := by
+        apply Classical.byContradiction
+        intro ge
+        have eq : rU ws v = ws.length := by omega
+        rw [eq] at ne bounds
+        omega
+      have near := bounds.2 lt
+      exact ⟨by omega, by omega, by omega⟩
+
+theorem clip_contains (ws : Widths) (loc e : Nat) (h : Valid ws)
+    (he : e ≤ U ws ws.length) :
+    U ws (clipLo ws loc) ≤ loc ∧ e ≤ U ws (clipHi ws e) :=
+  ⟨(floor_bounds ws loc h).1, (ceiling_bounds ws e h he).2.1⟩
+
+theorem clip_bounded (ws : Widths) (loc e : Nat) (h : Valid ws)
+    (hle : loc < e) (he : e ≤ U ws ws.length) :
+    clipLo ws loc < clipHi ws e ∧ clipHi ws e ≤ ws.length := by
+  have ends := clip_contains ws loc e h he
+  refine ⟨?_, (ceiling_bounds ws e h he).1⟩
+  apply Classical.byContradiction
+  intro ge
+  have := U_mono ws (clipHi ws e) (clipLo ws loc) (by omega)
+  omega
+
+theorem clip_tight (ws : Widths) (loc e : Nat) (h : Valid ws)
+    (hle : loc < e) (he : e ≤ U ws ws.length) :
+    loc ≤ U ws (clipLo ws loc) + 1 ∧ U ws (clipHi ws e) ≤ e + 1 := by
+  have bounds := clip_bounded ws loc e h hle he
+  have near := (floor_bounds ws loc h).2 (show rU ws loc < ws.length from by
+    unfold clipLo at bounds
+    omega)
+  exact ⟨by unfold clipLo; omega, (ceiling_bounds ws e h he).2.2⟩
+
+theorem clip_exact (ws : Widths) (loc e i j : Nat) (h : Valid ws)
+    (hl : lookup ws loc = some i) (hr : lookup ws e = some j) :
+    clipLo ws loc = i ∧ clipHi ws e = j := by
+  obtain ⟨ri, ui⟩ := lookup_sound ws loc i hl
+  obtain ⟨rj, uj⟩ := lookup_sound ws e j hr
+  have il : rU ws loc = i := by rw [← ui, rU_U ws h i ri]
+  have ir : rU ws e = j := by rw [← uj, rU_U ws h j rj]
+  exact ⟨il, by simp [clipHi, ir, uj]⟩
+
 end Gekko.Ime

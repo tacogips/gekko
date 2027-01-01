@@ -9,6 +9,9 @@ import time
 import fault_controls
 
 ROOT = Path(__file__).resolve().parents[1]
+# The external replay imports the test-only observation API. Exercise
+# the hook bodies here as well as the ordinary surface package.
+PACKAGE_DEFINES = {Path("surface/replay"): ("-define:SURFACE_TEST_HOOKS=true",)}
 ANCHOR = fault_controls.Anchor(
     "capture-phase-plain-read", "window/fake.odin", "Capture_Phase(sync.atomic_load(&w.capture.phase))"
 )
@@ -23,14 +26,9 @@ def files(*patterns):
                    if name and not name.startswith("vendor/") and (ROOT / name).is_file()})
 
 
-def check(root, package, atomic=True):
-    command = ["odin", "check", str(package), "-no-entry-point"]
-    # The external replay imports the test-only observation API. Exercise
-    # the hook bodies here as well as the ordinary surface package above.
-    if package == Path("surface/replay"):
-        command.append("-define:SURFACE_TEST_HOOKS=true")
-    if atomic:
-        command.append("-vet-atomic-access")
+def check(root, package):
+    command = ["odin", "check", str(package), "-no-entry-point", "-vet-atomic-access",
+               *PACKAGE_DEFINES.get(Path(package), ())]
     return subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
 
@@ -55,21 +53,17 @@ def main():
     start = time.monotonic()
     packages = sorted({source.parent for source in files("*.odin") if
                        re.search(r"\batomic_[a-z0-9_]+\s*\(", (ROOT / source).read_text())})
-    passed = skipped = 0
+    passed = 0
     failed = False
     for package in packages:
         result = check(ROOT, package)
         if result.returncode == 0:
             passed += 1
-        elif (plain := check(ROOT, package, atomic=False)).returncode:
-            skipped += 1
-            print(f"SKIP {package}: plain odin check exited {plain.returncode}")
-            print(plain.stdout, end="")
         else:
             failed = True
             print(f"FAIL {package}: atomic check exited {result.returncode}")
             print(result.stdout, end="")
-    print(f"Atomic access: {passed} passed, {skipped} skipped, {time.monotonic() - start:.2f}s")
+    print(f"Atomic access: {passed} passed, 0 skipped, {time.monotonic() - start:.2f}s")
     if failed:
         return 1
     fault_controls.gate("verify:safety", passed, [ANCHOR], control)

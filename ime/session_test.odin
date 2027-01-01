@@ -374,11 +374,11 @@ test_invalid_ranges_reject_without_effect :: proc(t: ^testing.T) {
 	// NSNotFound ignores the length, so {NOT_FOUND, 99} is the missing range.
 	testing.expect_value(t, insert_text(&s, "X", Range{NOT_FOUND, 99}), Error.None)
 	expect_doc(t, &s, "aXb", 2, 2)
-	// Query ranges that are missing or invalid fail.
+	// A missing range fails; an oversized proposal clips to the document.
 	_, _, ok := substring(&s, MISSING)
 	testing.expect(t, !ok)
-	_, _, ok = substring(&s, Range{0, 99})
-	testing.expect(t, !ok)
+	clipped, actual, found := substring(&s, Range{0, 99})
+	testing.expect(t, found && clipped == "aXb" && actual == Range{0, 3})
 }
 
 @(test)
@@ -702,8 +702,8 @@ test_substring_rect_and_hit :: proc(t: ^testing.T) {
 	testing.expect_value(t, act, Range{1, 2})
 	_, _, ok = substring(&s, Range{1, 0}) // empty span: nil
 	testing.expect(t, !ok)
-	_, _, ok = substring(&s, Range{2, 1}) // splits the pair
-	testing.expect(t, !ok)
+	str, act, ok = substring(&s, Range{2, 1})
+	testing.expect(t, ok && str == "😀" && act == Range{1, 2})
 
 	rec.rect = Rect{10, 20, 5, 12}
 	rec.actual_hi = 5

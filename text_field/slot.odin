@@ -94,7 +94,7 @@ view_available :: proc(s: ^Slot) -> bool {
 	return bound == nil || (s.active != nil && bound == &s.active.session)
 }
 
-// Resolve, detach, discard, attach, then report. `how` is never Unset when there is
+// Resolve, detach (which discards), attach, then report. `how` is never Unset when there is
 // an outgoing field.
 @(private)
 slot_swap :: proc(s: ^Slot, f: ^Field, how: Resolve) -> Error {
@@ -109,24 +109,22 @@ slot_swap :: proc(s: ^Slot, f: ^Field, how: Resolve) -> Error {
 	defer if reserved && f.slot == s {f.slot = nil}
 	old := s.active
 	change: Change
-	changed, was_composing := false, false
+	changed := false
 	if old != nil {
-		was_composing = composing(old)
 		old.in_use += 1
 		defer old.in_use -= 1
+		ime.discard_hold(&old.session)
 		c, ch, err := resolve_quiet(old, how)
 		if err != .None {
+			ime.discard_release(&old.session)
 			refuse(old, refusal_of(old, err))
 			return error_of(err)
 		}
 		change, changed = c, ch
 		history_seal(&old.history)
 		if ime.detach(s.view) != .None {
+			ime.discard_release(&old.session)
 			return .Busy
-		}
-		if was_composing {
-			// The view is unbound, so a late message from the input method does nothing.
-			ime.discard_marked_text(s.view)
 		}
 	}
 	if f != nil {

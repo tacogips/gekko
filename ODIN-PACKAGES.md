@@ -39,6 +39,9 @@ metal. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only
 import alone does not justify moving the rendering code.
 
+Use `ime.command_key` as the source for Command character decisions.
+A read of `charactersIgnoringModifiers` needs a `// plain key: <reason>` marker.
+
 The `text_panes` package owns native view identity, focus, composition
 handover and visible geometry for several editing areas. It uses the gate
 in `ime` and has no dependency on the window, UI, bridge, accessibility,

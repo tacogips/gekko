@@ -55,7 +55,9 @@ Use synchronous hooks `changed(user, kind, old, new)`, `command(user, sel) -> ha
 
 ### Native queries
 
-`selectedRange` and `markedRange` convert both byte endpoints with `table_byte_to_utf16` and subtract. Return missing for an absent mark or unavailable selection. `hasMarkedText` is exactly mark presence. `validAttributesForMarkedText` returns an empty NSArray. For `attributedSubstringForProposedRange:actualRange:` return a copied, unstyled NSAttributedString for a valid nonempty span, otherwise nil. Use explicit byte lengths to create NSString. Return objects at +0 under the caller's autorelease pool. Balance owned alloc/init objects and never drain returned objects in a local pool.
+Each native query checks selection and mark together from one document snapshot. A valid selection has a UTF-16 location, and `hasMarkedText` agrees with `markedRange`. A denied or invalid snapshot falls back to the last checked ranges, initially a caret at zero and an absent mark. A detached view reports missing ranges. Geometry and substring queries require a valid snapshot. Substrings intersect the proposal with the document and widen to whole scalars. `actualRange` reports the resulting UTF-16 span. Edit and rectangle ranges still require exact endpoints. `validAttributesForMarkedText` returns an empty NSArray. The substring is a copied, unstyled NSAttributedString created with explicit byte lengths and returned at +0 under the caller's autorelease pool.
+
+Host unmark and cancel, refusal of a native composition edit, and detaching with a mark or pending report arrange one `discardMarkedText` for the view's context. The outermost native message sends the report after key interpretation and before `settled`. An input-method commit, unmark or cancel sends no report of its own. A host that owns its document calls `composition_ended` when it ends a mark. `discard_hold` and `discard_release` let a host finish updating its state before notifying. A detach clears the binding before sending.
 
 `firstRectForCharacterRange:actualRange:` accepts a valid span including an end caret. The host supplies the first covered fragment or caret in AppKit screen points, using view-to-window and window-to-screen conversions for real layout. Require finite components, nonnegative sizes and an aligned actual prefix of the request, nonempty for nonempty requests. Return zero rect on failure. For both selectors initialize a nonnil out pointer to missing and overwrite on success with the actual UTF-16 range. `characterIndexForPoint:` rejects nonfinite screen points, missing handlers and invalid byte hits with NSNotFound, otherwise returns the exact unit offset.
 
@@ -119,6 +121,95 @@ A host that owns more than the session document routes native messages with `Rou
 `selectors.odin` (command names and shortcuts) and `ranges.odin` (UTF-16 and byte ranges)
 have no platform import, so editors with their own storage share them. `geometry.odin`
 converts between view and screen points and notifies the input context.
+
+## Command keys
+
+```odin
+command_key :: proc(event: rawptr) -> (key: rune, ok: bool)
+```
+
+On the main thread, pass a borrowed `NSEvent` from a key hook. AppKit retranslates
+its key code in the current keyboard layout with Command and the event's Shift.
+The caller checks the flags for Command, Shift or other modifiers. Control, Option,
+Caps Lock and Function are ignored by the translation.
+
+The result is one non-surrogate UTF-16 unit converted to lowercase, including
+non-ASCII letters. A missing event, another Objective-C object, an event other than
+key down or key up, a missing string, a string of another length or a lone surrogate
+returns `0, false`. The procedure makes no Odin allocations and releases AppKit's
+temporary string before returning.
+
+For example, a `window.Key` hook can route Command-S this way:
+
+```odin
+if .Command in k.modifiers && .Option not_in k.modifiers && .Control not_in k.modifiers {
+	key, ok := ime.command_key(k.event)
+	if ok && key == 's' {
+		// Dispatch Save or Save As according to k.modifiers.
+	}
+}
+```
+
+### What callers must know
+
+Measured with the layouts of this Mac and an ANSI keyboard type:
+
+| Layout | Plain Z V Q S 1 2 [ | `command_key` |
+| --- | --- | --- |
+| ABC | `z v q s 1 2 [` | `z v q s 1 2 [` |
+| Dvorak | `; k ' o 1 2 /` | `; k ' o 1 2 /` |
+| Dvorak - QWERTY Command | `; k ' o 1 2 /` | `z v q s 1 2 [` |
+| Russian | `я м й ы 1 2 х` | `z v q s 1 2 [` |
+| Greek | `ζ ω ; σ 1 2 [` | `z v q s 1 2 [` |
+| Kana | `つ ひ た と ぬ ふ ゛` | `z v q s 1 2 [` |
+
+- **Shift with digits and punctuation depends on the layout.** Shift-Command-/ is `/` on ABC and `?`
+  on Russian, Greek and Kana. A caller with such a shortcut accepts both. Letters are safe.
+- **French needs Shift for digits.** Command with the 2 key is `é`; with Shift it is `2`. This is why
+  Shift is applied.
+- **Keys without a letter** (arrows, Return, Escape, function keys) give control characters, for
+  example U+001C for Left. Use the key code for them.
+- **Made events are translated from their key code.** The characters given to
+  `keyEventWithType:…` or `CGEventKeyboardSetUnicodeString` are ignored. Consumer tests with a
+  letter and a wrong code will fail after the switch; give them the right code or a chosen event.
+- **A few layouts have no Latin letters under Command** (`USLinuxKana` gives kana). There is then no
+  Command-Z, as in AppKit's own menus built from Latin letters.
+
+### Control shortcuts
+
+There is no second mode. The function ignores Control, so Control-R gives `r` with Kana Typing too, and
+Control-`[` gives `[` on the ABC, Russian, Greek and Kana layouts above. A Control shortcut on a letter can use it.
+
+It does not say which control byte a terminal should send. Those differ: on German the key that gives
+Escape with Control is `ä` with Command, and on Polish, Croatian and Slovak QWERTY, Y and Z are exchanged. A
+caller that wants "Control-[ means Escape" on every layout compares `characters` with U+001B. A
+terminal keeps sending `characters`.
+
+## ASCII keys
+
+```odin
+ascii_key :: proc(event: rawptr) -> (key: rune, ok: bool)
+```
+
+Vim's normal mode, key labels and similar states take a key as a command although Command is not
+held. `charactersIgnoringModifiers` is then a kana under Kana Typing, and `command_key` gives the wrong
+letter for Dvorak - QWERTY Command. `ascii_key` translates the key code and Shift of the event in
+the layout macOS uses for ASCII input (`TISCopyCurrentASCIICapableKeyboardLayoutInputSource`).
+With an ASCII layout selected, that is this layout. With Kana Typing it is the ASCII layout used last.
+
+On the main thread, pass a borrowed `NSEvent` of a key down or key up. Command, Control, Option and
+Caps Lock are ignored. The result keeps its case, so Shift-G is `G`, and may be a letter such as `ö`.
+A dead key gives its own character, such as `^`. The procedure keeps nothing after the call and makes
+no Odin allocations.
+
+It returns `0, false` for a missing event, another object, another event type, a missing layout, a
+key that gives no single character, and for control and function characters. Use the key code for Return, Escape
+and the arrows. The caller then falls back to the plain character. Use `ascii_key` only while a
+key is a command. Text that is inserted or searched for keeps the character of the event.
+
+`layout_key` is the same translation for a layout that the caller holds. The tests use it with named
+layouts, without selecting them. No test selects Kana Typing: that
+the source function returns an ASCII layout there needs a check by hand.
 
 ## Gate
 

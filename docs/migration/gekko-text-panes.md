@@ -183,8 +183,7 @@ service :: proc(g: ^Group) // finishes what waited
   also posts `AXValueChanged` and `AXSelectedTextChanged`.
 - `done = false, err = .None` means the request waits (I6).
 - For a `text_field.Field`, `resolve` calls `slot_blur(&slot, how)` and `closed` calls
-  `slot_show(&slot, nil, .Cancel)`, then `slot_destroy`. The slot's own discard may precede the group's; a
-  second discard with nothing marked has no effect.
+  `slot_show(&slot, nil, .Cancel)`, then `slot_destroy`. The IME adapter combines the slot and group reports into one discard.
 
 ### Candidate clip (`text_panes/clip.odin`, no platform import)
 
@@ -251,10 +250,10 @@ a side view, other host code):
 
 1. If the pane is already resolving, or is not idle, return false. Idle means `depth == 0` and the bound
    session has no pin and is not busy.
-2. Set `resolving`. If `view_document` has a mark: resolve with the policy; if the mark is still there and
+2. Set `resolving`. If `view_document` has a mark, hold the discard and resolve with the policy; if the mark is still there and
    the policy was `Commit`, resolve with `Cancel`.
 3. If the mark is still there and the pane is not closing, clear `resolving` and return false.
-4. If there was a mark, `ime.discard_marked_text(view)`.
+4. Report an ended mark with `ime.composition_ended` for the current session and release the discard hold. The IME adapter sends once for the outgoing context.
 5. Clear `focused` and `resolving`, call `Client.focus(false)`, return true.
 
 **Transitions.** `moving` is a counter on the group. It is raised for the whole of both responder methods,
@@ -362,6 +361,7 @@ class at run time with `class_addMethod`. No test posts an event or uses the sys
 | `focus_cancels_then_moves` | The same with Cancel: A `ab`, selection as before the mark |
 | `late_text_reaches_no_editor` | After that move, `insertText:`, `setMarkedText:` and `unmarkText` to A's view: both documents, selections and revisions unchanged |
 | `discard_cannot_edit` | A context whose `discardMarkedText` sends `insertText: に` back: A holds one `に` |
+| `resolve_cannot_edit` | A resolve hook tries to insert `x` before ending the mark. A keeps `abに` and owns one discard. |
 | `refused_commit_cancels`, `stuck_client_keeps_focus` | Validator refuses: A `ab`, B focused. Neither works: `.Composing`, A focused, mark intact, B untouched |
 | `move_inside_a_key_waits` | `focus(B)` in A's key, then `insertText: z`: A gets `z`; B is focused after `keyDown:` returns. B then root in one key: root. |
 | `foreign_move_obeys_the_rule` | `makeFirstResponder:` directly: idle moves and commits; inside a key it returns false |
@@ -388,7 +388,7 @@ Mutation controls. Each baseline passes, and each mutant must fail the named tes
 | --- | --- | --- |
 | `open-gate` | `message_begin` ignores `Gate.permit` | `late_text_reaches_no_editor` |
 | `kept-composition` | `resignFirstResponder` skips step 2 | `focus_commits_then_moves` |
-| `open-while-resolving` | `permit` ignores `resolving` | `discard_cannot_edit` |
+| `open-while-resolving` | `permit` ignores `resolving` | `resolve_cannot_edit` |
 | `close-now` | `close` ignores the idle test | `close_inside_a_key_waits` |
 | `finish-while-moving` | `Gate.leave` ignores `moving` | `requests_while_resigning_wait` (the fixture detects the nested AppKit responder request; the independent resign guard can still refuse it) |
 | `unclipped` | `imp_first_rect` ignores `Gate.clip` | `candidate_rect_follows_parts` |

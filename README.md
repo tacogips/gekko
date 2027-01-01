@@ -253,6 +253,12 @@ on-demand drawing and GPU completion tracking. `min_width` and `min_height` in
 for windowless checks and `mise run smoke:window` to open, exercise and
 close the demo in an interactive macOS session.
 
+Use `window.set_title(native, title)` to change a borrowed window's title on
+the main thread once host state is available for synchronous display callbacks.
+Use `window.focus_content(native)` to make the content view first responder
+without bringing the window forward. Both work on unordered windows.
+Use `window.request_focus` to bring an eligible live window forward.
+
 For a menu bar app, use [`window.run_resident`](window/resident.odin)
 on the main thread after creating the accessory application. The turn
 callback pumps the app's event source with a positive wait. It can open
@@ -310,6 +316,27 @@ See the [menu example](tests/draw_helpers/consumer/main.odin) and run
 `mise run verify:draw-helpers`. It shows a window without activating the
 application.
 
+### Full screen
+
+Read `window.full_screen(w)` for the AppKit state (`.No`, `.Entering`,
+`.Yes`, or `.Leaving`). `Hooks.full_screen` reports changes from the green button,
+menu commands, and requests. `window.request_full_screen` accepts `.Enter`,
+`.Leave`, or `.Toggle`. An accepted request runs on a later turn. Additional
+requests return `.Busy` during a pending request or animation. If AppKit
+declines, or does not start the change within 30 health ticks, the hook receives
+`failed = true`. Closing cancels the request and preserves the last state
+through the close hook.
+
+Entry requires a live, visible, resizable window that AppKit allows to enter
+full screen. Unattended, nonactivating, and utility panel windows return
+`.Unavailable`. In a key hook, after handling any open selection or popover:
+
+```odin
+if key.kind == .Down && key.key_code == window.KEY_ESCAPE && window.full_screen(w) == .Yes {
+	return window.request_full_screen(w, .Leave) == .Accepted
+}
+```
+
 ### Pinch, additional mouse buttons and cursor shapes
 
 Set `Hooks.pinch` for the phase, incremental magnification, modifiers and
@@ -348,6 +375,10 @@ once then.**
 See the [glide example](tests/motion/consumer/main.odin) and run
 `mise run verify:motion` (no window) and `mise run smoke:motion` (shows one). The full contract is in
 [docs/migration/gekko-motion.md](docs/migration/gekko-motion.md).
+
+## Native dialogs
+
+App-modal dialogs in a Regular process preserve its activation state. An inactive Accessory app asks for activation when presenting a dialog.
 
 ## Native file sheet
 

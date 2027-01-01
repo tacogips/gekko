@@ -76,12 +76,6 @@ current_key :: proc(s: ^Session) -> Key_State {
 	return s.key
 }
 
-@(private = "package")
-routed :: proc(s: ^Session) -> bool {
-	r := s.route
-	return s.gate != {} || r.permit != nil || r.deliver != nil || r.key != nil || r.equivalent != nil || r.action != nil || r.snapshot != nil || r.settled != nil
-}
-
 // The pair around every native edit message. A false result means the message is
 // dropped and nothing is pinned.
 @(private = "package")
@@ -94,8 +88,19 @@ message_begin :: proc(s: ^Session, kind: Message_Kind) -> bool {
 		s.last = .Busy
 		return false
 	}
+	if s.discard.sending {
+		s.last = .Rejected
+		return false
+	}
 	pin(s)
-	if !gate_permitted(s, kind) || (s.route.permit != nil && !s.route.permit(s.user, kind)) {
+	if !gate_permitted(s, kind) {
+		if kind == .Mark && !still_marked(s) do s.discard.owed = true
+		s.last = .Rejected
+		message_end(s)
+		return false
+	}
+	if s.route.permit != nil && !s.route.permit(s.user, kind) {
+		if kind == .Mark || (kind == .Insert && still_marked(s)) do s.discard.refused = true
 		s.last = .Rejected
 		message_end(s)
 		return false
@@ -112,7 +117,11 @@ message_end :: proc(s: ^Session) {
 }
 
 @(private = "package")
-query_release :: proc(s: ^Session) {
+query_release :: proc(s: ^Session, leave_gate := true) {
+	// lifetime: this release still owns the outer pin until close_message returns.
+	if s.pins == 1 && s.busy == 0 && s.settlement_pending && !s.discard.sending {
+		close_message(s)
+	}
 	gate := s.gate
 	s.pins -= 1
 	if s.pins == 0 && s.busy == 0 && s.settlement_pending {
@@ -120,7 +129,7 @@ query_release :: proc(s: ^Session) {
 		settled, user := s.route.settled, s.user
 		if settled != nil do settled(user)
 	}
-	if gate.leave != nil do gate.leave(gate.user)
+	if leave_gate && gate.leave != nil do gate.leave(gate.user)
 }
 
 // Runs deliver with the guard down and the session pinned by the caller.
@@ -158,22 +167,52 @@ scalar_boundary :: proc(value: string, b: int) -> bool {
 	return b == 0 || b == len(value) || (b > 0 && b < len(value) && value[b] & 0xC0 != 0x80)
 }
 
-// Queries against a host snapshot. Same validation as the session queries.
-
-// Each query converts only the range it was asked for.
-@(private = "package")
-view_selected :: proc(v: View) -> Range {
-	r, ok := bytes_to_range(v.text, v.sel_lo, v.sel_hi)
-	return r if ok else MISSING
+// lifetime: the native query pins s. The returned text is borrowed from its document.
+@(private)
+checked_answer :: proc(s: ^Session) -> (v: View, ok: bool) {
+	view, available := query_view(s)
+	if !available do return {}, false
+	answer := Answered{mark = MISSING}
+	if s.route.snapshot == nil {
+		answer.sel = selected_range(s)
+		answer.mark = marked_range(s)
+	} else {
+		answer, available = snapshot_ranges(view)
+		if !available do return {}, false
+	}
+	if is_missing(answer.sel) || (view.has_mark && (is_missing(answer.mark) || answer.mark.length == 0)) {
+		return {}, false
+	}
+	s.answered = answer
+	return view, true
 }
 
-@(private = "package")
-view_marked :: proc(v: View) -> Range {
-	if !v.has_mark {
-		return MISSING
+@(private)
+snapshot_ranges :: proc(v: View) -> (Answered, bool) {
+	if v.sel_lo < 0 || v.sel_hi < v.sel_lo || v.sel_hi > len(v.text) do return {}, false
+	ends := [4]int{v.sel_lo, v.sel_hi, v.sel_lo, v.sel_hi}
+	if v.has_mark {
+		if v.mark_lo < 0 || v.mark_hi <= v.mark_lo || v.mark_hi > len(v.text) do return {}, false
+		ends[2], ends[3] = v.mark_lo, v.mark_hi
 	}
-	r, ok := bytes_to_range(v.text, v.mark_lo, v.mark_hi)
-	return r if ok else MISSING
+	last := max(ends[1], ends[3])
+	offsets := [4]int{-1, -1, -1, -1}
+	units := 0
+	for c, i in v.text {
+		when ODIN_TEST do range_runes += 1
+		for endpoint, j in ends {
+			if i == endpoint do offsets[j] = units
+		}
+		if i >= last do break
+		units += 2 if c >= 0x10000 else 1
+	}
+	for endpoint, j in ends {
+		if endpoint == len(v.text) do offsets[j] = units
+		if offsets[j] < 0 do return {}, false
+	}
+	answer := Answered{sel = {uint(offsets[0]), uint(offsets[1] - offsets[0])}, mark = MISSING}
+	if v.has_mark do answer.mark = {uint(offsets[2]), uint(offsets[3] - offsets[2])}
+	return answer, true
 }
 
 @(private = "package")

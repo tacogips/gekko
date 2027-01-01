@@ -167,7 +167,7 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def run_cmd(run, label, argv, timeout=1200, env=None, ok=(0,), cwd=ROOT):
+def run_cmd(run, label, argv, timeout=1200, env=None, ok=(0,), cwd=ROOT, *, stdout_only=False):
     if ok == (0,):
         argv = odin_build.shared(argv, cwd)
     log = run.art / f"{label}.log"
@@ -175,9 +175,10 @@ def run_cmd(run, label, argv, timeout=1200, env=None, ok=(0,), cwd=ROOT):
     try:
         p = subprocess.run([str(a) for a in argv], cwd=cwd, env={**run.env, **(env or {})}, text=True,
                            capture_output=True, timeout=timeout)
-        code, text = p.returncode, p.stdout + p.stderr
+        code, stdout = p.returncode, p.stdout
+        text = stdout + p.stderr
     except subprocess.TimeoutExpired:
-        code, text = -9, "TIMEOUT"
+        code, stdout, text = -9, "", "TIMEOUT"
     log.write_text(text)
     run.commands.append({"label": label, "argv": [str(a) for a in argv], "cwd": str(cwd), "exit": code,
                          "seconds": round(time.time() - t0, 2), "log": str(log)})
@@ -185,7 +186,7 @@ def run_cmd(run, label, argv, timeout=1200, env=None, ok=(0,), cwd=ROOT):
     if code not in ok:
         tail = "\n".join(text.splitlines()[-25:])
         fail(f"{label} exited {code}\n{tail}")
-    return code, text, log
+    return code, stdout if stdout_only else text, log
 
 
 def validation_evidence(run, label, text, require=True):
@@ -519,7 +520,8 @@ def lean_stage(run):
         fail("duplicate keys in the vector key set")
     keys = run.art / "KEYS"
     keys.write_text("\n".join(lines) + "\n")
-    _, lean_out, _ = run_cmd(run, "vectors-lean", ["mise", "exec", "--", "lean", "--run", src, keys], timeout=1800)
+    _, lean_out, _ = run_cmd(run, "vectors-lean", ["mise", "exec", "--", "lean", "--run", src, keys],
+                             timeout=1800, stdout_only=True)
     l = lean_out.splitlines()
     outputs = {}
     for mode in MODES:

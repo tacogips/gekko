@@ -311,6 +311,9 @@ window_delegate_class :: proc() -> NS.Class {
 	ok = add(c, "windowDidDeminiaturize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidEndLiveResize:", auto_cast imp_geometry) && ok
 	ok = add(c, "windowDidChangeOcclusionState:", auto_cast imp_occlusion) && ok
+	for name in FULL_SCREEN_SELECTORS {
+		ok = add(c, name, auto_cast imp_full_screen) && ok
+	}
 	ok = add(c, FRAME_TICK_SEL, auto_cast imp_frame_tick) && ok
 	ok = add(c, OPTIONS_SEL, auto_cast imp_display_options) && ok
 	if !ok {

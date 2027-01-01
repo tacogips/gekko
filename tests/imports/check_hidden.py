@@ -33,6 +33,9 @@ used :: proc() {
 	complete: proc(w: ^window.Window, ok: bool) = window.fake_complete
 	frame: proc(w: ^window.Window, f: ^window.Fake, id: int, now_us, interval_us: i64) -> bool = window.fake_frame
 	current: proc(w: ^window.Window) -> window.Appearance = window.current_appearance
+	full: proc(w: ^window.Window) -> window.Full_Screen = window.full_screen
+	ask_full: proc(w: ^window.Window, want: window.Full_Screen_Request) -> window.Full_Screen_Answer = window.request_full_screen
+	_, _ = full, ask_full
 	run: proc(config: window.Config, hooks: window.Retained_Hooks, user: rawptr, budget_ns: i64) -> window.Retirement_Report = window.run_retained
 	progress: proc(owner: window.Retirement) -> window.Retirement_Report = window.retirement_progress
 	status := window.Retirement_Status.Pending
@@ -54,6 +57,7 @@ HIDDEN = {
     "slot_for": "window.slot_for",
     "unbind_view": "window.unbind_view",
     "imp_will_close": "window.imp_will_close",
+    "full_screen_settle": "window.full_screen_settle",
     "bd_token_remove": "window.bd_token_remove",
     "bd_release_one": "window.bd_release_one",
     "gpu_record": "window.gpu_record",

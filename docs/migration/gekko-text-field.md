@@ -143,7 +143,7 @@ Edit_Op :: enum u8 {
 Edit_Command :: struct {op: Edit_Op, extend: bool}
 
 edit_command :: proc(selector: string) -> (Edit_Command, bool)
-// chars is charactersIgnoringModifiers. Command must be held; Option or Control gives false.
+// chars is the character of command_key. Command must be held; Option or Control gives false.
 edit_shortcut :: proc(chars: string, shift, option, control: bool) -> (Edit_Command, bool)
 ```
 
@@ -612,8 +612,9 @@ the find text keeps its scroll position when the caret moves left.
 - `window` needs an option to accept first responder without a bound session. Emaki's workspace still
   replaces `acceptsFirstResponder` for that.
 - Menu validation (`validateUserInterfaceItem:`) is missing, so Edit menu items cannot be disabled.
-- Shortcuts use `charactersIgnoringModifiers`. On layouts without Latin letters Emaki's
-  `strip_window.layout_shortcut` does more; it should move to Gekko.
+
+Gekko text fields resolve Command shortcuts through `ime.command_key`. Emaki and Bukko
+still need to adopt it through their Gekko pins. See [Command keys](gekko-command-keys.md).
 
 Duplicated between Emaki and Bukko today: method replacement, selector tables, screen conversion,
 clipboard commands and field swap (all covered here), and wrapped small-text painting (not covered).

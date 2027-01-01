@@ -7,6 +7,7 @@ import platform
 import signal
 import struct
 import sys
+import time
 
 
 # macOS SDK sys/sysctl.h (MIB and struct kinfo_proc) and sys/proc.h
@@ -16,6 +17,8 @@ _RECORD_SIZE = 648
 _STATE_OFFSET = 36
 _PID_OFFSET = 40
 ZOMBIE = 5
+_EXIT_TIMEOUT = 10
+_RETRY_INTERVAL = 0.005
 
 
 def read_members(pgid):
@@ -46,24 +49,50 @@ def read_members(pgid):
 
 
 def sweep_group(pgid):
-    """Kill the owned group and accept Darwin EPERM for a gone or zombie-only group."""
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    except OSError as error:
-        if error.errno != errno.EPERM:
-            raise
-        if sys.platform != "darwin":
-            print(f"group sweep EPERM pgid={pgid}: inspection unavailable on {sys.platform}",
-                  file=sys.stderr, flush=True)
-            raise
+    """Kill the owned group, allowing time for Darwin members already exiting."""
+    original_error = None
+    started = None
+    while True:
         try:
-            members = read_members(pgid)
-        except (OSError, AttributeError) as inspection_error:
-            print(f"group sweep EPERM pgid={pgid}: {inspection_error}", file=sys.stderr, flush=True)
-            raise error from inspection_error
-        print(f"group sweep EPERM pgid={pgid} members (pid, p_stat)={members}",
+            os.killpg(pgid, signal.SIGKILL)
+            break
+        except ProcessLookupError:
+            break
+        except OSError as error:
+            if error.errno != errno.EPERM:
+                if started is not None:
+                    print(f"group sweep pgid={pgid} waited {time.monotonic() - started:.3f}s",
+                          file=sys.stderr, flush=True)
+                raise
+            if sys.platform != "darwin":
+                print(f"group sweep EPERM pgid={pgid}: inspection unavailable on {sys.platform}",
+                      file=sys.stderr, flush=True)
+                raise
+            try:
+                members = read_members(pgid)
+            except (OSError, AttributeError) as inspection_error:
+                if started is None:
+                    print(f"group sweep EPERM pgid={pgid}: {inspection_error}",
+                          file=sys.stderr, flush=True)
+                else:
+                    print(f"group sweep pgid={pgid} waited {time.monotonic() - started:.3f}s:"
+                          f" {inspection_error}", file=sys.stderr, flush=True)
+                raise (original_error or error) from inspection_error
+            if original_error is None:
+                original_error = error
+                print(f"group sweep EPERM pgid={pgid} members (pid, p_stat)={members}",
+                      file=sys.stderr, flush=True)
+            if all(state == ZOMBIE for _, state in members):
+                break
+            now = time.monotonic()
+            if started is None:
+                started = now
+            remaining = _EXIT_TIMEOUT - (now - started)
+            if remaining <= 0:
+                print(f"group sweep pgid={pgid} waited {now - started:.3f}s;"
+                      f" members (pid, p_stat)={members}", file=sys.stderr, flush=True)
+                raise original_error
+            time.sleep(min(_RETRY_INTERVAL, remaining))
+    if started is not None:
+        print(f"group sweep pgid={pgid} waited {time.monotonic() - started:.3f}s",
               file=sys.stderr, flush=True)
-        if any(state != ZOMBIE for _, state in members):
-            raise

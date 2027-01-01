@@ -14,6 +14,7 @@ import "core:sys/posix"
 import "core:time"
 import ax "../../../accessibility"
 import "../../../window"
+import screen "../../screen_diagnostics"
 import NS "core:sys/darwin/Foundation"
 import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
@@ -65,43 +66,6 @@ heard_exactly :: proc(a: ^App, want: []window.Visibility) {
 menu_is :: proc(a: ^App, open: bool) {
 	expect(a, menu_open(a) == open, "menu open %v, want %v", menu_open(a), open)
 	if !open {expect(a, a.closed_why == .Hide, "closed with %v, want Hide", a.closed_why)}
-}
-
-@(private = "file")
-screen_locked :: proc() -> bool {
-	session := CG.SessionCopyCurrentDictionary()
-	if session == nil {return false}
-	defer CF.Release(session)
-	key := NS.String.stringWithUTF8String("CGSSessionScreenIsLocked")
-	value := (^NS.Number)(CF.DictionaryGetValue(session, key))
-	return value != nil && value->boolValue()
-}
-
-@(private = "file")
-report_cover :: proc(win: ^AK.Window, locked: bool) {
-	fmt.printfln("screen locked=%v main display asleep=%v", locked, CG.DisplayIsAsleep(CG.MainDisplayID()))
-	number := win->windowNumber()
-	if number <= 0 || u64(number) > u64(max(u32)) {
-		fmt.printfln("on-screen windows above: test window number unavailable (%d)", number)
-		return
-	}
-	windows := CG.WindowListCopyWindowInfo(.OnScreenAboveWindow, CG.WindowID(number))
-	if windows == nil {
-		fmt.println("on-screen windows above: unavailable")
-		return
-	}
-	defer CF.Release(windows)
-	fmt.printfln("on-screen windows above: %d", CF.ArrayGetCount(windows))
-	for i in 0 ..< CF.ArrayGetCount(windows) {
-		row := CF.DictionaryRef(CF.ArrayGetValueAtIndex(windows, i))
-		owner := CF.DictionaryGetValue(row, CG.WindowOwnerName)
-		layer := (^NS.Number)(CF.DictionaryGetValue(row, CG.WindowLayer))
-		bounds := CF.DictionaryRef(CF.DictionaryGetValue(row, CG.WindowBounds))
-		rect: CG.Rect
-		has_bounds := bounds != nil && bool(CG.RectMakeWithDictionaryRepresentation(bounds, &rect))
-		fmt.printfln("owner=%q layer=%v bounds=%v available=%v",
-		             text_of(Id(owner)), layer->intValue() if layer != nil else -1, rect, has_bounds)
-	}
 }
 
 @(private = "file")
@@ -205,11 +169,11 @@ visibility_turn :: proc(a: ^App) {
 	app := application()
 	nobody: Id
 	H, V :: window.Visibility.Hidden, window.Visibility.Visible
-	locked := screen_locked()
+	locked := screen.screen_locked()
 	heard := a.heard[:min(a.heard_n, len(a.heard))]
 	for v in heard {
 		if v == .Covered {
-			report_cover((^AK.Window)(win), locked)
+			screen.report_cover((^AK.Window)(win), locked)
 			if !locked && cover_position((^AK.Window)(win), a.script.cover.pid) == .Above {
 				fmt.println("cover helper above target")
 			}
@@ -219,7 +183,7 @@ visibility_turn :: proc(a: ^App) {
 		}
 	}
 	if locked {
-		report_cover((^AK.Window)(win), locked)
+		screen.report_cover((^AK.Window)(win), locked)
 		expect(a, false, "screen is locked")
 		finish_script(a)
 		return
@@ -238,7 +202,7 @@ visibility_turn :: proc(a: ^App) {
 				a.script.turn -= 1
 				return
 			}
-			report_cover((^AK.Window)(win), locked)
+			screen.report_cover((^AK.Window)(win), locked)
 			expect(a, false, "no matching on-screen window from cover helper pid=%d", a.script.cover.pid)
 			finish_script(a)
 		}

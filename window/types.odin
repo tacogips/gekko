@@ -42,12 +42,12 @@ Backdrop_Fallback :: bd.Backdrop_Fallback
 Appearance :: bd.Appearance
 
 Config :: struct {
-	nonactivating: bool, // show without activating the application
+	nonactivating: bool, // show without activating the application; preserve Regular
 	capture_drawable: bool, // opt in to drawable capture for ordinary AppKit runs
 	title:     string, // borrowed through run
 	width:     f64, // initial content size in logical points; finite and positive
 	height:    f64,
-	activate:  bool, // bring the application forward
+	activate:  bool, // ordinary runs request activation once per process, on a running turn
 	utility_panel: bool, // nonactivating key panel; incompatible with activate or nonactivating
 	key_mode:  Key_Mode,
 	installer: Class_Installer, // required when key_mode is .Text_Client; its identity keys the class cache
@@ -125,7 +125,7 @@ Key_Kind :: enum u8 {
 
 Key :: struct {
 	kind:      Key_Kind,
-	key_code:  u16, // hardware key code
+	key_code:  u16, // hardware position; use ime.command_key(event) for Command letters
 	flags:     u64,
 	modifiers: Modifiers,
 	is_repeat: bool, // Down only
@@ -194,6 +194,8 @@ Hooks :: struct {
 	frame_tick: proc(w: ^Window, user: rawptr, tick: Frame_Tick) -> bool,
 	// Optional. The system's reduce-motion setting changed. Read it with reduced_motion.
 	reduce_motion: proc(w: ^Window, user: rawptr, reduced: bool),
+	// Optional. Reports changes and failures on the main thread outside other hooks, before stop.
+	full_screen: proc(w: ^Window, user: rawptr, change: Full_Screen_Change),
 	pinch:  proc(w: ^Window, user: rawptr, event: Pinch),
 	button: proc(w: ^Window, user: rawptr, event: Button_Event),
 }
@@ -292,6 +294,12 @@ Frame_Deferral :: enum u8 {
 // Native operations. The AppKit backend is production; the fake used by tests and
 // replay implements the same procedures and records an ordered ledger.
 Backend :: struct {
+	policy:      proc(b: ^Backend) -> Policy,
+	set_policy:  proc(b: ^Backend, policy: Policy),
+	app_state:   proc(b: ^Backend) -> (running, active: bool),
+	activate:    proc(b: ^Backend),
+	activation:  ^Activation, // lifetime: owned by the process or the fake backend
+
 	data:         rawptr,
 	fake:         bool, // set by fake_backend; a copy of that backend keeps it
 	preflight:    proc(b: ^Backend) -> Failure, // main thread, no running loop; before acquisition
@@ -329,6 +337,8 @@ Backend :: struct {
 	frame_clock:  proc(b: ^Backend, w: ^Window, on: bool) -> bool,
 	reduce_motion: proc(b: ^Backend, w: ^Window) -> bool, // required when Hooks.reduce_motion is set
 	cursor: proc(b: ^Backend, w: ^Window, shape: Cursor) -> bool, // optional; true if applied
+	full_screen: proc(b: ^Backend, w: ^Window) -> Full_Screen_Facts,
+	toggle_full_screen: proc(b: ^Backend, w: ^Window),
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -403,4 +413,5 @@ Window :: struct {
 	clock:         Clock_State,
 	motion:        Motion_State,
 	cursor:        Cursor_State,
+	full:          Full_Screen_State,
 }

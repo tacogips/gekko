@@ -12,23 +12,44 @@ timeout_minutes = 90
 store_gib = 6
 task_limit_seconds = 300
 
+[outside]
+keyed = ["~/.config/raven/config.toml", "~/.config/git/ignore", "~/.quint"]
+
+[outside.stores]
+"$raven/program-store" = "Raven verifies each stored program against its key"
+"$raven/audit" = "Scratch parent of raven lean olean; each command makes and reads its own folder with a random name"
+"~/.cache/raven/compile-slots" = "Raven's machine-wide compile slot locks"
+"~/.cache/raven/verify-slots" = "Raven's machine-wide verification slot locks"
+"~/.cache/raven/lean-audit" = "Raven verifies its compiled Lean audit program against its toolchain and source key"
+"$checks" = "The runner keys compiled binaries by their checked sources and compiler"
+
+[outside.listed]
+"$parents" = "Odin's realpath lists every parent when resolving a relative path"
+"$raven" = "Raven opens the output folder before creating a private run folder"
+
 # screen: tasks that run a window through window/backend.odin or add a menu bar item.
 # smoke:scene-paint and test:status-item take the screen themselves, around native runs only.
 [tasks."test:window"]
+always = "Orders a native window and observes the window server"
 exclusive = ["screen"]
 [tasks."verify:resident-window"]
+always = "Observes the live window server"
 exclusive = ["screen"]
 # Copies and inventories the tree for its controls.
 reads = ["."]
 [tasks."verify:window-capture"]
+always = "Captures native window server output"
 exclusive = ["screen"]
 # darwin_imports.py scans the whole tree.
 reads = ["."]
 [tasks."verify:window-retirement"]
+always = "Observes native window retirement"
 exclusive = ["screen"]
 [tasks."verify:window-backdrop"]
+always = "Samples the live native window backdrop"
 exclusive = ["screen"]
 [tasks."verify:draw-helpers"]
+always = "Orders native windows for fixture checks"
 exclusive = ["screen"]
 # Its control copies link every top level directory.
 reads = ["."]
@@ -37,20 +58,24 @@ reads = ["."]
 # Its control copies link every top level directory.
 reads = ["."]
 [tasks."smoke:motion"]
+always = "Shows a native window"
 exclusive = ["screen"]
 # Its control copies link every top level directory.
 reads = ["."]
 [tasks."verify:unattended-window"]
 exclusive = ["screen"]
 [tasks."verify:resident-unattended"]
+always = "Observes current native window server state"
 exclusive = ["screen"]
 
 # Paired timing samples.
 [tasks."verify:copy-stalls"]
+always = "Verdict depends on measured times"
 exclusive = ["machine"]
 
 # test:text is a dependency of the caret adapter.
 [tasks."verify:window-text"]
+always = "Observes text through native window fixtures"
 exclusive = ["screen"]
 reads = ["."]
 
@@ -60,7 +85,20 @@ reads = ["."]
 
 # Coverage keys and forbidden package names that are also directory names.
 [tasks."test:layout"]
+# odin_binary reads the store size limit after publishing a new binary.
+reads = ["check-runner.toml"]
+retained = ["$raven/layout-reference"]
+pass_env = ["GEKKO_REQUIRE_LAYOUT_REFERENCES"]
 ignore = ["text", "window", "bench", "metal", "bridge", "gpu", "ime"]
+
+[tasks."test:atlas"]
+reads = ["check-runner.toml"]
+
+[tasks."test:quad_store"]
+reads = ["check-runner.toml"]
+
+[tasks."verify:popup"]
+reads = ["check-runner.toml"]
 
 # darwin_imports.py scans the whole tree.
 [tasks."verify:file-sheet"]
@@ -69,6 +107,7 @@ reads = ["."]
 [tasks."verify:rest-gekko"]
 reads = ["."]
 [tasks."verify:dialogs"]
+always = "Tests native dialogs and focus"
 exclusive = ["screen"]
 reads = ["."]
 
@@ -94,6 +133,7 @@ reads = ["."]
 reads = ["."]
 
 [tasks."verify:formal"]
+always = "Raven owns reuse of its verification parts and updates the verdict and Veil stores"
 # Preserve an explicit host budget when this task starts Raven.
 pass_env = ["RAVEN_VERIFY_SLOTS"]
 slow_reason = """
@@ -110,8 +150,47 @@ reads = ["."]
 timeout_minutes = 180
 
 [tasks."verify:raven-output"]
+nested_sandbox = "Applies sandbox profiles in fixture checkouts"
 reads = ["."]
 
 # raven verify <path> reads raven.json and the models it names.
+[tasks."verify:scene"]
+always = "Reads the retained Veil store"
+reads = ["."]
 [tasks."verify:triangles"]
+always = "Raven owns the retained Lean verification verdict for this proof"
+reads = ["."]
+
+[tasks."smoke:scene-paint"]
+always = "Shows a native window"
+
+[tasks."test:scene-paint"]
+always = "The background smoke contract inspects the live process table with setuid /bin/ps"
+
+[tasks."test:status-item"]
+always = "Observes the live native menu bar"
+
+[tasks."verify:accessibility"]
+always = "Observes the native accessibility service"
+
+[tasks."verify:safety"]
+always = "May fetch a missing base commit"
+
+[tasks."verify:check-runner"]
+nested_sandbox = "Applies sandbox profiles in fixture repositories"
+
+[tasks."test:check-runner"]
+nested_sandbox = "Applies sandbox profiles in fixture repositories"
+
+# Control copies link every top-level directory.
+[tasks."verify:ime-answers"]
+reads = ["."]
+
+[tasks."verify:command-keys"]
+always = "Compares AppKit with the keyboard layout in use"
+# The source rule scans the whole tree.
+reads = ["."]
+
+# Control copies link every top-level directory and the source rule scans the checkout.
+[tasks."verify:full-screen"]
 reads = ["."]

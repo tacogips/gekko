@@ -57,8 +57,8 @@ TEST_FLAGS = [
 TEST_PACKAGES = ("ime", "tests/text_field")
 CONSUMER_IMPORTS = {"core:fmt", "core:mem", "core:os", "../../gpu", "../../window", ".."}
 PURE = ("ime/selectors.odin", "ime/ranges.odin", "text_field/history.odin")
-MUTATION_TREE = ("ime", "metal", "pasteboard", "text", "text_field", "tests/text_field")
-PINNED_DIRS = ("ime", "text_field", "tests/text_field", "text", "pasteboard")
+MUTATION_TREE = ("ime", "metal", "pasteboard", "text", "text_field", "tests/text_field", "tests/command_keys/events")
+PINNED_DIRS = ("ime", "text_field", "tests/text_field", "text", "pasteboard", "tests/command_keys/events")
 SUFFIXES = (".odin", ".lean", ".qnt", ".py", ".metal")
 
 
@@ -282,10 +282,10 @@ def control_trace(h, replay, directed):
 
 
 CONTROLS = [
-    ("kept-composition", "swap_resolves_once", "text_field/slot.odin",
-     "\t\tif was_composing {\n", "\t\tif was_composing && false {\n", "discard count"),
-    ("open-client", "blur_policy", "text_field/field.odin",
-     "\t\tf.refusing = true\n", "", "late insert after blur"),
+    ("kept-composition", "swap_resolves_once", "ime/appkit.odin",
+     "\tif owe do discard_marked_text(view)\n", "\t_ = owe\n", "discard count"),
+    ("open-client", "blur_policy", "ime/route.odin",
+     "\tif s.discard.sending {\n\t\ts.last = .Rejected\n\t\treturn false\n\t}\n", "", "late insert after blur"),
     ("scalar-stops", "emoji_moves_and_deletes_whole", "text_field/motion.odin",
      "if k < len(units) && units[k] == unit {", "if true {", "emoji caret"),
     ("unsealed-typing", "undo_steps", "text_field/field.odin",

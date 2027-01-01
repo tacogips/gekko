@@ -21,7 +21,8 @@ python3 -B scripts/check_runner.py times LOG              # task budget for a mi
 
 `mise run test` runs the suite without the runner's pass store. The runner exits 0 when the
 tasks and time budget pass. It exits 1 on a failed, timed-out, blocked or stopped task, or on an
-unexplained over-budget ordinary task. Invalid arguments, configuration or task definitions
+unexplained over-budget ordinary task after an idle start. The separate `times LOG` command
+judges overruns strictly. Invalid arguments, configuration or task definitions
 give exit 2. Signal n gives exit 128+n. Logs and `summary.json` are in `check-runner/<run>/` below
 the Odin build directory.
 
@@ -33,27 +34,47 @@ the Odin build directory.
   the lock of a dead holder.
 * Each task has a supervisor in its own session with a private `TMPDIR`. It stops the task's
   processes on exit, timeout, interrupt, or when the runner dies.
-* A task runs in `sandbox-exec` with only its derived inputs readable under the checkout. Reading
-  any other file kills it, so a wrong guess fails the task and never reuses a stale pass.
+* Reusable tasks run under `sandbox-exec`. Bounded tasks can read their derived inputs and approved
+  products. The profile grants metadata access to visible direct child directories of listed
+  folders, including the checkout root, so Odin and Raven can stat package entries. An undeclared
+  checkout read kills a bounded task. Whole-tree tasks can read the visible
+  checkout and have the same outside and Git policy. Host reads and outbound connections are denied
+  by default, with the exceptions below.
   The runner tests use the project Python through the fixture mise tool directory. For a
   deliberately disallowed read, the fixture asks macOS about the installed profile with
   `sandbox_check` before opening the file. It verifies the denial and the fatal rule in the
   generated profile. A separate test kills its own child shell and checks that the runner
   reports the signal and records no pass. This avoids creating macOS crash reports on
   successful test runs. Production tasks still run with the original fatal policy.
-* A pass is recorded only for a complete run whose inputs were the same before and after. The key
-  holds the files, directory listings, submodule state, command, environment, tool versions, the
-  Odin executable, the macOS build and SDK, producer keys, the runner and the task's config entry.
-  Failures are never reused and delete the record of the same key.
+* Pass records include the input policy version, file contents, actual directory entries and kinds,
+  absent declared paths, tool inventories, environment digests, dependency keys and product
+  digests. The runner compares a fresh snapshot before publishing a record and checks every reused
+  pass again before success. A late difference reports the task and item, then exits 1. An unchanged
+  earlier record can still be used if its inputs return. After an interrupt, completed passes
+  can still be published if their inputs and products match a fresh snapshot. Failed, timed-out and stopped tasks delete
+  the record for the key they tried.
+* Tasks with `always` or `nested_sandbox` run on every invocation that includes them. Dependants
+  inherit that decision. A missing working sandbox or an incomplete input snapshot also prevents
+  recording. Run `--affected` to see the reason without executing the tasks.
 * `ODIN_CHECK_RELEASE=1` also compiles optimized builds. The runner passes it to every task, so it
   is part of each key and a default pass is never a release pass. Unset and empty are the same; any
   other value exits 2 before a task starts.
 * `ODIN_CHECK_CONTROLS=1` requests deliberate faults. It also enters each key. Release includes
   controls automatically and uses the same release key when both flags are set.
-* `task_limit_seconds` checks each task actually run. A task at the limit passes. The runner records
-  elapsed time, the before and after load averages, swap and any written reason in `summary.json`.
-  An over-budget pass remains available for reuse. Controls and release runs report overruns
-  without failing on time. For a plain mise run, `times LOG` prints overruns and recorded lock waits.
+* `task_limit_seconds` checks each task actually run. The runner subtracts the union of the
+  helper's waits within the task's lifetime. A missing or damaged record gives no deduction.
+  The helper appends its waits to the task's `<task>.waits` file in the run log directory.
+  The file stays outside the task's inputs, products and pass record. Overlapping waits count
+  once. A lane's wait is also deducted when another lane is working. A task at the limit passes.
+  Displayed times, stored scheduling times and process timeouts still use wall time.
+* An unexplained overrun affects the exit status of an ordinary run when the one-minute load
+  at runner initialization was at most half the CPU count. After a busy start, the runner
+  reports the overrun with the starting load and the idle threshold. Controls and release runs
+  also report overruns without failing on time. An over-budget pass remains available for reuse.
+  `summary.json` includes `idle_at_start` and `idle_load_limit` alongside the load averages and swap.
+  Tasks have `waited_seconds` and `waits` (seconds by name). Slow-task entries have wall `seconds`,
+  `waited_seconds`, `charged_seconds`, `reason` and `judged`.
+* For a plain mise run, `times LOG` prints overruns and lock waits mentioned in the log.
   It exits 2 if the log contains no task timings.
 
 ## Config
@@ -68,11 +89,53 @@ Per task, `[tasks."name"]`:
 | Key | Meaning |
 |---|---|
 | `exclusive` | `screen` or another name: a machine-wide lock. `machine`: no other slot holder anywhere. `checkout`: nothing else of this checkout |
-| `reads` | more inputs; `["."]` is the whole tree and runs without the sandbox |
+| `reads` | Extra checkout-relative inputs, including absent optional paths. `["."]` selects the whole tree |
+| `retained` | Files or directories below `$raven/` or `$build/` needed from an earlier run. Presence and contents are inputs |
+| `git` | Reason an indirect Git caller needs repository metadata |
+| `always`, `nested_sandbox` | Non-empty reason to run every time. A nested task needs its own profile |
+| `localhost` | Reason a task needs to connect to a loopback service it starts and controls |
 | `ignore` | words in scripts that are not paths. It cannot cause a false reuse: reading an ignored file kills the task |
 | `after` | order only |
 | `timeout_minutes`, `pass_env` | process timeout and caller variables passed through |
-| `slow_reason` | Non-empty explanation for a task exceeding the elapsed-time budget |
+| `slow_reason` | Non-empty explanation for a task exceeding the time budget after wait deductions |
+
+Top-level `shared` adds reads to every task. `not_paths` suppresses words in static input scanning.
+`submodule_outputs` gives checkout-relative generated paths to exclude from source snapshots and
+refuse in reusable tasks. `switches` gives allowed values for caller variables passed to every task.
+`env_values` maps exact mise `[env]` templates to explicit values. Environment values in pass
+records are digests. The runner fixes the Git and mise settings that affect discovery. Each task
+gets a private mise cache directory, state directory, and empty global configuration under its
+`TMPDIR`. A task whose command or followed script mentions `mise` records `mise.toml` as a file input.
+
+The checkout path is keyed by default. `relocatable = "reason"` opts into cross-checkout reuse and
+normalizes checkout-local PATH entries. `--root DIR` before the subcommand lets another project
+run a pinned copy in a submodule.
+
+### Outside the checkout
+
+| Setting | Meaning |
+|---|---|
+| `[outside] keyed` | Paths whose state is keyed, including absence and symlink chains |
+| `[outside.stores]` | Paths of caches whose own keys govern reuse, with a reason for each grant |
+| `[outside.listed]` | Folder listings allowed by literal path, with a reason for each grant |
+| `[outside] mise_tools` | Additional installations specified as `NAME@VERSION` |
+
+The profile includes system paths under the macOS and Xcode identity, the keyed mise installations
+and program, and the task's private temporary directory. Host items cover the time zone, selected
+preferences, fonts, hosts file and Xcode version files. Tasks with the screen lock also key display
+information. The checkout's build and Raven folders allow fresh outputs. An entry left by an
+earlier run is refused unless it is a product, a keyed retained input or a named store. The runner's
+pass and timing stores are refused. Raven's `audit` scratch parent is a named store because each
+`raven lean olean` invocation creates and reads its own randomly named directory there.
+For a binary that a task builds and immediately runs, use `bin/raven builds run` and put both
+commands in the same private Raven run. A binary at a fixed Raven path can outlive the task and
+enters the product comparison when a later command reads it.
+
+`$raven` is the Raven output location, `$build` is the checkout build directory, and `$checks`
+covers shared compiled tests, slots and locks. `$parents` expands to the checkout's ancestors
+other than `/`. Ancestors ordinarily get metadata access. Gekko allows listing `$parents` for
+Odin's relative path resolution and `$raven` for its private run-directory setup. The entries
+in these two listings are outside the key.
 
 ## Helper for check scripts
 
@@ -89,6 +152,8 @@ with check_runner.exclusive("screen"): ...
   one second, `ensure_slot` reports machine-slot wait time in standalone checks and `exclusive`
   reports named-resource wait time. A worker that needs a named resource must acquire it itself
   when its caller runs workers in parallel.
+  When the runner supplies `CHECK_WAIT_LOG`, `ensure_slot` records machine-slot waits,
+  `exclusive` records named-resource waits, and `parallel` records extra lanes' slot waits.
 * `fault_controls.gate(task, real, anchors, body)` requires a completed real test count and checks
   exact source anchors before it decides whether to run the fault body. Bad-input rejections are
   ordinary tests. Changing a mutation site or the check that detects it calls for a run with
@@ -137,28 +202,29 @@ and Bukko). A binary with a source the helper could not hash (an unknown collect
 
 ## Git
 
-A task whose command or executed script calls `git show`, `cat-file` or `submodule` has `HEAD` and
-the index in its key, so it runs again after a commit. Any other Git subcommand puts the task on the
-whole tree. In Gekko today only tasks that are already on the whole tree reach such a call, so no
-bounded task pays this cost. A shell call with `-C ../name` reads a sibling repository, which is
-outside the checkout and not an input. A script that is an input only because its directory is named
-is not scanned.
+The runner grants Git metadata only when scanning finds a Git call or a task declares
+`git = "reason"`. It records HEAD, the current loose branch, the index, configuration files,
+packed refs and the corresponding submodule metadata. A linked worktree has its own HEAD. The
+allowlist admits individual files, metadata for their parent directories, and Git's object store
+with configured alternates. It refuses loose refs of other branches, reflogs and worktree lists.
+Git commands such as `reflog` can succeed with empty output under this policy.
 
 ## Limits
 
-* A path a script computes at run time and finds absent is not an input.
-* `mise.toml`, `.gitmodules` and `.git` are readable by every task. A script that reads the first two
-  without naming them is not noticed, nor is a Git call built at run time or written as a shell
-  string inside Python with another subcommand (`"git log"`).
-* Outside the checkout, only tool versions and the macOS build are inputs. Raven's build directory holds outputs;
-  list a kept file in `reads`.
-* The checkout path and `HOME` are not in the key.
-* If the runner and a supervisor are both killed with `kill -9` before cleanup, the task's processes
-  keep running while its slot is free. No pass is recorded.
-* A child in its own session that lost its parent and is a protected system binary is not found.
-* Work started without the runner or the helper takes no slot.
+* A computed path in an otherwise unobserved folder can be absent without leaving an input.
+  Declare a path whose presence determines a verdict in `reads`, `retained` or `outside.keyed`.
+* System caches, content-addressed Git objects, metadata of outside ancestors, and the explicitly
+  listed `$parents` and `$raven` names are covered by the policy's documented exceptions.
+* Mark a task `always` when its verdict depends on measured time, uncontrolled randomness,
+  a live service, or a retained store without independently verified keys.
+* Files created concurrently by another task are outside dependency ordering unless the task
+  declares the producer. Use dependencies for products and `after` for order alone.
+* The compiled test store relies on Odin source dependencies. Linker discovery of outside
+  libraries and compile-time `#exists` checks remain open.
+* Killing both the runner and its supervisor can leave child processes. Work started outside
+  the runner or helper does not take a shared machine slot.
 
-`ODIN_CHECK_RELEASE=1 mise run check -- --all --force` removes the reuse limits from a release decision.
+A release check forces task execution with `ODIN_CHECK_RELEASE=1 mise run check -- --all --force`.
 
 ## Gekko adoption
 
@@ -214,12 +280,18 @@ check needs focus. The other `extra` tasks were not run.
 
 ## Verification
 
-Raven exhaustively checks `safe` and `progress` in `tests/check_runner/locks.qnt`
-through `mise run verify:formal`. Run `mise run verify:check-runner` for the
-53 tests on small repositories and with the real compiler. Set `ODIN_CHECK_CONTROLS=1`
-to include 18 runner mutants and the progress refutation.
+Raven checks the scheduler invariants in `tests/check_runner/locks.qnt` and the reuse invariant
+in `tests/check_runner/reuse.qnt` through `mise run verify:formal`. Use
+`mise run verify:check-runner` for existing runner, compiler-store and scheduling tests and
+`mise run test:check-runner` for tests of the time budget, input invalidation and the outside profile.
+Set `ODIN_CHECK_CONTROLS=1` to include each part's source mutants and Quint refutations.
 
-The runner allows reads from configured tool directories such as `bin` when a
-task produces those tools or depends on a producer. Layout reference archives in Raven's output directory
-are verified against their recorded digests when the layout task runs. The
-runner cannot detect when a reference copy appears outside the checkout.
+The layout task keys Raven's `layout-reference` directory and the
+`GEKKO_REQUIRE_LAYOUT_REFERENCES` switch. The runner sees a reference directory appear,
+disappear or change before reusing an earlier layout pass.
+
+After Bukko pins the updated runner, its adapter can drop the root assignment, config and
+environment loaders, tree and scanner overrides, submodule state override, context and inventory
+overrides, input and record overrides, sandbox launch overrides, and final flush and summary
+overrides. The migration design maps each override to its shared replacement. Bukko's seed checks
+and repository-specific configuration still live in Bukko.

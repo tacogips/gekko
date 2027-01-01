@@ -204,7 +204,7 @@ run = "python -B tests/svg_image/check.py"
 
 [tasks.test]
 # verify:formal is the longest task; first in the list, it runs beside the native checks.
-depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:overlay", "test:native-menu", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output"]
+depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:overlay", "test:native-menu", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "test:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output", "verify:ime-answers", "verify:command-keys", "verify:full-screen"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
@@ -258,10 +258,11 @@ run = "sh bench/quads/compare.sh"
 
 [tasks."test:ime"]
 depends = ["build:raven"]
+shell = "bin/raven builds run -- sh -e -c"
 run = [
   "bin/raven builds odin test ime -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -threads:1",
-  "out=$(bin/raven home --create) || exit 1; bin/raven builds odin build ime/replay -out:\"$out/ime-replay\"",
-  "out=$(bin/raven home --create) || exit 1; \"$out/ime-replay\" tests/ime-mark-four.itf.json",
+  """bin/raven builds odin build ime/replay -o:none -out:"$RAVEN_RUN_DIR/ime-replay"
+  "$RAVEN_RUN_DIR/ime-replay" tests/ime-mark-four.itf.json""",
 ]
 
 [tasks."test:ime-multiline"]
@@ -314,6 +315,11 @@ run = "python -B tests/file_sheet/check.py"
 description = "Verify close and quit requests: fake-backend tests, Quint replay through the window owner, native delivery on a never-shown window, unsaved-text consumer and mutation controls"
 depends = ["build:raven"]
 run = "python -B tests/close_request/check.py"
+
+[tasks."verify:full-screen"]
+description = "Verify full-screen requests and changes with windowless tests, model replay and fault controls"
+depends = ["build:raven"]
+run = "python -B tests/full_screen/check.py"
 
 [tasks."smoke:window"]
 depends = ["test:window"]
@@ -383,6 +389,7 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable color --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
+python -B tests/command_keys/check_key_reads.py .
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
 }
@@ -545,6 +552,11 @@ run = "python -B image_codec/check.py"
 description = "Run the suite concurrently, reuse passes whose inputs are unchanged, and report what ran (-- --force, --all, --affected, --jobs N, TASK)"
 run = "python -B scripts/check_runner.py run"
 
+[tasks."test:check-runner"]
+description = "Verify the time limit without waits and on an idle start, and reuse against changes to folders, absence, links, products, environment, tools, Git, outside files and late changes"
+depends = ["build:raven"]
+run = "python -B tests/check_runner/check.py --part reuse"
+
 [tasks."verify:check-runner"]
 description = "Verify the check runner: scheduling, machine-wide slots, reuse, compile store, test selection, lock model and mutation controls"
 depends = ["build:raven"]
@@ -555,6 +567,7 @@ run = [
 
 [tasks."verify:check-modes"]
 description = "Check the release and fault control settings, the shared limits and the check drivers, with rejected controls"
+depends = ["build:raven"]
 run = [
   "python -B tests/check_modes/test_check.py",
   "python -B tests/check_modes/check.py",
@@ -587,3 +600,13 @@ run = "bin/raven verify"
 description = "Check direct Raven output, discovery, and replay entry points"
 depends = ["build:raven"]
 run = "python -B tests/raven_output/check.py"
+
+[tasks."verify:ime-answers"]
+description = "Verify composition discards, coherent input method answers and one process activation"
+depends = ["build:raven"]
+run = "python -B tests/ime_answers/check.py"
+
+[tasks."verify:command-keys"]
+description = "Verify Command characters across keyboard layouts, text field shortcuts, the source rule and fault controls"
+depends = ["build:raven"]
+run = "python -B tests/command_keys/check.py"

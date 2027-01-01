@@ -138,7 +138,8 @@ bound_session :: proc "contextless" (view: rawptr) -> ^Session {
 }
 
 // Binds `s` to `view` one to one. The caller keeps the view alive and the session
-// address, allocator and hook context stable until `detach`.
+// address, allocator and hook context stable until `detach`. A stale mark is resolved
+// before attach returns, with a discard if its old context was never told.
 attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
 	if view == nil || s == nil {
 		return .Bad_View
@@ -150,7 +151,7 @@ attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
 	if !s.inited {
 		return .Not_Ready
 	}
-	if s.busy > 0 || s.pins > 0 {
+	if s.busy > 0 || s.pins > 0 || s.discard.sending {
 		return .Busy
 	}
 	if s.bound {
@@ -163,12 +164,24 @@ attach :: proc(view: rawptr, s: ^Session) -> Attach_Error {
 	slot^ = s
 	s.bound = true
 	s.view = view
+	s.answered = {mark = MISSING}
+	// lifetime: the caller keeps the session and view alive across attach.
+	s.pins += 1
+	if still_marked(s) {
+		told := s.discard.told
+		end_marked(s)
+		s.discard.owed = !told
+	}
+	s.discard.told = false
+	if !s.settlement_pending do close_message(s)
+	query_release(s, leave_gate = false)
 	return .None
 }
 
 // Clears the slot and backlink before any storage is released; emits no edit.
 // Refused while the session is delivering a change or dispatching a key event.
-// Detaching an unbound view is a no-op. Resolve a composition first.
+// Detaching an unbound view is a no-op. An outstanding mark or debt is reported
+// after the slot is cleared, to the input context of the old view.
 detach :: proc(view: rawptr) -> Error {
 	slot, ok := slot_ptr(view)
 	if !ok {
@@ -178,13 +191,20 @@ detach :: proc(view: rawptr) -> Error {
 	if s == nil {
 		return .None
 	}
-	if s.busy > 0 || s.pins > 0 {
+	if s.busy > 0 || s.pins > 0 || s.discard.sending {
 		return .Busy
 	}
+	// lifetime: the caller owns the view; busy keeps s alive in its snapshot hook.
+	s.busy += 1
+	marked := still_marked(s)
+	s.busy -= 1
+	owe := s.discard.owed || marked
+	s.discard = {told = marked}
 	slot^ = nil
 	s.bound = false
 	s.view = nil
 	s.gate = {}
+	if owe do discard_marked_text(view)
 	return .None
 }
 
@@ -273,6 +293,8 @@ imp_accepts_first_responder :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 
 @(private)
 NS_KEY_DOWN :: NS.UInteger(10)
+@(private)
+NS_KEY_UP :: NS.UInteger(11)
 
 // Reads the fields of a real key event. A host or test may pass any other object; it
 // then only reports that a key is being dispatched.
@@ -307,17 +329,7 @@ interpret :: proc(self: rawptr, event: rawptr) {
 imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
 	context = runtime.default_context()
 	s := bound_session(self)
-	if s == nil || !s.inited || event == nil || s.busy > 0 || s.in_key_down {
-		return
-	}
-	if !routed(s) {
-		s.in_key_down = true
-		s.pins += 1
-		defer {
-			s.pins -= 1
-			s.in_key_down = false
-		}
-		interpret(self, event)
+	if s == nil || !s.inited || event == nil || s.busy > 0 || s.in_key_down || s.discard.sending {
 		return
 	}
 	if !gate_permitted(s, .Command) do return
@@ -346,21 +358,18 @@ imp_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
 	}
 }
 
-// Command selectors, routed or not. Unrouted sessions keep the original path.
+// Command selectors share the native message boundary.
 @(private)
+// lifetime: message_begin pins s through delivery and command callbacks.
 native_command :: proc(s: ^Session, sel: rawptr, is_cancel: bool) {
-	if !routed(s) {
-		command(s, sel, is_cancel)
-		return
-	}
 	kind := Message_Kind.Cancel if is_cancel else Message_Kind.Command
-	if !message_begin(s, kind) {
-		return
-	}
+	if !message_begin(s, kind) do return
 	defer message_end(s)
+	owed := s.discard.owed
 	if route_deliver(s, Message{kind = kind, selector = sel, selected = MISSING, replacement = MISSING, key = s.key}) == .Session {
 		command(s, sel, is_cancel)
 	}
+	if is_cancel && !still_marked(s) do s.discard.owed = owed
 }
 
 @(private)
@@ -395,15 +404,22 @@ native_edit :: proc(self: rawptr, kind: Message_Kind, str: rawptr, selected, rep
 	if !message_begin(s, kind) {
 		return
 	}
+	// lifetime: the message pin keeps the session alive until conversion and delivery end.
 	defer message_end(s)
+	if s.discard.owed || s.discard.refused {
+		s.last = .Rejected
+		return
+	}
+	marked := still_marked(s)
 	allocator := s.allocator
 	s.busy += 1
 	utf8, err := ns_to_utf8(str, allocator)
 	s.busy -= 1
 	if err != .None {
-		s.last = err
+		native_edit_outcome(s, kind, marked, 0, err)
 		return
 	}
+	length := len(utf8)
 	outcome: Error
 	switch route_deliver(s, Message{kind = kind, text = string(utf8), selected = selected, replacement = repl, key = s.key}) {
 	case .Session:
@@ -417,8 +433,23 @@ native_edit :: proc(self: rawptr, kind: Message_Kind, str: rawptr, selected, rep
 	}
 	s.busy += 1
 	delete(utf8, allocator)
-	s.last = outcome
 	s.busy -= 1
+	native_edit_outcome(s, kind, marked, length, outcome)
+}
+
+@(private)
+// lifetime: native_edit holds the message pin through the snapshot hook.
+native_edit_outcome :: proc(s: ^Session, kind: Message_Kind, marked: bool, length: int, outcome: Error) {
+	s.last = outcome
+	if outcome != .None {
+		s.discard.refused = kind == .Mark || marked
+		return
+	}
+	s.discard.owed = false
+	if kind == .Mark && length > 0 {
+		v, ok := query_view(s)
+		s.discard.owed = ok && !v.has_mark
+	}
 }
 
 @(private)
@@ -440,32 +471,22 @@ imp_unmark_text :: proc "c" (self: rawptr, _: NS.SEL) {
 	if s == nil {
 		return
 	}
-	if !routed(s) {
-		unmark(s)
-		return
-	}
-	if !message_begin(s, .Unmark) {
-		return
-	}
+	if !message_begin(s, .Unmark) do return
 	defer message_end(s)
+	owed := s.discard.owed
 	if route_deliver(s, Message{kind = .Unmark, selected = MISSING, replacement = MISSING, key = s.key}) == .Session {
 		unmark(s)
 	}
+	if s.last == .None && !still_marked(s) do s.discard.owed = owed
 }
 
-// The session bound to `view` if it may answer a native query now.
+// lifetime: the caller owns the view. A successful lookup pins its session until query_end.
 @(private)
-query_session :: proc(view: rawptr) -> ^Session {
-	s := bound_session(view)
-	if s == nil || !s.inited {
-		return nil
-	}
-	pin(s)
-	if !query_permitted(s) {
-		query_end(s)
-		return nil
-	}
-	return s
+query_session :: proc(view: rawptr) -> (s: ^Session, allowed: bool) {
+	p := bound_session(view)
+	if p == nil || !p.inited do return nil, false
+	pin(p)
+	return p, query_permitted(p)
 }
 
 // Pure queries remain silent; an edit nested in a query settles at final release.
@@ -475,54 +496,32 @@ query_end :: proc(s: ^Session) {
 }
 
 @(private)
+query_ranges :: proc(view: rawptr) -> Answered {
+	s, allowed := query_session(view)
+	if s == nil do return {MISSING, MISSING}
+	if allowed do checked_answer(s)
+	answer := s.answered
+	// Settled may destroy the session. The return value contains no borrowed storage.
+	query_end(s)
+	return answer
+}
+
+@(private)
 imp_selected_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	context = runtime.default_context()
-	s := query_session(self)
-	if s == nil {
-		return missing_ns()
-	}
-	defer query_end(s)
-	if s.route.snapshot != nil {
-		v, ok := s.route.snapshot(s.user)
-		if !ok {
-			return missing_ns()
-		}
-		return from_range(view_selected(v))
-	}
-	return from_range(selected_range(s))
+	return from_range(query_ranges(self).sel)
 }
 
 @(private)
 imp_marked_range :: proc "c" (self: rawptr, _: NS.SEL) -> NS._NSRange {
 	context = runtime.default_context()
-	s := query_session(self)
-	if s == nil {
-		return missing_ns()
-	}
-	defer query_end(s)
-	if s.route.snapshot != nil {
-		v, ok := s.route.snapshot(s.user)
-		if !ok {
-			return missing_ns()
-		}
-		return from_range(view_marked(v))
-	}
-	return from_range(marked_range(s))
+	return from_range(query_ranges(self).mark)
 }
 
 @(private)
 imp_has_marked_text :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	context = runtime.default_context()
-	s := query_session(self)
-	if s == nil {
-		return false
-	}
-	defer query_end(s)
-	if s.route.snapshot != nil {
-		v, ok := s.route.snapshot(s.user)
-		return ok && v.has_mark
-	}
-	return has_marked_text(s)
+	return !is_missing(query_ranges(self).mark)
 }
 
 @(private)
@@ -531,24 +530,19 @@ imp_attributed_substring :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, a
 	if actual != nil {
 		actual^ = missing_ns()
 	}
-	s := query_session(self)
-	if s == nil {
-		return nil
-	}
+	s, allowed := query_session(self)
+	if s == nil do return nil
 	defer query_end(s)
+	if !allowed do return nil
+	v, checked := checked_answer(s)
+	if !checked do return nil
 	str: string
 	act: Range
 	ok: bool
 	if s.route.snapshot != nil {
-		v, vok := s.route.snapshot(s.user)
-		if !vok {
-			return nil
-		}
-		lo, hi, rok := range_to_bytes(v.text, to_range(r))
-		if !rok || lo == hi {
-			return nil
-		}
-		str, act, ok = v.text[lo:hi], to_range(r), true
+		lo, hi, clipped, overlap := clip_range(v.text, to_range(r))
+		if !overlap do return nil
+		str, act, ok = v.text[lo:hi], clipped, true
 	} else {
 		str, act, ok = substring(s, to_range(r))
 	}
@@ -577,27 +571,23 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 	if actual != nil {
 		actual^ = missing_ns()
 	}
-	s := query_session(self)
-	if s == nil {
-		return {}
-	}
+	s, allowed := query_session(self)
+	if s == nil do return {}
 	defer query_end(s)
+	if !allowed do return {}
+	v, checked := checked_answer(s)
+	if !checked do return {}
+	generation := s.generation
 	rc: Rect
 	act: Range
 	ok: bool
 	if s.route.snapshot != nil {
-		v, vok := s.route.snapshot(s.user)
-		if !vok {
-			return {}
-		}
 		rc, act, ok = view_first_rect(s, v, to_range(r))
 	} else {
 		rc, act, ok = first_rect(s, to_range(r))
 	}
 	if ok && s.gate.clip != nil do rc, ok = s.gate.clip(s.gate.user, rc)
-	if !ok {
-		return {}
-	}
+	if !ok || generation != s.generation do return {}
 	if actual != nil {
 		actual^ = from_range(act)
 	}
@@ -607,20 +597,21 @@ imp_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS
 @(private)
 imp_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) -> NS.UInteger {
 	context = runtime.default_context()
-	s := query_session(self)
-	if s == nil {
-		return NS.UInteger(NOT_FOUND)
-	}
+	s, allowed := query_session(self)
+	if s == nil do return NS.UInteger(NOT_FOUND)
 	defer query_end(s)
+	if !allowed do return NS.UInteger(NOT_FOUND)
+	v, checked := checked_answer(s)
 	point := Point{f64(p.x), f64(p.y)}
+	if !checked || !text.finite(point.x) || !text.finite(point.y) do return NS.UInteger(NOT_FOUND)
+	generation := s.generation
+	index: uint
 	if s.route.snapshot != nil {
-		v, ok := s.route.snapshot(s.user)
-		if !ok || !text.finite(point.x) || !text.finite(point.y) {
-			return NS.UInteger(NOT_FOUND)
-		}
-		return NS.UInteger(view_index_for_point(s, v, point))
+		index = view_index_for_point(s, v, point)
+	} else {
+		index = index_for_point(s, point)
 	}
-	return NS.UInteger(index_for_point(s, point))
+	return NS.UInteger(index if generation == s.generation else NOT_FOUND)
 }
 
 // ---------------------------------------------------------------------------------
@@ -664,7 +655,7 @@ super_equivalent :: proc(self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 imp_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 	context = runtime.default_context()
 	s := bound_session(self)
-	if s != nil && s.inited && event != nil && s.route.equivalent != nil && gate_permitted(s, .Command) {
+	if s != nil && s.inited && !s.discard.sending && event != nil && s.route.equivalent != nil && gate_permitted(s, .Command) {
 		window := intrinsics.objc_send(^NS.Object, (^NS.Object)(self), "window")
 		if window != nil && rawptr(intrinsics.objc_send(^NS.Object, window, "firstResponder")) == self {
 			if s.busy > 0 || s.delivering {
@@ -688,6 +679,7 @@ imp_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 @(private)
 native_action :: proc(self: rawptr, sel: NS.SEL, sender: rawptr, op: Edit_Op) {
 	s := bound_session(self)
+	if s != nil && s.discard.sending do return
 	if s != nil && s.inited && s.route.action != nil {
 		if !message_begin(s, .Command) {
 			return

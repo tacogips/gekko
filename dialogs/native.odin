@@ -34,6 +34,7 @@ appkit_linked :: proc() -> bool {
 
 Id :: ^NS.Object
 
+POLICY_ACCESSORY :: 1
 POLICY_PROHIBITED :: 2
 UTF8_ENCODING :: 4
 ALERT_FIRST_BUTTON :: 1000 // NSAlertFirstButtonReturn
@@ -99,7 +100,7 @@ Focus :: struct {
 	key:        Id, // retained prior key window, or nil
 }
 
-// Records the prior state and requests activation. The activation policy is never changed.
+// Records the prior focus and requests activation for an inactive accessory app.
 focus_enter :: proc(app: Id) -> Focus {
 	f := Focus {
 		was_active = intrinsics.objc_send(bool, app, "isActive"),
@@ -108,7 +109,10 @@ focus_enter :: proc(app: Id) -> Focus {
 		intrinsics.objc_send(Id, k, "retain")
 		f.key = k
 	}
-	intrinsics.objc_send(nil, app, "activateIgnoringOtherApps:", bool(true))
+	accessory := intrinsics.objc_send(NS.Integer, app, "activationPolicy") == POLICY_ACCESSORY
+	if st.wants_activation(accessory, f.was_active) {
+		intrinsics.objc_send(nil, app, "activateIgnoringOtherApps:", bool(true))
+	}
 	return f
 }
 

@@ -197,17 +197,26 @@ imp_resign :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	p.resolving = true
 	if document_marked(self) {
 		how := p.policy
+		// lifetime: the binding owns the session. After resolve, use the old address
+		// only for identity; detach already consumes the hold.
+		binding := ime.bound_session(self)
+		ime.discard_hold(binding)
 		resolve_mark(p, how)
 		p = lookup(g, id)
 		if how == .Commit && document_marked(self) {
 			resolve_mark(p, .Cancel)
 			p = lookup(g, id)
 		}
-		if document_marked(self) && p.phase != .Closing {
+		marked := document_marked(self)
+		session := ime.bound_session(p.view)
+		if session == binding {
+			if !marked do ime.composition_ended(session)
+			ime.discard_release(session)
+		}
+		if marked && p.phase != .Closing {
 			p.resolving = false
 			return false
 		}
-		ime.discard_marked_text(self)
 	}
 	g.current = 0
 	p.resolving = false
