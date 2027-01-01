@@ -17,6 +17,34 @@ when TEXT_COUNT_WORK {
 	@(private) work_windows: int // windows shaped by fit
 }
 
+
+// These counters account for Core Text objects in the numeric font APIs.
+// They are thread-local because each call creates and releases synchronously.
+when TEXT_COUNT_WORK {
+	@(private, thread_local) font_cf_creates: int
+	@(private, thread_local) font_cf_releases: int
+}
+
+@(private)
+font_cf_made :: proc(object: $T) -> T {
+	when TEXT_COUNT_WORK {
+		if object != nil {
+			font_cf_creates += 1
+		}
+	}
+	return object
+}
+
+@(private)
+font_cf_release :: proc(object: $T) {
+	if object != nil {
+		when TEXT_COUNT_WORK {
+			font_cf_releases += 1
+		}
+		CF.Release(CF.TypeRef(object))
+	}
+}
+
 // One resolved font for many lines. Keep it at a stable address; release with font_destroy.
 Font :: struct {
 	allocator: runtime.Allocator,

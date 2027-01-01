@@ -19,6 +19,9 @@ Proposed calls below omit Odin error return syntax. Constructors initialize empt
 | Call | Contract |
 | --- | --- |
 | `line_init(&line, utf8, family, size_pt, allocator)` | Shape one unwrapped line. Empty family selects the system UI font. Expose the resolved family so substitution is observable. |
+| `font_match(base, size, weight, italic)` | Borrow a Core Text base font and return a +1 font in its resolved family. Release it with `CF.Release`. Weight must be finite and in 1–1000. The matcher prefers slant, then the nearest weight, and retunes a variable face along its weight axis. |
+| `font_families(allocator)` | Copy the installed family names in Core Text order. Delete each nonempty name and the slice with the supplied allocator. |
+| `font_axes(font)` | Read sorted axes from a borrowed Core Text font into a value record, including each axis's minimum, default and maximum. No borrowed storage is returned. |
 | `metrics(&line)` | Advance including trailing spaces, ascent and descent as positive distances, native leading and trailing whitespace width. Default height is ascent + descent + max(0, leading). |
 | `byte_to_utf16(&line, b)`, `utf16_to_byte(&line, u)` | Total scalar conversions. Use the same functions for range endpoints. |
 | `caret_at(&line, b, affinity)`, `hit_test(&line, x_pt)` | Return a safe byte, UTF-16 offset, actual x and primary or secondary affinity. x is relative to the line pen origin. Reject nonfinite input. |
