@@ -85,6 +85,7 @@ UNIT_TESTS = [
     "resident_ended_replies_on_both_paths",
     # The replay adapter's reply decoding, which needs the replay hooks define.
     "resident_ended_reply_decodes_by_code",
+    "rdu_reopen_refusal_retires_each_admitted_attempt",
 ]
 REQUIRED_THEOREMS = [
     "exhaust_never_clean", "violate_never_clean", "quarantine_never_clean", "first_failure_kept",
