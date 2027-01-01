@@ -4,6 +4,8 @@ suite = "test"
 # Added by --all.
 extra = ["verify:scene", "verify:resident-unattended", "verify:dialogs",
          "verify:picking", "verify:accessibility"]
+# raven builds odin reads the project settings of Raven before every test.
+shared = ["raven.json"]
 producers = ["build:raven"]
 tools = ["bin"]
 containers = ["tests", "scripts", "docs", "docs/migration", ".agents", ".agents/skills", ".riela",
