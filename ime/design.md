@@ -185,6 +185,31 @@ Escape with Control is `ä` with Command, and on Polish, Croatian and Slovak QWE
 caller that wants "Control-[ means Escape" on every layout compares `characters` with U+001B. A
 terminal keeps sending `characters`.
 
+## ASCII keys
+
+```odin
+ascii_key :: proc(event: rawptr) -> (key: rune, ok: bool)
+```
+
+Vim's normal mode, key labels and similar states take a key as a command although Command is not
+held. `charactersIgnoringModifiers` is then a kana under Kana Typing, and `command_key` gives the wrong
+letter for Dvorak - QWERTY Command. `ascii_key` translates the key code and Shift of the event in
+the layout macOS uses for ASCII input (`TISCopyCurrentASCIICapableKeyboardLayoutInputSource`).
+With an ASCII layout selected, that is this layout. With Kana Typing it is the ASCII layout used last.
+
+On the main thread, pass a borrowed `NSEvent` of a key down or key up. Command, Control, Option and
+Caps Lock are ignored. The result keeps its case, so Shift-G is `G`, and may be a letter such as `ö`.
+A dead key gives its own character, such as `^`. The procedure keeps nothing after the call and makes
+no Odin allocations.
+
+It returns `0, false` for a missing event, another object, another event type, a missing layout, a
+key that gives no single character, and for control and function characters. Use the key code for Return, Escape
+and the arrows. The caller then falls back to the plain character. Use `ascii_key` only while a
+key is a command. Text that is inserted or searched for keeps the character of the event.
+
+The tests translate named layouts without selecting them. No test selects Kana Typing: that
+the source function returns an ASCII layout there needs a check by hand.
+
 ## Gate
 
 `install_gated` adds a per-view gate to the routed adapter. The view owner

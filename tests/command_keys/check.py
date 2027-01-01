@@ -24,6 +24,8 @@ TASK = "verify:command-keys"
 KEYS = "tests/command_keys"
 FIELD = "tests/text_field"
 TRANSLATION = "ime/command_key.odin"
+IME = "ime"
+ASCII = "ime/ascii_key.odin"
 TESTS = {
     KEYS: ("command_keys_test", (
         "no_value", "chosen_characters", "layouts", "appkit_uses_the_command_plane",
@@ -32,6 +34,9 @@ TESTS = {
         "key_equivalents_use_the_shortcuts", "key_equivalents_obey_permit",
         "shortcuts_read_the_command_character",
     ), ("-define:TEXT_FIELD_COUNT_WORK=true",)),
+    IME: ("gekko_ime", (
+        "ascii_layouts", "ascii_dead_key", "ascii_no_value", "ascii_uses_the_ascii_layout",
+    ), ()),
 }
 MUTANTS = (
     ("plain-character", FIELD,
@@ -44,12 +49,23 @@ MUTANTS = (
      "chosen_characters", "asked 140000"),
     ("half-a-character", KEYS, "if unit >= 0xD800 && unit <= 0xDFFF do return",
      "if unit > 0xFFFE do return", "no_value", "lone high surrogate"),
+    ("ascii-command-plane", IME, "SHIFT_STATE if shift else 0,", "(SHIFT_STATE if shift else 0) | 1,",
+     "ascii_layouts", "Dvorak - QWERTY Command code 4"),
+    ("ascii-lost-shift", IME, "& SHIFT_FLAG != 0", "& (SHIFT_FLAG & 0) != 0",
+     "ascii_uses_the_ascii_layout", "flags 20000"),
+    ("ascii-dead-key", IME, "NO_DEAD_KEYS, &dead", "NO_DEAD_KEYS & 0, &dead",
+     "ascii_dead_key", "circumflex"),
 )
 
 
-def stage_mutant(root, before, after):
+def mutated(package):
+    """The source file that the controls of this test package change."""
+    return ASCII if package == IME else TRANSLATION
+
+
+def stage_mutant(root, rel, before, after):
     """Stage the mutated file and link the remaining sources into its private tree."""
-    rel = Path(TRANSLATION)
+    rel = Path(rel)
     root.mkdir()
     current = Path()
     for component in rel.parts:
@@ -103,7 +119,7 @@ class Check:
             key, _, before, after, test, assertion = control
             label = f"mut-{key}-{mode}"
             root = self.scratch / f"source-{key}-{mode}"
-            stage_mutant(root, before, after)
+            stage_mutant(root, mutated(package), before, after)
             names = (test,)
 
         def build():
@@ -171,8 +187,8 @@ def main():
                                         lambda s=spec, m=mode: check.test(s[1], m, s))
                                        for mode in modes for spec in MUTANTS], width=3)
 
-            anchors = [fault_controls.Anchor(key, TRANSLATION, before)
-                       for key, _, before, *_ in MUTANTS]
+            anchors = [fault_controls.Anchor(key, mutated(package), before)
+                       for key, package, before, *_ in MUTANTS]
             fault_controls.gate(TASK, len(jobs) + 1, anchors, controls, root=ROOT)
     except Exception as error:
         failure = str(error)

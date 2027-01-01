@@ -14,6 +14,8 @@ foreign carbon {
 	kTISPropertyUnicodeKeyLayoutData: rawptr
 	TISCreateInputSourceList :: proc(filter: rawptr, all: b8) -> rawptr ---
 	TISCopyCurrentKeyboardLayoutInputSource :: proc() -> rawptr ---
+	TISCopyCurrentASCIICapableKeyboardLayoutInputSource :: proc() -> rawptr ---
+	LMGetKbdType :: proc() -> u8 ---
 	TISGetInputSourceProperty :: proc(source, key: rawptr) -> rawptr ---
 	UCKeyTranslate :: proc(layout: rawptr, code, action: u16, mods, keyboard, options: u32, dead: ^u32, cap: uint, n: ^uint, out: [^]u16) -> i32 ---
 }
@@ -52,7 +54,7 @@ answers :: proc "contextless" (self: ^NS.Object) -> ^Answers {
 	return (^Answers)(p)
 }
 
-translate :: proc "contextless" (layout: rawptr, code: u16, flags: u64) -> ([8]u16, uint) {
+translate :: proc "contextless" (layout: rawptr, code: u16, flags: u64, keyboard: u32 = 40) -> ([8]u16, uint) {
 	mods: u32
 	if flags & COMMAND != 0 {mods |= 1}
 	if flags & SHIFT != 0 {mods |= 2}
@@ -61,7 +63,7 @@ translate :: proc "contextless" (layout: rawptr, code: u16, flags: u64) -> ([8]u
 	dead: u32
 	out: [8]u16
 	n: uint
-	if UCKeyTranslate(layout, code, 0, mods, 40, 1, &dead, 8, &n, raw_data(out[:])) != 0 {n = 0}
+	if UCKeyTranslate(layout, code, 0, mods, keyboard, 1, &dead, 8, &n, raw_data(out[:])) != 0 {n = 0}
 	return out, n
 }
 
@@ -114,8 +116,12 @@ layout_open :: proc(id: ^NS.String) -> (Layout, bool) {
 	if d == nil {CFRelease(list); return {}, false}
 	return {list, CFDataGetBytePtr(d)}, true
 }
-layout_current :: proc() -> (Layout, bool) {
-	src := TISCopyCurrentKeyboardLayoutInputSource()
+layout_current :: proc() -> (Layout, bool) {return layout_of(TISCopyCurrentKeyboardLayoutInputSource())}
+// The layout macOS uses for ASCII input.
+layout_ascii :: proc() -> (Layout, bool) {return layout_of(TISCopyCurrentASCIICapableKeyboardLayoutInputSource())}
+// lifetime: the returned Layout takes over the caller's reference to src.
+@(private)
+layout_of :: proc(src: rawptr) -> (Layout, bool) {
 	if src == nil {return {}, false}
 	d := TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData)
 	if d == nil {CFRelease(src); return {}, false}
