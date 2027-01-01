@@ -1,5 +1,19 @@
 # status_item test evidence
 
+## Popover coverage
+
+| Check | Scope |
+| --- | --- |
+| Portable state tests | Row styling and height, five display placements, click routing, disabled and unknown primary actions, and overflow on both row policies. |
+| Quint simulation and Odin replay | The 36-step popover trace and seeded random traces compare the live revision, panel state, routes and FIFO after every operation. Source controls reject discarding `keep_open` and clearing open state on every update. |
+| Unattended AppKit scenarios | Panel styling, seven subview frames and accessibility labels, real target/action dispatch, in-place replacement, Escape, resign-key and detach. Fault injection checks every reached acquisition ordinal across attach and the three update paths. A source control detects a retired button with a live target. Each scenario checks that AppKit windows stay hidden and activation stays unchanged. |
+| Gauge consumer | The existing tray host type-checks with the new fields. On-screen interaction with the gauge remains open. |
+
+Run `mise run test:status-item` and `mise run verify:unattended-status-item` for the
+corresponding gates. Set `ODIN_CHECK_CONTROLS=1` to run the source controls.
+The popover state has simulation and replay evidence. Exhaustive model checking
+has no verdict.
+
 ## Accepted verification
 
 The coordinator ran all 82 checks successfully on 2026-12-15. Raven checked

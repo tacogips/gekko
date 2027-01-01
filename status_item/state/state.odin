@@ -46,6 +46,7 @@ Row :: struct {
 	title:            string,
 	enabled, checked: bool,
 	images:           Image_Pair,
+	keep_open:        bool,
 }
 
 Section :: struct {
@@ -57,6 +58,8 @@ Spec :: struct {
 	icon:           Icon,
 	sections:       []Section,
 	images:         Image_Pair,
+	popover:        bool,
+	primary_action_id: u64, // zero means no primary action
 }
 
 Handle :: struct {
@@ -320,11 +323,14 @@ Flat :: struct {
 	title:            string,
 	enabled, checked: bool,
 	images:           Image_Pair,
+	keep_open:        bool,
 }
 
 Plan :: struct {
 	n:    int,
 	rows: [MAX_ROWS]Flat,
+	popover: bool,
+	primary: u64,
 }
 
 plan_has_id :: proc(p: ^Plan, id: u64) -> bool {
@@ -395,6 +401,7 @@ normalize_budget :: proc(sections: []Section, p: ^Plan, remaining: ^u64) -> (ok:
 				enabled = row.enabled,
 				checked = row.checked,
 				images  = row.images,
+				keep_open = row.kind == .Action && row.keep_open,
 			}
 			p.n += 1
 		}
@@ -416,6 +423,10 @@ validate_spec :: proc(spec: Spec, p: ^Plan) -> bool {
 		p^ = {}
 		return false
 	}
+	p.popover = spec.popover && p.n != 0
+	if spec.primary_action_id != 0 && plan_has_id(p, spec.primary_action_id) {
+		p.primary = spec.primary_action_id
+	}
 	return true
 }
 
@@ -425,6 +436,7 @@ Route :: struct {
 	kind:    Row_Kind,
 	id:      u64,
 	enabled: bool,
+	keep_open: bool,
 }
 
 Slot :: struct {
@@ -438,6 +450,8 @@ Slot :: struct {
 	count:    int,
 	fifo:     [MAX_EVENTS]u64,
 	overflow: bool,
+	popover, open: bool,
+	primary: u64,
 }
 
 // A handle is valid only with nonzero lifetime, an in-range slot and an equal lifetime
@@ -550,11 +564,14 @@ commit :: proc(r: ^Registry, c: ^Candidate) -> (Handle, bool) {
 	}
 	s.serial = c.revision
 	s.revision = c.revision
+	s.popover = c.plan.popover
+	s.open = c.update && s.open && s.popover
+	s.primary = c.plan.primary
 	s.nroutes = c.plan.n
 	s.routes = {}
 	for i in 0 ..< c.plan.n {
 		f := c.plan.rows[i]
-		s.routes[i] = Route{f.kind, f.id, f.enabled}
+		s.routes[i] = Route{f.kind, f.id, f.enabled, f.keep_open}
 	}
 	slot_clear_events(s)
 	h := Handle{c.slot, s.lifetime}
@@ -570,6 +587,7 @@ detach :: proc(r: ^Registry, h: Handle) -> Result {
 		return .Invalid_Handle
 	}
 	s.live = false
+	s.popover, s.open, s.primary = false, false, 0
 	s.nroutes = 0
 	s.routes = {}
 	slot_clear_events(s)

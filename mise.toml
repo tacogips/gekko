@@ -397,7 +397,8 @@ production_deps accessibility --require accessibility/press --require accessibil
 production_deps accessibility/press --forbid window --forbid gpu --forbid metal --forbid ui
 production_deps accessibility/nodes --forbid window --forbid gpu --forbid metal --forbid ui
 production_deps accessibility/replay --require accessibility/press --forbid window --forbid gpu --forbid metal
-production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui
+production_deps status_item --require status_item/state --forbid gpu --forbid metal --forbid window --forbid ui --forbid overlay --forbid popup --forbid native_menu --forbid bridge --forbid text --forbid scene_paint
+production_deps status_item/state --forbid gpu --forbid metal --forbid window --forbid ui --forbid overlay --forbid popup --forbid native_menu --forbid bridge --forbid text --forbid scene_paint
 production_deps overlay --forbid native_menu --forbid gpu --forbid metal --forbid window --forbid ui --forbid text --forbid bridge --forbid popup --forbid status_item --forbid scene_paint
 production_deps native_menu --forbid overlay --forbid gpu --forbid metal --forbid window --forbid ui --forbid text --forbid bridge --forbid popup --forbid status_item --forbid scene_paint
 production_deps dialogs --require dialogs/state --forbid status_item --forbid window --forbid ime --forbid text --forbid ui --forbid gpu --forbid metal

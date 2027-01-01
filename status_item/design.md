@@ -4,7 +4,7 @@ Design for independent review, before implementation. Review the invariant, fail
 
 ## Invariant
 
-At each public operation boundary a slot is either vacant with no owned graph or pending events, or owns exactly one registered NSStatusItem and one committed snapshot. Its button, menu and action routes describe the same revision. Each queued event belongs to that revision and names exactly one enabled action. During preparation only the old snapshot is committed. During publication or retirement no action can enter the slot. No native object can keep an Odin caller address alive.
+At each public operation boundary a slot is either vacant with no owned graph or pending events, or owns one committed snapshot with a registered NSStatusItem or an unpublished standalone NSButton. Its host, menu, action routes and any popover content describe the same revision. Each queued event belongs to that revision and names exactly one enabled action. During preparation only the old snapshot is committed. During publication or retirement no action can enter the slot. No native object can keep an Odin caller address alive.
 
 A successful replacement preserves the handle, advances the revision and invalidates all old routes and queued events, even for identical content. A rejected replacement preserves the entire committed state including FIFO order, overflow indication, native object identities and ability to invoke the old menu. Detach invalidates the handle before releasing anything. Reusing a slot cannot revive a handle or route. Delivery transfers a value once, before entering any client code. A delivered value is historical and carries no authority to invoke an action later.
 
@@ -19,10 +19,11 @@ The following is signature notation. Define portable values in state and re-expo
 ```odin
 MAX_SLOTS :: 16
 Icon :: struct { width, height: u32, scale: f64, pixels: []u8, template: bool }
+Image_Pair :: struct { one, two: Icon }
 Row_Kind :: enum { Action, Separator }
-Row :: struct { kind: Row_Kind, id: u64, title: string, enabled, checked: bool }
+Row :: struct { kind: Row_Kind, id: u64, title: string, enabled, checked: bool, images: Image_Pair, keep_open: bool }
 Section :: struct { rows: []Row }
-Spec :: struct { title, tooltip: string, icon: Icon, sections: []Section }
+Spec :: struct { title, tooltip: string, icon: Icon, sections: []Section, images: Image_Pair, popover: bool, primary_action_id: u64 }
 Handle :: struct { slot: u32, lifetime: u64 }
 Event :: struct { handle: Handle, revision, id: u64 }
 Result :: enum {
@@ -32,6 +33,7 @@ Result :: enum {
 }
 Pump_Status :: enum { Idle, Dispatched }
 attach :: proc(spec: Spec) -> (Handle, Result)
+attach_unattended :: proc(spec: Spec) -> (Handle, Result)
 update :: proc(h: Handle, spec: Spec) -> Result
 detach :: proc(h: Handle) -> Result
 poll :: proc(h: Handle) -> (Event, Result)
@@ -95,12 +97,30 @@ Register one private NSObject target subclass once. Check superclass, method sig
 
 1. Validate handle, capacity, serial and complete spec with production state code. Prepare next state separately. Allocate all fallible strings, image, target, rows and menu off the live graph. Balance alloc/init, retain and autorelease on every path. Use explicit failure results for nil returns and injected failures. Clean partial graphs in reverse ownership order.
 2. For attach only, obtain a variable-length item from the system status bar last, retain it explicitly and verify its button. Immediately establish removal on unwind. On update reuse the retained item and verify button before mutation. No removal/recreation on update.
-3. After the last possible reported failure, install the prepared button fields and menu with void setters under the guard, publish the prepared routing state and empty FIFO, then disconnect and release the old graph. No allocation, client hook or recoverable branch in the commit sequence. Atomicity covers observable API decisions and reported failures. It does not promise one compositor frame or recovery from Objective-C exceptions or process abort.
+3. After the last possible reported failure, commit the prepared routing state and empty FIFO, install the prepared graph under the mutation guard, then disconnect and release the old graph. No allocation, client hook or recoverable branch in the commit sequence. Atomicity covers observable API decisions and reported failures. It does not promise one compositor frame or recovery from Objective-C exceptions or process abort.
 4. Detach makes the slot unroutable and clears its queue, unlinks menu and targets, calls removeStatusItem exactly once on the creating bar, releases owned graph and item and leaves the serial high-water mark. Use the same cleanup for partial attach. Never set autosave names.
+
+### Popover
+
+A nonempty spec can opt into a nonmodal popover. With a known primary action, left click
+queues that action and closes an open popover. Right click or Control-click toggles the
+popover or shows the native menu when the spec has only a primary action. With no
+primary action, a click toggles the popover. Escape and key loss close the panel. A
+current enabled row closes it unless its `keep_open` bit is set, including when the queue
+is full. The open bit belongs to the slot and survives an update that keeps the popover.
+The existing plain-menu path is used when both options are absent.
+
+The revision stages its content and control graph before commit. Popover-to-popover
+updates reuse the panel and refresh its accessibility label and position against the
+status button's display. The panel is its own delegate. Retirement disconnects row
+actions before releasing the target, clears the delegate before ordering out a retiring
+panel, and restores the status button's event mask when returning to a plain menu.
+Unattended attachments construct the same views and take the same state transitions
+without presenting or activating anything. See the [migration design](../docs/migration/gekko-popover.md).
 
 ## Application ownership
 
-Hosted clients use their initialized NSApplication and normal event loop. Attach requires an existing application and leaves its delegate, activation policy, main menu, launch state and run state alone. No activation, foreground requests, stop or terminate calls.
+Hosted clients use their initialized NSApplication and normal event loop. Attach requires an existing application and leaves its delegate, activation policy, main menu, launch state and run state alone. Only a registered host handling a click to open its popover requests activation and orders in the panel.
 
 Offer an explicit standalone `begin_accessory` for a fresh process only. Reject existing NSApp, wrong thread and nested startup before mutation. Create sharedApplication, require successful accessory policy and finishLaunching once. Guard launch notifications against reentry. Never replace a delegate. Treat launch as process lifetime, separate from item lifetime. If setup fails report it and leave pumping disabled, without retrying launch on an existing singleton.
 
@@ -138,6 +158,8 @@ For each directed row below run `quint run status_item/lifecycle.qnt --backend r
 | fifo | 100 | Attach, fill 32 with distinguishable order, reject newest, reject disabled, acknowledge overflow twice, pop one, append one across wrap, drain 32, empty poll, then enqueue and pop once more. |
 | callback | 40 | Nested dispatch and pump refused, callback replacement and callback detach/reuse, successful subsequent dispatch, mutation and action recursion rejected. |
 | reset | 48 | Fill and overflow, failed replacement preserves both, successful update clears both, empty poll and false acknowledgement. |
+| media | 64 | Reject invalid media with a full queue, keep the committed revision, then replace it and reject an old token. |
+| popover | 40 | Open and toggle, keep a popover open through a row action and update, close on action and dismissal, route a primary action, retire the popover and reject old tokens. |
 
 Use explicit state fixtures for serial exhaustion in Odin and oracle tests.
 

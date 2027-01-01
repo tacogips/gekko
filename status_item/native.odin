@@ -87,6 +87,10 @@ Kind :: enum {
 	Status_Bar,
 	Witness,
 	Button, // the standalone NSButton owned by a detached graph
+	Panel,
+	Effect,
+	Content,
+	Pop_Button,
 }
 
 @(private = "package")
@@ -337,6 +341,14 @@ Graph :: struct {
 	rows:    [st.MAX_ROWS]Id,
 	has_img: bool,
 	has_ttl: bool,
+	panel:   Id, // +1, lives across popover revisions
+	effect:  Id, // borrowed from panel
+	content: Id, // +1, owned by this revision
+	buttons: [st.MAX_ROWS]Id, // +1 per command, parallel to rows
+	height:  f64,
+	clicks:  bool,
+	mask:    NS.UInteger,
+	masked, labelled: bool,
 }
 
 @(private = "package")
@@ -357,6 +369,7 @@ graph_release_temps :: proc(g: ^Graph) {
 // Disconnects action then target on every row, drops the table references, then the
 // menu, target, image and empty string. Does not touch the status item.
 graph_release_parts :: proc(g: ^Graph) {
+	popover_retire(g)
 	for i in 0 ..< g.nrows {
 		if r := g.rows[i]; r != nil {
 			intrinsics.objc_send(nil, r, "setAction:", NS.SEL(nil))
@@ -380,6 +393,7 @@ graph_release_parts :: proc(g: ^Graph) {
 graph_remove_item :: proc(g: ^Graph) {
 	if g.item != nil {
 		if b := intrinsics.objc_send(Id, g.item, "button"); b != nil {
+			restore_button(g, b)
 			intrinsics.objc_send(nil, b, "setImage:", Id(nil)) // drop AppKit's reference
 		}
 		intrinsics.objc_send(nil, g.item, "setMenu:", Id(nil))
@@ -398,6 +412,7 @@ graph_remove_item :: proc(g: ^Graph) {
 // status bar or item.
 graph_remove_button :: proc(g: ^Graph) {
 	if g.button != nil {
+		restore_button(g, g.button)
 		intrinsics.objc_send(nil, g.button, "setMenu:", Id(nil))
 		intrinsics.objc_send(nil, g.button, "setImage:", Id(nil))
 		release(.Button, g.button)
@@ -554,6 +569,15 @@ imp_witness_dealloc :: proc "c" (self: ^NS.Object, _: NS.SEL) {
 	send(&sup, ObjC.sel_registerName("dealloc"))
 }
 
+native_superclass_matches :: proc(c, super: NS.Class) -> bool {
+	return class_getSuperclass(c) == super
+}
+
+native_method_matches :: proc(c: NS.Class, sel: NS.SEL, want: rawptr) -> bool {
+	m := class_getInstanceMethod(c, sel)
+	return m != nil && method_getImplementation(m) == want
+}
+
 // Registers a private NSObject subclass once; fails closed on a name collision or any
 // layout mismatch. The pair is disposed when it was never registered.
 build_class :: proc(name: cstring, ivar_size: uint, action: bool) -> NS.Class {
@@ -568,11 +592,13 @@ build_class :: proc(name: cstring, ivar_size: uint, action: bool) -> NS.Class {
 	ok := class_addIvar(c, TOKEN_IVAR, ivar_size, 3, "^v")
 	if action {
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("menuAction:"), auto_cast imp_action, "v@:@")) && ok
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("togglePopover:"), auto_cast imp_toggle_popover, "v@:@")) && ok
+		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("popoverAction:"), auto_cast imp_popover_action, "v@:@")) && ok
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_dealloc, "v@:")) && ok
 	} else {
 		ok = bool(ObjC.class_addMethod(c, ObjC.sel_registerName("dealloc"), auto_cast imp_witness_dealloc, "v@:")) && ok
 	}
-	if !ok || class_getSuperclass(c) != super || class_getInstanceVariable(c, TOKEN_IVAR) == nil {
+	if !ok || !native_superclass_matches(c, super) || class_getInstanceVariable(c, TOKEN_IVAR) == nil {
 		ObjC.objc_disposeClassPair(c)
 		return nil
 	}
@@ -585,8 +611,9 @@ build_class :: proc(name: cstring, ivar_size: uint, action: bool) -> NS.Class {
 		want = rawptr(imp_witness_dealloc)
 		sel = ObjC.sel_registerName("dealloc")
 	}
-	m := class_getInstanceMethod(c, sel)
-	if m == nil || method_getImplementation(m) != want {
+	if !native_method_matches(c, sel, want) ||
+	   (action && (!native_method_matches(c, ObjC.sel_registerName("togglePopover:"), rawptr(imp_toggle_popover)) ||
+	               !native_method_matches(c, ObjC.sel_registerName("popoverAction:"), rawptr(imp_popover_action)))) {
 		ObjC.objc_disposeClassPair(c)
 		return nil
 	}
@@ -739,7 +766,7 @@ build_menu :: proc(g: ^Graph, plan: ^st.Plan, tok: st.Token) -> bool {
 }
 
 // Builds every fallible object of a revision off the live graph.
-build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> bool {
+build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token, has_panel := false) -> bool {
 	g.empty = ns_string("")
 	if g.empty == nil {
 		return false
@@ -781,7 +808,12 @@ build_graph :: proc(g: ^Graph, spec: st.Spec, plan: ^st.Plan, tok: st.Token) -> 
 		return false
 	}
 	g.has_img = g.image != nil
-	return build_menu(g, plan, tok)
+	if !build_menu(g, plan, tok) { return false }
+	g.clicks = plan.popover || plan.primary != 0
+	if !plan.popover { return true }
+	g.height = st.panel_height(plan)
+	g_ctx_row = -1
+	return (has_panel || popover_build_panel(g)) && popover_build_content(g, plan)
 }
 
 // Installs prepared fields with void setters. No allocation or recoverable branch.
@@ -795,7 +827,32 @@ install_graph :: proc(menu_owner: Id, button: Id, g: ^Graph) {
 		pos = IMAGE_LEFT if g.has_ttl else IMAGE_ONLY
 	}
 	intrinsics.objc_send(nil, button, "setImagePosition:", NS.Integer(pos))
-	intrinsics.objc_send(nil, menu_owner, "setMenu:", g.menu)
+	if g.clicks {
+		intrinsics.objc_send(nil, menu_owner, "setMenu:", Id(nil))
+		intrinsics.objc_send(nil, button, "setTarget:", g.target)
+		intrinsics.objc_send(nil, button, "setAction:", ObjC.sel_registerName("togglePopover:"))
+		if !g.masked {
+			g.mask = intrinsics.objc_send(NS.UInteger, button, "sendActionOn:", NS.UInteger((1<<2)|(1<<4)))
+			g.masked = true
+		}
+		g.labelled = true
+	} else {
+		restore_button(g, button)
+		intrinsics.objc_send(nil, menu_owner, "setMenu:", g.menu)
+	}
+	if g.labelled {
+		intrinsics.objc_send(nil, button, "setAccessibilityLabel:", graph_label(g))
+	}
+}
+
+// lifetime: g and its host own the installed button through this restoration.
+restore_button :: proc(g: ^Graph, button: Id) {
+	if g.masked {
+		intrinsics.objc_send(nil, button, "setAction:", NS.SEL(nil))
+		intrinsics.objc_send(nil, button, "setTarget:", Id(nil))
+		_ = intrinsics.objc_send(NS.UInteger, button, "sendActionOn:", g.mask)
+		g.masked = false
+	}
 }
 
 // The native object that owns the installed menu: the item (registered) or the standalone
@@ -839,7 +896,7 @@ when ODIN_TEST {
 		   g.nrows != s.nroutes || g.rows[idx] == nil { return false }
 		pool := NS.AutoreleasePool.alloc()->init()
 		defer pool->drain()
-		if intrinsics.objc_send(Id, owner, "menu") != g.menu ||
+		if intrinsics.objc_send(Id, owner, "menu") != (nil if g.clicks else g.menu) ||
 		   int(intrinsics.objc_send(NS.Integer, g.menu, "numberOfItems")) != g.nrows ||
 		   intrinsics.objc_send(Id, g.menu, "itemAtIndex:", NS.Integer(idx)) != g.rows[idx] { return false }
 		row := g.rows[idx]

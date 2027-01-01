@@ -99,6 +99,7 @@ attach_host :: proc(spec: Spec, host: Host) -> (Handle, Result) {
 		return {}, .Native_Failure
 	}
 	install_graph(menu_owner(&staged), button, &staged)
+	popover_install(&staged, button, g_registry.slots[h.slot].open)
 	graph_release_temps(&staged)
 	g_graphs[h.slot] = staged
 	return h, .Ok
@@ -119,7 +120,7 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 	old := &g_graphs[h.slot]
 	staged: Graph
 	tok := st.Token{cand.slot, cand.lifetime, cand.revision}
-	if !build_graph(&staged, spec, &cand.plan, tok) {
+	if !build_graph(&staged, spec, &cand.plan, tok, old.panel != nil) {
 		graph_destroy(&staged)
 		st.abort(&cand)
 		return .Native_Failure
@@ -150,7 +151,13 @@ update :: proc(h: Handle, spec: Spec) -> Result {
 	staged.host = old.host
 	staged.item, staged.bar, staged.button = old.item, old.bar, old.button
 	old.item, old.bar, old.button, old.host = nil, nil, nil, .None
+	staged.mask, staged.masked, staged.labelled = old.mask, old.masked, old.labelled
+	if staged.content != nil && old.panel != nil {
+		staged.panel, staged.effect = old.panel, old.effect
+		old.panel, old.effect = nil, nil
+	}
 	install_graph(menu_owner(&staged), button, &staged)
+	popover_install(&staged, button, g_registry.slots[h.slot].open)
 	graph_release_temps(&staged)
 	retired := old^
 	old^ = staged

@@ -152,7 +152,7 @@ do_send :: proc(sb: ^strings.Builder, id: u64, v: []u64) -> bool {
 	if v[5] != 0 {
 		kind = .Separator
 	}
-	s.routes[0] = st.Route{kind, v[6], v[7] != 0}
+	s.routes[0] = st.Route{kind, v[6], v[7] != 0, false}
 	s.head = int(v[10])
 	for k in 0 ..< int(v[9]) {
 		_ = st.push(s, u64(1000 + k))
@@ -209,7 +209,7 @@ do_fifo :: proc(sb: ^strings.Builder, id: u64, v: []u64) -> bool {
 	s.live, s.lifetime, s.serial, s.revision = true, 1, 1, 1
 	s.nroutes = st.MAX_ROWS
 	for i in 0 ..< st.MAX_ROWS {
-		s.routes[i] = st.Route{.Action, u64(i + 1), true}
+		s.routes[i] = st.Route{.Action, u64(i + 1), true, false}
 	}
 	s.head = int(v[0])
 	h := st.Handle{0, 1}

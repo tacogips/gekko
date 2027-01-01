@@ -229,7 +229,7 @@ module level, so that the anchors can be read without running them.
 | `atlas`, `quad_store`, `layout` | `gate_controls` | replay input tests |
 | `popup`, `surface`, `region_blur`, `image_codec` (**lift**) | source mutants in `gate_controls` | missing row, tampered trace; use the ordinary test binary instead of the baseline copy |
 | `scene_paint` (**lift**) | mutants, `control_theorem` | `control_itf`, `control_oracle_row` |
-| `status_item` (**lift**) | `control_lean`, `control_oracle`, `control_oracle_media`, `control_tooltip`, `control_abort_queue`, `control_second_rep`, `control_stale` | `control_itf` |
+| `status_item` (**lift**) | `control_lean`, `control_oracle`, `control_oracle_media`, `control_tooltip`, `control_abort_queue`, `control_second_rep`, `control_stale`, `control_popover` | `control_itf` |
 | `text_field` | `CONTROLS` | `control_trace` |
 | `images` | `run_mutants` | the rest |
 | `pasteboard` (**lift**) | `gate_mutations` | the rest |
@@ -252,7 +252,7 @@ module level, so that the anchors can be read without running them.
 | `tests/resident_window` (**lift**) | `control_lean`, `control_production`, `control_consumer_memory`, `control_held_window`, `control_frame_hygiene` | `control_itf`, `control_milestones`, `control_visibility` |
 | `tests/resident_unattended` (**lift**) | Lean mutant, `control_mutation` | `witness_controls`, private symbol probe |
 | `tests/unattended_window` | Lean mutant and mutants in `gate_controls`, `gate_fact_controls` | corrupted traces |
-| `tests/unattended_status_item` | the compile of the staged mutant in `gate_compile_only` | pristine staged compile, truncated and corrupted traces |
+| `tests/unattended_status_item` | the compile of the staged representation mutant and the popover row-retirement control | pristine staged compile, truncated and corrupted traces |
 | `tests/geometry_startup` | `run_control` for `CONTROLS` | the rest |
 | `tests/dialogs`, `tests/file_sheet` (**lift**) | Lean mutants, `mutant_replay` | corrupted traces, changed expectation |
 | `tests/check_runner` | M1 and following, model refutation | tests |

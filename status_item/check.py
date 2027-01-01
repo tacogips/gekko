@@ -19,7 +19,7 @@ Gates, in order (a missing piece of evidence is a failure, never a skip):
                                main-thread process per native scenario, in each selected mode,
                                memory tracking with bad memory fatal
   example                      the external consumer `--smoke`, in each selected mode
-  Quint and replay             six directed scenarios and two seeded random sets
+  Quint and replay             directed scenarios and two seeded random sets
                                (rust backend, ITF), replayed against production transitions
   baseline then controls       a false Lean conclusion, a flipped production decision seen by
                                the oracle comparison, a corrupted ITF post-state, and a disabled
@@ -73,7 +73,7 @@ RANDOM_TRACES = 50
 RANDOM_STEPS = 60
 DIRECTED = [  # name, budget, seed
     ("capacity", 24, 11), ("rollback", 32, 12), ("routes", 32, 13),
-    ("fifo", 100, 14), ("callback", 40, 15), ("reset", 48, 16), ("media", 64, 17),
+    ("fifo", 100, 14), ("callback", 40, 15), ("reset", 48, 16), ("media", 64, 17), ("popover", 40, 18),
 ]
 U64 = 2**64 - 1
 SYSTEM_PREFIXES = ("/System/Library/Frameworks/", "/usr/lib/")
@@ -110,11 +110,13 @@ REQUIRED_STATE_TESTS = [
     # media extension (state/media_test.odin)
     "tooltip_limits", "forged_descriptors", "icon_length_and_legacy", "pair_rules", "media_sources",
     "image_budget", "required_fixture", "media_publication",
+    "look_rules", "click_table", "press_full_queue_closes", "primary_rules", "secondary_click_rules",
+    "place_on_displays",
 ]
 # Production decisions the oracle and replay drivers must call, never re-implement.
 DECISION_PROCS = ["busy", "enter", "leave", "normalize", "validate_spec", "valid_icon", "valid_string",
                   "choose_slot", "prepare_attach", "prepare_update", "commit", "detach", "push", "pop", "poll",
-                  "take_overflow", "send_entered", "send", "slot_of",
+                  "take_overflow", "send_entered", "send", "slot_of", "click", "press", "dismiss",
                   "valid_text", "valid_tooltip", "slice_span_ok", "icon_length", "icon_absent", "present_cost",
                   "legacy_scale_ok", "pair_absent", "pair_cost", "debit", "valid_button_media", "normalize_budget"]
 REQUIRED_NATIVE_TESTS = ["worker_rejection"] + SCENARIOS
@@ -124,6 +126,12 @@ IMPORTS = {
     "status_item/state/state.odin": {"core:unicode/utf8"},
     "status_item/state/state_test.odin": {"core:math", "core:testing"},
     "status_item/state/media_test.odin": {"core:testing"},
+    "status_item/state/popover.odin": set(),
+    "status_item/state/popover_test.odin": {"core:testing"},
+    "status_item/popover.odin": {"base:intrinsics", "base:runtime", "state",
+                                 "core:sys/darwin/Foundation", "core:sys/darwin/ObjectiveC"},
+    "status_item/popover_test.odin": {"base:intrinsics", "core:fmt", "core:testing", "core:sys/darwin/Foundation",
+                                      "core:sys/darwin/ObjectiveC"},
     "status_item/status_item.odin": {"base:intrinsics", "state", "core:sys/darwin/Foundation"},
     "status_item/native.odin": {"base:intrinsics", "base:runtime", "core:mem", "state",
                                 "core:sys/darwin/Foundation", "core:sys/darwin/ObjectiveC"},
@@ -349,18 +357,21 @@ def check_hygiene(h):
         if got != allowed:
             raise Gate(f"{rel}: imports {sorted(got)} differ from the reviewed set {sorted(allowed)}")
     for rel in IMPORTS:
+        text = re.sub(r"//[^\n]*", "", (REPO / rel).read_text())
         if "status_item/state" in rel or "replay" in rel or "oracle" in rel:
-            text = re.sub(r"//[^\n]*", "", (REPO / rel).read_text())
             if re.search(r"vendor:darwin|sys/darwin|AppKit|foreign import", text):
                 raise Gate(f"{rel}: headless code must not reach AppKit, Foundation or foreign libraries")
-        if FORBIDDEN_FACADE.search(re.sub(r"//[^\n]*", "", (REPO / rel).read_text())) and not rel.endswith("_test.odin"):
+        if rel == "status_item/popover.odin":
+            text = text.replace('"window"', '')  # AppKit's NSView selector
+        if FORBIDDEN_FACADE.search(text) and not rel.endswith("_test.odin"):
             raise Gate(f"{rel}: forbidden window/metal reference")
     for rel in ("status_item/oracle/main.odin", "status_item/replay/main.odin"):
         text = (REPO / rel).read_text()
         for name in DECISION_PROCS:
             if re.search(rf"^{name}\s*::\s*proc", text, re.M):
                 raise Gate(f"{rel} re-implements the production decision `{name}`; it must call state")
-    state_src = (REPO / "status_item/state/state.odin").read_text()
+    state_src = "\n".join((REPO / rel).read_text() for rel in
+                           ("status_item/state/state.odin", "status_item/state/popover.odin"))
     if re.search(r"^g_\w+\s*:", state_src, re.M):
         raise Gate("state must have no mutable globals")
     native = (REPO / "status_item/native.odin").read_text()
@@ -384,7 +395,7 @@ def check_hygiene(h):
                   "MAX_STRIP_W :: 4096", "MAX_STRIP_H :: 512", "MAX_DIM :: 512"):
         if const not in state_text:
             raise Gate(f"state.odin must define `{const}`")
-    state_tests = test_names(PKG / "state/state_test.odin") + test_names(PKG / "state/media_test.odin")
+    state_tests = [name for path in sorted((PKG / "state").glob("*_test.odin")) for name in test_names(path)]
     native_tests = test_names(PKG / "native_test.odin")
     for need in REQUIRED_STATE_TESTS:
         if need not in state_tests:
@@ -1123,8 +1134,16 @@ def expected_sequences():
              [("update", 0), ("send", 11), ("poll", 5), ("take", 0), ("send", 16), ("poll", 0), ("update", 0),
               ("detach", 0)])
     assert len(media) == 53
+    popover = [
+        ("attach", 0), ("press", 11), ("click", 20), ("press", 16), ("capture", 0), ("update", 0),
+        ("press", 11), ("press", 14), ("press", 12), ("hold", 0), ("click", 10), ("dismiss", 6),
+        ("release", 0), ("update", 2), ("press", 16), ("dismiss", 5), ("click", 20), ("dismiss", 0),
+        ("click", 20), ("click", 21), ("update", 0), ("click", 20), ("click", 16), ("click", 20),
+        ("update", 0), ("click", 22), ("click", 16), ("update", 0), ("click", 20), ("click", 14),
+        ("click", 20), ("detach", 0), ("click", 11), ("attach", 0), ("press", 11), ("detach", 0),
+    ]
     return {"capacity": cap, "rollback": rollback, "routes": routes, "fifo": fifo, "callback": callback,
-            "reset": reset, "media": media}
+            "reset": reset, "media": media, "popover": popover}
 
 
 def load_trace(path):
@@ -1201,7 +1220,9 @@ def gate_replay(h, traces):
     required_pairs = {"attach:0", "attach:3", "attach:6", "update:0", "update:1", "update:2", "update:6",
                       "prepfail:8", "detach:0", "detach:1", "poll:0", "poll:5", "take:0", "dbegin:0", "dbegin:6",
                       "pump:6", "hold:0", "release:0", "capture:0", "send:10", "send:11", "send:12", "send:14",
-                      "send:15", "send:16"}
+                      "send:15", "send:16",
+                      "click:10", "click:11", "click:14", "click:16", "click:20", "click:21", "click:22",
+                      "press:11", "press:12", "press:14", "press:16", "dismiss:0", "dismiss:5", "dismiss:6"}
     for mode in MODES:
         exe = fresh(h.run_dir / "bin" / f"replay-{mode}")
         dep = Path(str(exe) + ".deps.json")
@@ -1215,7 +1236,9 @@ def gate_replay(h, traces):
         if not m or int(m.group(1)) != len(directed) or int(m.group(2)) != want_steps or "memory error" in err:
             raise Gate(f"replay-directed-{mode}: {m.group(0) if m else None}, wanted {want_steps} steps")
         expected = expected_sequences()
-        logs = re.findall(r"^TRACE (\S+) steps=(\d+) log=(.*)$", out, re.M)
+        logs = re.findall(r"^TRACE (.+?) steps=(\d+) log=(.*)$", out, re.M)
+        if len(logs) != len(directed):
+            raise Gate(f"replay-directed-{mode}: missing per-trace logs")
         by_path = {p: name for name, p, _ in traces["directed"]}
         for path, steps, log in logs:
             ops = [tuple(x.split(":")[:2]) for x in log.split(",") if x]
@@ -1239,7 +1262,7 @@ def gate_replay(h, traces):
             raise Gate(f"replay-random-{mode}: no KINDS line")
         kinds = {k: int(v) for k, v in (item.split("=") for item in km.group(1).split(";") if item)}
         for opname in ("attach", "update", "prepfail"):
-            for kind in range(7, 11):
+            for kind in range(7, 15):
                 if kinds.get(f"{opname}:{kind}", 0) < 1:
                     raise Gate(f"replay-random-{mode}: random {opname} never used spec kind {kind}")
         h.coverage[f"replay_random_kinds_{mode}"] = kinds
@@ -1560,7 +1583,7 @@ def control_abort_queue(h, traces):
 
 def control_second_rep(h):
     case = "media-second-rep"
-    root, digests = stage_tree(h, case, ["state"], ["native.odin", "native_test.odin", "status_item.odin"])
+    root, digests = stage_tree(h, case, ["state"], ["native.odin", "native_test.odin", "popover.odin", "status_item.odin"])
     defines = ["-define:ODIN_TEST_INLINE=true"]
     select = "-tests:status_item.media_content"
 
@@ -1600,9 +1623,43 @@ MEDIA_MUTANTS = (
 )
 
 
+POPOVER_MUTANTS = (
+    ("popover-keep-open", "state/popover.odin", "s.open = s.routes[row].keep_open", "s.open = false", 4),
+    ("popover-open-update", "state/state.odin", "s.open = c.update && s.open && s.popover", "s.open = false", 6),
+)
+
+
+def control_popover(h, traces, case, rel, old, new, step):
+    root, digests = stage_tree(h, case, ["state", "replay"])
+    (root / "vendor" / "raven").mkdir(parents=True)
+    (root / "vendor" / "raven" / "quint-odin").symlink_to(REPO / "vendor" / "raven" / "quint-odin")
+    trace = next(t for t in traces["directed"] if t[0] == "popover")[1]
+
+    def build(label):
+        exe = fresh(root / f"replay-{label}")
+        dep = Path(str(exe) + ".deps.json")
+        h.run(f"control-{case}-build-{label}", odin_build(root / "status_item" / "replay", "debug", exe, dep))
+        assert_staged(dep, root, case)
+        return exe
+
+    pristine = build("pristine")
+    out, _ = h.run(f"control-{case}-baseline", [pristine, trace])
+    if "REPLAY traces=1" not in out:
+        raise Gate(f"control {case}: staged pristine replay did not pass")
+    mutate_once(root, digests, rel, old, new, case)
+    mutant = build("mutant")
+    out, err = h.run(f"control-{case}-mutant", [mutant, trace], expect_fail=True)
+    if h.last()["exit"] != 1 or f"step {step}" not in out + err or "field opn" not in out + err:
+        raise Gate(f"control {case}: replay did not detect the open state at step {step}")
+    h.coverage["controls"].append(case)
+
+
 def gate_controls(h, corpus, lean_lines, traces):
     def media(case, old, new, group):
         return case, lambda: control_oracle_media(h, corpus, lean_lines, case, old, new, group)
+
+    def popover(case, *args):
+        return case, lambda: control_popover(h, traces, case, *args)
 
     jobs = [
         ("lean-false-theorem", lambda: control_lean(h)),
@@ -1613,14 +1670,15 @@ def gate_controls(h, corpus, lean_lines, traces):
         ("media-tooltip-limit", lambda: control_tooltip(h)),
         ("media-abort-loses-queue", lambda: control_abort_queue(h, traces)),
         ("media-second-rep", lambda: control_second_rep(h)),
+        *[popover(*case) for case in POPOVER_MUTANTS],
     ]
     h.coverage["controls"] = []
     check_runner.parallel(jobs)
     order = [name for name, _ in jobs]
     ran = h.coverage["controls"]
     h.coverage["controls"] = sorted(ran, key=lambda name: order.index(name) if name in order else len(order))
-    if len(ran) != 8:
-        raise Gate(f"expected eight source controls, ran {h.coverage['controls']}")
+    if len(ran) != len(jobs):
+        raise Gate(f"expected {len(jobs)} source controls, ran {h.coverage['controls']}")
 
 
 def main():
@@ -1655,6 +1713,8 @@ def main():
             fault_controls.Anchor("media-second-rep", "status_item/native.odin", SECOND_REP_ANCHOR),
             *[fault_controls.Anchor(name, "status_item/state/state.odin", old)
               for name, old, _, _ in MEDIA_MUTANTS],
+            *[fault_controls.Anchor(name, "status_item/" + rel, old)
+              for name, rel, old, _, _ in POPOVER_MUTANTS],
         ]
         fault_controls.gate("test:status-item", h.coverage["state_tests"], anchors,
                             lambda: gate_controls(h, corpus, lean_lines, traces), root=REPO)

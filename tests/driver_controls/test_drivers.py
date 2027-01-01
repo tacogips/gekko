@@ -561,7 +561,8 @@ class Drivers(Case):
                 def group(self, *a):
                     return "marker"
 
-            found = {key: Marker(marker) for key in ("lifecycle", "faults", "capacity", "replay")}
+            scenarios = (*status.DETACHED_SCENARIOS, *status.POPOVER_SCENARIOS)
+            found = {key: Marker(marker) for key in ("replay", *(name.split("_", 1)[1] for name, _ in scenarios))}
             with mock.patch.object(status, "markers", lambda *a: found), \
                     mock.patch.object(status, "zero_registration", lambda *a, **k: None), \
                     mock.patch.object(status, "load_trace", lambda p: None), \

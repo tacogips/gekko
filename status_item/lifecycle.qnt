@@ -13,21 +13,29 @@
 //   8 same routes, invalid second row pair (invalid)
 //   9 valid, changed pair contents, same ids [1,2]/[1,1]
 //   10 over the image budget: thirteen maximal menu pairs (invalid)
+//   11 popover [1,2,3]/[1,1,0], row 1 keeps it open   12 popover, primary 2, [1,2]/[1,1], row 1 keeps it open
+//   13 no popover, primary 1, [1,2]/[1,1]   14 popover, primary 2 on a disabled row [1,2]/[1,0]
 // Handle mode hm: 0 the slot's current lifetime, 1 a wrong lifetime.
 // Send token mode tm: 0 current token, 1 captured token, 2 foreign receiver, 3 sender not found.
 //
 // Operations (a b c): attach k | update slot k hm | prepfail slot k hm | detach slot hm |
 //   poll slot hm | take slot hm | dbegin slot hm | dend | send slot row tm | capture slot |
 //   pump | hold guard | release guard   (guard 0 mutation, 1 pump, 2 action)
+//   click slot secondary (the status button) | press slot row tm (a popover row) |
+//   dismiss slot (Escape or lost key status)
+// Popover columns: pop (the revision has one), opn (it is open), pri (primary action id, 0 none),
+//   kee (keep-open bits per row), was (opn before the step).
 //
 // Result codes: 0 ok, 1 invalid handle, 2 bad input, 3 capacity, 5 empty, 6 busy,
 //   8 injected preparation failure, 10 + send outcome (0 busy, 1 stale, 2 foreign,
-//   3 invalid row, 4 disabled, 5 full, 6 accepted).
+//   3 invalid row, 4 disabled, 5 full, 6 accepted). A primary click gives the same codes.
+//   20 popover opened, 21 popover closed, 22 menu shown.
 module lifecycle {
   type S = {
     live: List[int], life: List[int], ser: List[int], rev: List[int],
     rid: List[List[int]], ren: List[List[int]], q: List[List[int]], ovf: List[int],
-    mut: int, dsp: int, pmp: int, act: int, cs: int, cl: int, cr: int
+    mut: int, dsp: int, pmp: int, act: int, cs: int, cl: int, cr: int,
+    pop: List[int], opn: List[int], pri: List[int], kee: List[List[int]]
   }
   type Out = { n: S, r: int, d: int, ac: int }
   type Op = { o: str, x: int, y: int, z: int }
@@ -51,6 +59,11 @@ module lifecycle {
   var cs: int
   var cl: int
   var cr: int
+  var pop: List[int]
+  var opn: List[int]
+  var pri: List[int]
+  var kee: List[List[int]]
+  var was: List[int]
   var res: int
   var dlv: int
   var acc: int
@@ -72,6 +85,8 @@ module lifecycle {
     else if (k == 5) [1, 2, 3, 4, 5, 6, 7, 8]
     else if (k == 6) [1, 2]
     else if (k == 7 or k == 9) [1, 2]
+    else if (k == 11) [1, 2, 3]
+    else if (k >= 12) [1, 2]
     else []
   pure def specEns(k: int): List[int] =
     if (k == 0) [1]
@@ -81,11 +96,21 @@ module lifecycle {
     else if (k == 6) [1, 1]
     else if (k == 7) [1, 0]
     else if (k == 9) [1, 1]
+    else if (k == 11) [1, 1, 0]
+    else if (k == 12 or k == 13) [1, 1]
+    else if (k == 14) [1, 0]
     else []
+  pure def specKee(k: int): List[int] =
+    if (k == 11) [1, 0, 0]
+    else if (k == 12) [1, 0]
+    else specEns(k).foldl([], (l, _) => l.append(0))
+  pure def specPop(k: int): int = if (k == 11 or k == 12 or k == 14) 1 else 0
+  pure def specPri(k: int): int = if (k == 12 or k == 14) 2 else if (k == 13) 1 else 0
 
   def cur: S = {
     live: live, life: life, ser: ser, rev: rev, rid: rid, ren: ren, q: q, ovf: ovf,
-    mut: mut, dsp: dsp, pmp: pmp, act: act, cs: cs, cl: cl, cr: cr
+    mut: mut, dsp: dsp, pmp: pmp, act: act, cs: cs, cl: cl, cr: cr,
+    pop: pop, opn: opn, pri: pri, kee: kee
   }
   def same(r: int): Out = { n: cur, r: r, d: 0, ac: 0 }
 
@@ -104,7 +129,9 @@ module lifecycle {
     {
       n: { ...cur, live: replaceAt(live, s, 1), life: replaceAt(life, s, nv), ser: replaceAt(ser, s, nv),
            rev: replaceAt(rev, s, nv), rid: replaceAt(rid, s, specIds(k)), ren: replaceAt(ren, s, specEns(k)),
-           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0) },
+           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0),
+           pop: replaceAt(pop, s, specPop(k)), opn: replaceAt(opn, s, 0), pri: replaceAt(pri, s, specPri(k)),
+           kee: replaceAt(kee, s, specKee(k)) },
       r: 0, d: 0, ac: 0
     }
   }
@@ -119,7 +146,10 @@ module lifecycle {
     {
       n: { ...cur, ser: replaceAt(ser, s, nv), rev: replaceAt(rev, s, nv),
            rid: replaceAt(rid, s, specIds(k)), ren: replaceAt(ren, s, specEns(k)),
-           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0) },
+           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0),
+           pop: replaceAt(pop, s, specPop(k)), pri: replaceAt(pri, s, specPri(k)), kee: replaceAt(kee, s, specKee(k)),
+           // an open popover stays open while the new revision still has one
+           opn: replaceAt(opn, s, nth(opn, s) * specPop(k)) },
       r: 0, d: 0, ac: 0
     }
   }
@@ -139,7 +169,8 @@ module lifecycle {
     else if (not(okH(s, hm))) same(1)
     else {
       n: { ...cur, live: replaceAt(live, s, 0), rid: replaceAt(rid, s, []), ren: replaceAt(ren, s, []),
-           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0) },
+           q: replaceAt(q, s, []), ovf: replaceAt(ovf, s, 0),
+           pop: replaceAt(pop, s, 0), opn: replaceAt(opn, s, 0), pri: replaceAt(pri, s, 0), kee: replaceAt(kee, s, []) },
       r: 0, d: 0, ac: 0
     }
 
@@ -187,6 +218,32 @@ module lifecycle {
     else if (tm == 1) sendDecide(cs, cl, cr, row, true)
     else sendDecide(s, nth(life, s), nth(rev, s), if (tm == 3) -1 else row, tm != 2)
 
+  // the popover of slot s closes unless the row keeps it open
+  def shut(t: Out, s: int, keep: int): Out =
+    { n: { ...t.n, opn: replaceAt(t.n.opn, s, nth(t.n.opn, s) * keep) }, r: t.r, d: t.d, ac: t.ac }
+  def rowOf(s: int, id: int): int =
+    // The model's largest valid spec (kind 5) has eight rows.
+    range(0, 8).foldl(-1, (r, i) =>
+      if (r >= 0 or i >= length(nth(rid, s))) r
+      else if (nth(nth(rid, s), i) == id) i else r)
+  def trClick(s: int, sec: int): Out =
+    if (busyM) same(10)
+    else if (nth(live, s) == 0 or (nth(pop, s) == 0 and nth(pri, s) == 0)) same(11)
+    else if (sec == 0 and nth(pri, s) != 0) shut(sendRow(s, rowOf(s, nth(pri, s))), s, 0)
+    else if (nth(pop, s) == 0) same(22)
+    else { n: { ...cur, opn: replaceAt(opn, s, 1 - nth(opn, s)) }, r: 20 + nth(opn, s), d: 0, ac: 0 }
+  def pressDecide(s: int, t: Out, row: int): Out =
+    if (t.r == 11) t
+    else if (nth(opn, s) == 0) same(11) // the surface is gone
+    else if (t.r >= 15) shut(t, s, nth(nth(kee, s), row))
+    else t
+  def trPress(s: int, row: int, tm: int): Out =
+    if (busyM) same(10) else pressDecide(if (tm == 1) cs else s, trSend(s, row, tm), row)
+  def trDismiss(s: int): Out =
+    if (busyM) same(6)
+    else if (nth(opn, s) == 0) same(5)
+    else shut(same(0), s, 0)
+
   def tr(o: str, x: int, y: int, z: int): Out =
     if (o == "attach") trAttach(x)
     else if (o == "update") trUpdate(x, y, z)
@@ -197,6 +254,9 @@ module lifecycle {
     else if (o == "dbegin") trDbegin(x, y)
     else if (o == "dend") { n: { ...cur, dsp: 0 }, r: 0, d: 0, ac: 0 }
     else if (o == "send") trSend(x, y, z)
+    else if (o == "click") trClick(x, y)
+    else if (o == "press") trPress(x, y, z)
+    else if (o == "dismiss") trDismiss(x)
     else if (o == "capture") { n: { ...cur, cs: x, cl: nth(life, x), cr: nth(rev, x) }, r: 0, d: 0, ac: 0 }
     else if (o == "pump") (if (busyP) same(6) else same(0))
     else if (o == "hold") trHold(x)
@@ -210,6 +270,7 @@ module lifecycle {
       rid' = t.n.rid, ren' = t.n.ren, q' = t.n.q, ovf' = t.n.ovf,
       mut' = t.n.mut, dsp' = t.n.dsp, pmp' = t.n.pmp, act' = t.n.act,
       cs' = t.n.cs, cl' = t.n.cl, cr' = t.n.cr,
+      pop' = t.n.pop, opn' = t.n.opn, pri' = t.n.pri, kee' = t.n.kee, was' = opn,
       res' = t.r, dlv' = t.d, acc' = t.ac, unch' = if (t.n == cur) 1 else 0
     }
   }
@@ -219,18 +280,19 @@ module lifecycle {
     live' = zeros, life' = zeros, ser' = zeros, rev' = zeros,
     rid' = emptyLists, ren' = emptyLists, q' = emptyLists, ovf' = zeros,
     mut' = 0, dsp' = 0, pmp' = 0, act' = 0, cs' = 0, cl' = 0, cr' = 0,
+    pop' = zeros, opn' = zeros, pri' = zeros, kee' = emptyLists, was' = zeros,
     res' = 0, dlv' = 0, acc' = 0, unch' = 1, pc' = 0
   }
 
   // ---- random steps -------------------------------------------------------------------
-  action sAttach = { nondet k = 0.to(10).oneOf()
+  action sAttach = { nondet k = 0.to(14).oneOf()
     record_op("attach", k, 0, 0) }
   action sUpdate = { nondet s = 0.to(15).oneOf()
-    nondet k = 0.to(10).oneOf()
+    nondet k = 0.to(14).oneOf()
     nondet hm = 0.to(1).oneOf()
     record_op("update", s, k, hm) }
   action sPrepfail = { nondet s = 0.to(15).oneOf()
-    nondet k = 0.to(10).oneOf()
+    nondet k = 0.to(14).oneOf()
     nondet hm = 0.to(1).oneOf()
     record_op("prepfail", s, k, hm) }
   action sSlot(o: str): bool = { nondet s = 0.to(15).oneOf()
@@ -240,6 +302,15 @@ module lifecycle {
     nondet row = 0.to(8).oneOf()
     nondet tm = 0.to(3).oneOf()
     record_op("send", s, row, tm) }
+  action sClick = { nondet s = 0.to(15).oneOf()
+    nondet sec = 0.to(1).oneOf()
+    record_op("click", s, sec, 0) }
+  action sPress = { nondet s = 0.to(15).oneOf()
+    nondet row = 0.to(3).oneOf()
+    nondet tm = 0.to(3).oneOf()
+    record_op("press", s, row, tm) }
+  action sDismiss = { nondet s = 0.to(15).oneOf()
+    record_op("dismiss", s, 0, 0) }
   action sCapture = { nondet s = 0.to(15).oneOf()
     record_op("capture", s, 0, 0) }
   action sGuard(o: str): bool = { nondet g = 0.to(2).oneOf()
@@ -250,7 +321,7 @@ module lifecycle {
       sAttach, sAttach, sUpdate, sPrepfail,
       sSlot("detach"), sSlot("poll"), sSlot("take"), sSlot("dbegin"),
       record_op("dend", 0, 0, 0), sSend, sSend, sSend, sSend, sCapture, record_op("pump", 0, 0, 0),
-      sGuard("hold"), sGuard("release")
+      sGuard("hold"), sGuard("release"), sClick, sClick, sClick, sPress, sPress, sDismiss
     },
     pc' = pc
   }
@@ -277,13 +348,28 @@ module lifecycle {
       nth(live, i) == 0 or nth(life, i) <= nth(ser, i)
     }),
     // a failed replacement or refused call preserves every column
-    (res >= 1 and res <= 14) implies unch == 1,
+    // (a click on a disabled primary row still closes an open popover)
+    (res >= 1 and res <= 14 and op != "click") implies unch == 1,
+    (op == "click" and res <= 11) implies unch == 1,
     // an accepted send appended exactly the routed, enabled id of a current token
-    (acc != 0) implies (op == "send" and res == 16),
+    (acc != 0) implies ((op == "send" or op == "click" or op == "press") and res == 16),
     (op == "send" and c == 1 and res == 16) implies
       (nth(live, cs) == 1 and nth(life, cs) == cl and nth(rev, cs) == cr),
     // a refused guard entry never changes the guards
-    (op == "dbegin" and res == 6) implies unch == 1
+    (op == "dbegin" and res == 6) implies unch == 1,
+    // popover: only a live revision that has one is open, and only a click opens it
+    0.to(15).forall(i => and {
+      length(nth(kee, i)) == length(nth(rid, i)),
+      nth(opn, i) == 0 or (nth(live, i) == 1 and nth(pop, i) == 1),
+      nth(live, i) == 1 or (nth(pop, i) == 0 and nth(pri, i) == 0),
+      (nth(was, i) == 0 and nth(opn, i) == 1) implies (op == "click" and a == i and res == 20),
+      (nth(was, i) == 1 and nth(opn, i) == 0) implies
+        (op == "click" or op == "press" or op == "dismiss" or op == "detach" or (op == "update" and nth(pop, i) == 0))
+    }),
+    // a delivered press came from the open popover, and only a keep-open row leaves it open
+    (op == "press" and c == 0 and res >= 15) implies
+      (nth(was, a) == 1 and nth(opn, a) == nth(nth(kee, a), b)),
+    (op == "click" and res >= 12 and res <= 16) implies nth(opn, a) == 0
   }
 
   // ---- directed scenarios -----------------------------------------------------------------
@@ -394,4 +480,19 @@ module lifecycle {
     pc == 53, res == 0, op == "detach", nth(live, 0) == 0, nth(ser, 0) == 3,
     length(nth(q, 0)) == 0, nth(ovf, 0) == 0
   }
+
+  // popover: open, keep-open, action, close, and every way the surface can disappear
+  pure val popoverScript: List[Op] = [
+    mk("attach", 11, 0, 0), mk("press", 0, 0, 0), mk("click", 0, 0, 0), mk("press", 0, 0, 0),
+    mk("capture", 0, 0, 0), mk("update", 0, 11, 0), mk("press", 0, 0, 1), mk("press", 0, 2, 0),
+    mk("press", 0, 0, 2), mk("hold", 0, 0, 0), mk("click", 0, 0, 0), mk("dismiss", 0, 0, 0),
+    mk("release", 0, 0, 0), mk("update", 0, 3, 0), mk("press", 0, 1, 0), mk("dismiss", 0, 0, 0),
+    mk("click", 0, 0, 0), mk("dismiss", 0, 0, 0), mk("click", 0, 0, 0), mk("click", 0, 0, 0),
+    mk("update", 0, 12, 0), mk("click", 0, 1, 0), mk("click", 0, 0, 0), mk("click", 0, 1, 0),
+    mk("update", 0, 13, 0), mk("click", 0, 1, 0), mk("click", 0, 0, 0), mk("update", 0, 14, 0),
+    mk("click", 0, 1, 0), mk("click", 0, 0, 0), mk("click", 0, 1, 0), mk("detach", 0, 0, 0),
+    mk("click", 0, 0, 0), mk("attach", 11, 0, 0), mk("press", 0, 0, 0), mk("detach", 0, 0, 0)
+  ]
+  action popover = runScript(popoverScript)
+  val popoverDone: bool = and { pc == 36, res == 0, op == "detach", nth(live, 0) == 0, nth(opn, 0) == 0 }
 }

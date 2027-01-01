@@ -120,6 +120,18 @@ build_spec :: proc(k: i64, s: ^Spec_Store) -> st.Spec {
 		}
 		s.secs[0] = {s.a[:13]}
 		return st.Spec{sections = s.secs[:1]}
+	case 11, 12, 13, 14:
+		s.a[0], s.a[1] = act(1, true), act(2, k != 14)
+		s.a[0].keep_open = k == 11 || k == 12
+		if k == 11 {
+			s.a[2] = act(3, false)
+		}
+		s.secs[0] = {s.a[:3 if k == 11 else 2]}
+		return st.Spec{
+			sections = s.secs[:1],
+			popover = k != 13,
+			primary_action_id = 0 if k == 11 else (1 if k == 13 else 2),
+		}
 	}
 	return st.Spec{}
 }
@@ -144,7 +156,7 @@ g_steps: int
 g_traces: int
 g_updates: int
 
-MAX_KIND :: 10 // spec kinds 0..10 of lifecycle.qnt
+MAX_KIND :: 14 // spec kinds 0..14 of lifecycle.qnt
 g_kinds: [3][MAX_KIND + 1]int // spec kind counts of attach, update and prepfail steps
 
 code_of :: proc(r: st.Result) -> i64 {
@@ -424,8 +436,8 @@ act_capture :: proc(s: ^Sut, row: q.Row) -> bool {
 	return true
 }
 
-act_send :: proc(s: ^Sut, row: q.Row) -> bool {
-	if !begin_step(s, "send", row, R15, {0, 8}, {0, 3}) {return false}
+route_action :: proc(s: ^Sut, row: q.Row, op: string) -> bool {
+	if !begin_step(s, op, row, R15, {0, 8}, {0, 3}) {return false}
 	slot := &s.r.slots[s.a]
 	tok := st.Token{u32(s.a), slot.lifetime, slot.revision}
 	if s.c == 1 {
@@ -435,7 +447,12 @@ act_send :: proc(s: ^Sut, row: q.Row) -> bool {
 	if s.c == 3 {
 		rowi = -1
 	}
-	out := st.send(s.r, tok, s.c != 2, rowi)
+	out: st.Send_Outcome
+	if op == "press" {
+		out, _ = st.press(s.r, tok, s.c != 2, rowi)
+	} else {
+		out = st.send(s.r, tok, s.c != 2, rowi)
+	}
 	s.res = 10 + i64(out)
 	if out == .Accepted {
 		target := &s.r.slots[tok.slot]
@@ -445,11 +462,46 @@ act_send :: proc(s: ^Sut, row: q.Row) -> bool {
 	return true
 }
 
+act_send :: proc(s: ^Sut, row: q.Row) -> bool {
+	return route_action(s, row, "send")
+}
+
+act_press :: proc(s: ^Sut, row: q.Row) -> bool {
+	return route_action(s, row, "press")
+}
+
+act_click :: proc(s: ^Sut, row: q.Row) -> bool {
+	if !begin_step(s, "click", row, R15, R1, R0) {return false}
+	slot := &s.r.slots[s.a]
+	decision, out := st.click(s.r, st.Token{u32(s.a), slot.lifetime, slot.revision}, true, s.b != 0)
+	switch decision {
+	case .Busy:    s.res = 10
+	case .Ignored: s.res = 11
+	case .Opened:  s.res = 20
+	case .Closed:  s.res = 21
+	case .Menu:    s.res = 22
+	case .Primary:
+		s.res = 10 + i64(out)
+		if out == .Accepted {
+			s.acc = i64(slot.fifo[(slot.head + slot.count - 1) % st.MAX_EVENTS])
+		}
+	}
+	end_step(s)
+	return true
+}
+
+act_dismiss :: proc(s: ^Sut, row: q.Row) -> bool {
+	if !begin_step(s, "dismiss", row, R15, R0, R0) {return false}
+	s.res = code_of(st.dismiss(s.r, u32(s.a)))
+	end_step(s)
+	return true
+}
+
 // ---- comparison ------------------------------------------------------------------------
 
 KNOWN :: [?]string{
 	"op", "a", "b", "c", "live", "life", "ser", "rev", "rid", "ren", "q", "ovf", "mut", "dsp", "pmp",
-	"act", "cs", "cl", "cr", "res", "dlv", "acc", "unch", "pc", "#meta",
+	"act", "cs", "cl", "cr", "pop", "opn", "pri", "kee", "was", "res", "dlv", "acc", "unch", "pc", "#meta",
 }
 
 cmp_int :: proc(ok: ^bool, row: q.Row, key: string, got: i64) {
@@ -532,10 +584,18 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	cmp_int(&ok, row, "c", s.c)
 
 	live, life, ser, rev, ovf := make([]i64, st.MAX_SLOTS, context.temp_allocator), make([]i64, st.MAX_SLOTS, context.temp_allocator), make([]i64, st.MAX_SLOTS, context.temp_allocator), make([]i64, st.MAX_SLOTS, context.temp_allocator), make([]i64, st.MAX_SLOTS, context.temp_allocator)
-	rid, ren, qs: [st.MAX_SLOTS][]i64
+	rid, ren, qs, kee: [st.MAX_SLOTS][]i64
+	pop, opn, pri, was: [st.MAX_SLOTS]i64
+	keep_storage: [st.MAX_SLOTS][st.MAX_ROWS]i64
 	for i in 0 ..< st.MAX_SLOTS {
 		slot := &s.r.slots[i]
 		live[i] = 1 if slot.live else 0
+		pop[i] = 1 if slot.popover else 0
+		opn[i] = 1 if slot.open else 0
+		pri[i] = i64(slot.primary)
+		was[i] = 1 if s.snap.slots[i].open else 0
+		// lifetime: the keep_storage array stays live through cmp_nested below.
+		kee[i] = keep_storage[i][:slot.nroutes]
 		life[i], ser[i], rev[i] = i64(slot.lifetime), i64(slot.serial), i64(slot.revision)
 		ovf[i] = 1 if slot.overflow else 0
 		rid[i] = make([]i64, slot.nroutes, context.temp_allocator)
@@ -543,6 +603,7 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 		for j in 0 ..< slot.nroutes {
 			rid[i][j] = i64(slot.routes[j].id)
 			ren[i][j] = 1 if slot.routes[j].enabled else 0
+			kee[i][j] = 1 if slot.routes[j].keep_open else 0
 		}
 		qs[i] = make([]i64, slot.count, context.temp_allocator)
 		for j in 0 ..< slot.count {
@@ -557,6 +618,11 @@ matches :: proc(s: ^Sut, row: q.Row) -> bool {
 	cmp_nested(&ok, row, "rid", rid)
 	cmp_nested(&ok, row, "ren", ren)
 	cmp_nested(&ok, row, "q", qs)
+	cmp_ints(&ok, row, "pop", pop[:])
+	cmp_ints(&ok, row, "opn", opn[:])
+	cmp_ints(&ok, row, "pri", pri[:])
+	cmp_ints(&ok, row, "was", was[:])
+	cmp_nested(&ok, row, "kee", kee)
 	cmp_int(&ok, row, "mut", 1 if s.r.mutation else 0)
 	cmp_int(&ok, row, "dsp", 1 if s.r.dispatch else 0)
 	cmp_int(&ok, row, "pmp", 1 if s.r.pump else 0)
@@ -593,6 +659,9 @@ make_model :: proc() -> q.Model(Sut) {
 			"release"  = act_release,
 			"capture"  = act_capture,
 			"send"     = act_send,
+			"click"    = act_click,
+			"press"    = act_press,
+			"dismiss"  = act_dismiss,
 		},
 		matches = matches,
 	}

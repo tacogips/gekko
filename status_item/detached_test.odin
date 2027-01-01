@@ -370,14 +370,39 @@ detached_worker_rejection :: proc(t: ^testing.T) {
 
 // ---- failure injection -----------------------------------------------------------------------------
 
+// lifetime: the published graph owns the button except for the duration of attach/update/detach.
+det_click :: proc(g: ^Graph) -> bool {
+	action := intrinsics.objc_send(NS.SEL, g.button, "action")
+	target := intrinsics.objc_send(Id, g.button, "target")
+	return action != nil && target != nil && intrinsics.objc_send(bool, g.button, "sendAction:to:", action, target)
+}
+
+det_no_visible_windows :: proc(t: ^testing.T, baseline: Det_Snapshot) {
+	after := app_snapshot()
+	testing.expect(t, after.active == baseline.active && after.policy == baseline.policy, "activation changed")
+	app := existing_app()
+	windows := intrinsics.objc_send(Id, app, "windows")
+	testing.expect(t, windows != nil, "NSApp.windows must be available")
+	for i in 0 ..< after.windows {
+		win := intrinsics.objc_send(Id, windows, "objectAtIndex:", NS.UInteger(i))
+		testing.expect(t, win != nil && !intrinsics.objc_send(bool, win, "isVisible"), "a window became visible")
+	}
+	expect_unpublished(t, "window check")
+}
+
 det_snapshot_ok :: proc(t: ^testing.T, h: Handle, snap: Graph, label: string, k: int) {
 	g := &g_graphs[h.slot]
-	testing.expectf(t, g.host == snap.host && g.button == snap.button && g.item == nil && g.bar == nil && g.menu == snap.menu && g.target == snap.target && g.image == snap.image && g.rows == snap.rows && g.nrows == snap.nrows, "%s: ordinal %d changed installed identities", label, k)
-	testing.expectf(t, intrinsics.objc_send(Id, g.button, "menu") == snap.menu, "%s: ordinal %d changed the installed menu", label, k)
+	testing.expectf(t, g^ == snap, "%s: ordinal %d changed installed identities", label, k)
+	testing.expectf(t, intrinsics.objc_send(Id, g.button, "menu") == (nil if snap.clicks else snap.menu), "%s: ordinal %d changed the installed menu", label, k)
+	if snap.clicks {
+		testing.expect_value(t, intrinsics.objc_send(Id, g.button, "target"), snap.target)
+		testing.expect_value(t, intrinsics.objc_send(NS.SEL, g.button, "action"), ObjC.sel_registerName("togglePopover:"))
+	}
 }
 
 // Fails every reached acquisition ordinal of a detached attach once from an equivalent state.
 det_exhaust_attach :: proc(t: ^testing.T, fx: ^Fixture, spec: Spec, label: string) -> int {
+	baseline := app_snapshot()
 	fault_reset(0)
 	g_seam_trace, g_seam_n = true, 0
 	h, res := attach_unattended(spec)
@@ -390,6 +415,7 @@ det_exhaust_attach :: proc(t: ^testing.T, fx: ^Fixture, spec: Spec, label: strin
 		testing.expectf(t, g_seams[i].name != "acquire_registered", "%s: registered seam reached", label)
 	}
 	testing.expectf(t, host_seam, "%s: button acquisition seam", label)
+	det_no_visible_windows(t, baseline)
 	if res == .Ok {
 		testing.expect_value(t, detach(h), Result.Ok)
 	}
@@ -407,8 +433,9 @@ det_exhaust_attach :: proc(t: ^testing.T, fx: ^Fixture, spec: Spec, label: strin
 		testing.expect_value(t, h2, Handle{})
 		testing.expectf(t, balance() == before, "%s: ordinal %d leaked or double-released", label, k)
 		testing.expectf(t, g_registry == reg, "%s: ordinal %d changed the registry", label, k)
+		det_no_visible_windows(t, baseline)
 		drain_pool()
-		for kind in ([?]Kind{.Image, .Menu, .Target, .Button}) {
+		for kind in ([?]Kind{.Image, .Menu, .Target, .Button, .Panel, .Effect, .Content, .Pop_Button}) {
 			testing.expectf(t, g_dealloc[kind] - dealloc[kind] == g_acquired[kind] - acquired[kind], "%s: ordinal %d %v deallocation witnesses", label, k, kind)
 		}
 	}
@@ -417,23 +444,33 @@ det_exhaust_attach :: proc(t: ^testing.T, fx: ^Fixture, spec: Spec, label: strin
 	attempts := g_fault_n
 	fault_reset(0)
 	testing.expectf(t, res3 == .Ok && attempts == n, "%s: N+1 succeeds after exactly %d attempts (%d)", label, n, attempts)
+	det_no_visible_windows(t, baseline)
 	if res3 == .Ok {
 		testing.expect_value(t, detach(h3), Result.Ok)
 	}
 	drain_pool()
+	det_no_visible_windows(t, baseline)
 	return n
 }
 
 // The same for an update; every failure keeps the old publication and its queue.
 det_exhaust_update :: proc(t: ^testing.T, fx: ^Fixture, from, to: Spec, label: string) -> int {
+	baseline := app_snapshot()
 	h := det_attach(t, fx, from)
+	det_no_visible_windows(t, baseline)
 	fault_reset(0)
 	g_seam_trace, g_seam_n = true, 0
 	res := update(h, to)
 	g_seam_trace = false
 	n := g_fault_n
+	det_no_visible_windows(t, baseline)
 	testing.expectf(t, res == .Ok && n >= MIN_FAULT_ATTEMPTS, "%s: baseline update (%d attempts)", label, n)
 	testing.expect_value(t, update(h, from), Result.Ok)
+	if from.popover {
+		testing.expect(t, det_click(&g_graphs[h.slot]))
+		testing.expect(t, g_registry.slots[h.slot].open)
+	}
+	det_no_visible_windows(t, baseline)
 	drain_pool()
 	idxs := []int{0, 3}
 	for k in 1 ..= n {
@@ -444,6 +481,10 @@ det_exhaust_update :: proc(t: ^testing.T, fx: ^Fixture, from, to: Spec, label: s
 		reg := g_registry
 		acquired, dealloc := g_acquired, g_dealloc
 		image_before := intrinsics.objc_send(Id, g.button, "image")
+		frame: NS.Rect
+		if snap.panel != nil {
+			frame = intrinsics.objc_send(NS.Rect, snap.panel, "frame")
+		}
 		fault_reset(k)
 		ures := update(h, to)
 		seen := g_fault_n
@@ -453,6 +494,10 @@ det_exhaust_update :: proc(t: ^testing.T, fx: ^Fixture, from, to: Spec, label: s
 		testing.expectf(t, balance() == before, "%s: ordinal %d leaked or double-released", label, k)
 		testing.expectf(t, g_registry == reg, "%s: ordinal %d changed generations, routes or queue", label, k)
 		det_snapshot_ok(t, h, snap, label, k)
+		if snap.panel != nil && g_graphs[h.slot].panel == snap.panel {
+			testing.expect_value(t, intrinsics.objc_send(NS.Rect, snap.panel, "frame"), frame)
+		}
+		det_no_visible_windows(t, baseline)
 		testing.expectf(t, intrinsics.objc_send(Id, g_graphs[h.slot].button, "image") == image_before, "%s: ordinal %d changed the button image", label, k)
 		drain_events(t, h, ids, label)
 		// The retained old menu still dispatches through the real selector.
@@ -460,7 +505,7 @@ det_exhaust_update :: proc(t: ^testing.T, fx: ^Fixture, from, to: Spec, label: s
 		_, pres := poll(h)
 		testing.expect_value(t, pres, Result.Ok)
 		drain_pool()
-		for kind in ([?]Kind{.Image, .Menu, .Target, .Button}) {
+		for kind in ([?]Kind{.Image, .Menu, .Target, .Button, .Panel, .Effect, .Content, .Pop_Button}) {
 			testing.expectf(t, g_dealloc[kind] - dealloc[kind] == g_acquired[kind] - acquired[kind], "%s: ordinal %d %v deallocation witnesses", label, k, kind)
 		}
 	}
@@ -471,6 +516,7 @@ det_exhaust_update :: proc(t: ^testing.T, fx: ^Fixture, from, to: Spec, label: s
 	fault_reset(0)
 	testing.expectf(t, res == .Ok && attempts == n, "%s: N+1 succeeds after exactly %d attempts (%d)", label, n, attempts)
 	testing.expect_value(t, g_registry.slots[h.slot].revision, revision + 1)
+	det_no_visible_windows(t, baseline)
 	return n
 }
 

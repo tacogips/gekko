@@ -72,6 +72,9 @@ QUINT_SEED = 20261221
 RANDOM_TRACES = 8
 RANDOM_STEPS = 30
 DIRECTED = {"lifecycle": 20, "overflow": 42}
+DETACHED_SCENARIOS = (("detached_lifecycle", 0), ("detached_faults", 10), ("detached_capacity", 0))
+POPOVER_SCENARIOS = (("popover_views", 0), ("popover_lifecycle", 0),
+                     ("popover_faults", 10), ("popover_plain_unchanged", 0))
 REQUIRED_THEOREMS = [
     "attach_detached_requests_nothing", "attach_registered_requests_one", "attach_host",
     "update_preserves_host", "update_preserves_regs", "update_preserves_life",
@@ -226,9 +229,10 @@ def gate_tools(h):
 def gate_hygiene(h):
     native = (PKG / "native.odin").read_text()
     facade = (PKG / "status_item.odin").read_text()
+    popover = (PKG / "popover.odin").read_text()
     # 1. every selector site is inside a registered-only procedure
     sites = 0
-    for name, body in procedures(native) + procedures(facade):
+    for name, body in procedures(native) + procedures(facade) + procedures(popover):
         for token in STATUS_SELECTORS:
             if token in body:
                 sites += 1
@@ -263,6 +267,20 @@ def gate_hygiene(h):
                 raise Gate(f"{path.name}: forbidden {token!r}")
         if re.search(r"^import\s+(?:\w+\s+)?\"[^\"]*(window|metal|ui|gpu|bridge|text)\b", text, re.M):
             raise Gate(f"{path.name}: imports a window, Metal or UI package")
+    # Popover presentation selectors must follow the early return for detached hosts.
+    popover_procs = dict(procedures(popover))
+    for selector, entry in (("makeKeyAndOrderFront:", "popover_show"), ("activateIgnoringOtherApps:", "popover_show"),
+                            ("performClick:", "menu_show")):
+        literal = f'"{selector}"'
+        body = popover_procs.get(entry, "")
+        guard = re.search(r"if g\.host != \.Registered[^\n]*\{ return(?: true)? \}", body)
+        if strip_comments(popover).count(literal) != 1 or guard is None or body.find(literal) < guard.end():
+            raise Gate(f"popover.odin: {selector} must follow the registered host guard in {entry}")
+    popover_code = strip_comments(popover)
+    for token in ("core:os", "os.args", "get_env", "lookup_env", "getenv", "NSWorkspace", "NSTask",
+                  "orderFront", "popUpMenu", "addObserver:", "addLocalMonitor", "addGlobalMonitor"):
+        if token in popover_code:
+            raise Gate(f"popover.odin: forbidden {token!r}")
     # 3. the consumer: public import only, never the registered entry
     cons = (PKG / "unattended_consumer" / "main.odin").read_text()
     if re.search(r"\bsi\.attach\(", cons):
@@ -271,7 +289,7 @@ def gate_hygiene(h):
     if imports - {"core:fmt", "core:mem", "core:os", "core:thread", "../"}:
         raise Gate(f"consumer imports outside the allowed set: {sorted(imports)}")
     # 4. no machine specific paths in anything new
-    for path in [*TESTS.rglob("*"), PKG / "detached_test.odin", PKG / "detached_replay_test.odin",
+    for path in [*TESTS.rglob("*"), PKG / "detached_test.odin", PKG / "detached_replay_test.odin", PKG / "popover_test.odin",
                  PKG / "unattended_consumer" / "main.odin"]:
         if path.is_file() and path.suffix in (".odin", ".py", ".lean", ".qnt", ".md") and path != Path(__file__).resolve():
             if re.search(r"/(?:tmp|private|Users|Volumes)/", path.read_text()):
@@ -430,7 +448,7 @@ def gate_native(h):
         exe = test_binary(h, mode, f"worker-{mode}", inline=False)
         out, err = run_selected(h, f"test-worker-{mode}", exe, "detached_worker_rejection")
         check_test_log(out + err, 1, f"worker-{mode}")
-        for scenario, floor in (("detached_lifecycle", 0), ("detached_faults", 10), ("detached_capacity", 0)):
+        for scenario, floor in (*DETACHED_SCENARIOS, *POPOVER_SCENARIOS):
             exe = test_binary(h, mode, f"inline-{mode}")
             binary = build_bundle(h, exe, f"{scenario}-{mode}")
             out, err = run_selected(h, f"test-{scenario}-{mode}", binary, scenario)
@@ -443,7 +461,7 @@ def gate_native(h):
             if floor > 0 and min(int(ms[key]["a"]), int(ms[key]["b"])) < floor:
                 raise Gate(f"{scenario}-{mode}: too few fault ordinals ({ms[key]['a']}, {ms[key]['b']})")
             h.note(f"mark {scenario}-{mode} {ms[key].group(0)}")
-        h.coverage[f"native_{mode}"] = 4
+        h.coverage[f"native_{mode}"] = 1 + len(DETACHED_SCENARIOS) + len(POPOVER_SCENARIOS)
 
 
 def gate_replay(h, traces, controls=True):
@@ -513,6 +531,42 @@ def gate_consumer(h):
 
 
 REP_ANCHOR = "img := make_pair_image(f.images, g.space)"
+RETIRE_BUTTON_ANCHOR = '\t\t\tintrinsics.objc_send(nil, btn, "setAction:", NS.SEL(nil))\n' \
+                       '\t\t\tintrinsics.objc_send(nil, btn, "setTarget:", Id(nil))\n'
+
+
+def control_popover_buttons(h):
+    case = "popover-retired-row"
+    root = h.evidence / "staged" / case
+    staged = root / "status_item"
+    shutil.copytree(PKG / "state", staged / "state", ignore=shutil.ignore_patterns("__pycache__"))
+    for name in ("status_item.odin", "native.odin", "popover.odin", "native_test.odin", "detached_test.odin",
+                 "popover_test.odin"):
+        shutil.copyfile(PKG / name, staged / name)
+    source = staged / "popover.odin"
+    original = source.read_text()
+    if original.count(RETIRE_BUTTON_ANCHOR) != 1 or original != (PKG / "popover.odin").read_text():
+        raise Gate(f"{case}: staged source or mutation anchor differs from the checkout")
+
+    def run(label, expect_fail=False):
+        exe = h.bin / f"{case}-{label}"
+        h.run(f"compile-{case}-{label}", odin_test_exe(staged, "debug", exe))
+        binary = build_bundle(h, exe, f"{case}-{label}")
+        out, err = run_selected(h, f"{case}-{label}", binary, "popover_lifecycle", expect_fail=expect_fail)
+        result = h.last_exit
+        if not expect_fail:
+            check_test_log(out + err, 1, label)
+        elif result != 1 or "retired row must have nil target" not in out + err:
+            raise Gate(f"{case}: retained old row did not fail the target assertion")
+        ms = markers(out + err, label)
+        if "lifecycle" not in ms:
+            raise Gate(f"{case}: missing lifecycle marker")
+        zero_registration(ms["lifecycle"], label)
+
+    run("pristine")
+    source.write_text(original.replace(RETIRE_BUTTON_ANCHOR, ""))
+    run("mutant", expect_fail=True)
+    h.coverage.setdefault("controls", []).append(case)
 
 
 def gate_compile_only(h):
@@ -535,16 +589,21 @@ def gate_compile_only(h):
     def compile_staged(case, text):
         root = h.evidence / "staged" / case
         shutil.copytree(PKG / "state", root / "status_item" / "state", ignore=shutil.ignore_patterns("__pycache__"))
-        for name in ("native_test.odin", "status_item.odin"):
+        for name in ("native_test.odin", "status_item.odin", "popover.odin"):
             shutil.copyfile(PKG / name, root / "status_item" / name)
         (root / "status_item" / "native.odin").write_text(text)
         h.run(f"compile-staged-{case}", ["odin", "build", root / "status_item", "-build-mode:test", "-vet",
                                          *MODES["debug"], *MEM, f"-out:{h.bin}/staged-{case}"])
 
     compile_staged("pristine", native)
+    def controls():
+        compile_staged("mutant", native.replace(REP_ANCHOR, "img := make_image(f.images.one, g.space)"))
+        control_popover_buttons(h)
+
     fault_controls.gate("verify:unattended-status-item", h.coverage["consumer_debug"], [
         fault_controls.Anchor("second representation", "status_item/native.odin", REP_ANCHOR),
-    ], lambda: compile_staged("mutant", native.replace(REP_ANCHOR, "img := make_image(f.images.one, g.space)")), root=REPO)
+        fault_controls.Anchor("popover-retired-row", "status_item/popover.odin", RETIRE_BUTTON_ANCHOR),
+    ], controls, root=REPO)
 
 
 def main():
