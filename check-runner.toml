@@ -190,3 +190,7 @@ reads = ["."]
 always = "Compares AppKit with the keyboard layout in use"
 # The source rule scans the whole tree.
 reads = ["."]
+
+# Control copies link every top-level directory and the source rule scans the checkout.
+[tasks."verify:full-screen"]
+reads = ["."]

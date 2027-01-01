@@ -158,3 +158,11 @@ An opt-in hook lets the host allow, refuse or defer a user close and an applicat
 A host-owned owner beside `Service_Timer`, independent of any window session, for telling the main thread that work made elsewhere is ready, without polling from a repeating timer. `waker_start` (main thread) adds one version 0 source to the main run loop, in the default mode and with `common_modes` in the common modes, so a delivery happens in the same situations as a timer tick. `waker_signal` may be called from any thread between a successful start and the release. Signals are coalesced and none is lost: the signal exchanges an atomic word to pending, signals the source and wakes the loop, and the delivery exchanges the word to idle before it calls. A delivery never nests; a signal that meets a call on the stack stays pending and the source is signalled again after the call. `waker_release` invalidates and then releases the source, is `.Busy` from inside the call, and nothing is called after `.None`. The host stops its signalling threads, or takes the waker away from them, before it releases: a later signal is a use after free that Gekko cannot detect.
 
 The unattended loop never runs the run loop and calls `Hooks.unattended_service` every turn, so a host on that route needs no waker. `waker_poll` delivers a pending signal for a host or loop that wants one without the run loop.
+
+## Full screen
+
+The native window owns full-screen state and the pending request across content
+replacement. AppKit delegate calls update that state. The health timer sends
+requests outside startup, draw, and input callbacks. The stop gate cancels a
+pending request before native teardown. Side panes share the host window's
+state and request path. See the [full-screen contract and model](../docs/migration/gekko-full-screen.md).

@@ -38,7 +38,8 @@ replace_content :: proc(w: ^Window, r: Replacement) -> Replace_Error {
 	if r.refused == nil || r.key_mode > .Text_Client || !config_valid(cfg, r.hooks) ||
 	   !close_backend_ok(w.b, r.hooks) || !visibility_backend_ok(w.b, cfg, r.hooks) ||
 	   !clock_backend_ok(w.b, cfg, r.hooks) || !motion_backend_ok(w.b, cfg, r.hooks) ||
-	   w.side.host != nil && (r.hooks.close_request != nil || r.hooks.unattended_service != nil) {
+	   !full_screen_backend_ok(w.b, cfg, r.hooks) ||
+	   w.side.host != nil && (r.hooks.close_request != nil || r.hooks.full_screen != nil || r.hooks.unattended_service != nil) {
 		return .Bad_Hooks
 	}
 	w.replace.next = r
@@ -173,6 +174,7 @@ window_replace_step :: proc(w: ^Window) {
 	w.close_calls, w.init_ok = 0, false
 	w.frame_deferral, w.deferred_display = .None, false
 	w.vis = {}
+	window_full_screen_content(w)
 	w.native_state.focus = {}
 	w.text_subviews = false
 	w.metrics_valid = false

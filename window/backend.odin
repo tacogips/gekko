@@ -50,6 +50,8 @@ appkit_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	full_screen = ak_full_screen,
+	toggle_full_screen = ak_toggle_full_screen,
 	cursor       = ak_cursor,
 }
 
@@ -85,6 +87,8 @@ resident_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	full_screen = ak_full_screen,
+	toggle_full_screen = ak_toggle_full_screen,
 	cursor       = ak_cursor,
 	update       = ak_update,
 }
@@ -173,6 +177,8 @@ retained_backend := Backend {
 	visibility   = ak_visibility,
 	frame_clock  = ak_frame_clock,
 	reduce_motion = ak_reduce_motion,
+	full_screen = ak_full_screen,
+	toggle_full_screen = ak_toggle_full_screen,
 	cursor       = ak_cursor,
 }
 

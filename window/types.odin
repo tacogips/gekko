@@ -194,6 +194,8 @@ Hooks :: struct {
 	frame_tick: proc(w: ^Window, user: rawptr, tick: Frame_Tick) -> bool,
 	// Optional. The system's reduce-motion setting changed. Read it with reduced_motion.
 	reduce_motion: proc(w: ^Window, user: rawptr, reduced: bool),
+	// Optional. Reports changes and failures on the main thread outside other hooks, before stop.
+	full_screen: proc(w: ^Window, user: rawptr, change: Full_Screen_Change),
 	pinch:  proc(w: ^Window, user: rawptr, event: Pinch),
 	button: proc(w: ^Window, user: rawptr, event: Button_Event),
 }
@@ -335,6 +337,8 @@ Backend :: struct {
 	frame_clock:  proc(b: ^Backend, w: ^Window, on: bool) -> bool,
 	reduce_motion: proc(b: ^Backend, w: ^Window) -> bool, // required when Hooks.reduce_motion is set
 	cursor: proc(b: ^Backend, w: ^Window, shape: Cursor) -> bool, // optional; true if applied
+	full_screen: proc(b: ^Backend, w: ^Window) -> Full_Screen_Facts,
+	toggle_full_screen: proc(b: ^Backend, w: ^Window),
 }
 
 // Per-run state. Must stay at a stable address from the first acquisition through
@@ -409,4 +413,5 @@ Window :: struct {
 	clock:         Clock_State,
 	motion:        Motion_State,
 	cursor:        Cursor_State,
+	full:          Full_Screen_State,
 }

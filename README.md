@@ -316,6 +316,27 @@ See the [menu example](tests/draw_helpers/consumer/main.odin) and run
 `mise run verify:draw-helpers`. It shows a window without activating the
 application.
 
+### Full screen
+
+Read `window.full_screen(w)` for the AppKit state (`.No`, `.Entering`,
+`.Yes`, or `.Leaving`). `Hooks.full_screen` reports changes from the green button,
+menu commands, and requests. `window.request_full_screen` accepts `.Enter`,
+`.Leave`, or `.Toggle`. An accepted request runs on a later turn. Additional
+requests return `.Busy` during a pending request or animation. If AppKit
+declines, or does not start the change within 30 health ticks, the hook receives
+`failed = true`. Closing cancels the request and preserves the last state
+through the close hook.
+
+Entry requires a live, visible, resizable window that AppKit allows to enter
+full screen. Unattended, nonactivating, and utility panel windows return
+`.Unavailable`. In a key hook, after handling any open selection or popover:
+
+```odin
+if key.kind == .Down && key.key_code == window.KEY_ESCAPE && window.full_screen(w) == .Yes {
+	return window.request_full_screen(w, .Leave) == .Accepted
+}
+```
+
 ### Pinch, additional mouse buttons and cursor shapes
 
 Set `Hooks.pinch` for the phase, incremental magnification, modifiers and

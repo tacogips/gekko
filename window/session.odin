@@ -62,7 +62,7 @@ window_begin :: proc(w: ^Window, config: Config, hooks: Hooks, user: rawptr, b: 
 	w.ctx = context
 	w.phase = .New
 	if b == nil || !config_valid(config, hooks) || !close_backend_ok(b, hooks) || !visibility_backend_ok(b, config, hooks) ||
-	   !clock_backend_ok(b, config, hooks) || !motion_backend_ok(b, config, hooks) {
+	   !clock_backend_ok(b, config, hooks) || !motion_backend_ok(b, config, hooks) || !full_screen_backend_ok(b, config, hooks) {
 		w.failure = .Bad_Config
 		w.phase = .Closed
 		return false
@@ -266,6 +266,7 @@ window_stop :: proc(w: ^Window, reason: Reason) {
 	}
 	w.callbacks = false
 	window_frame_clock_end(w) // before native teardown: no tick after stop
+	window_full_screen_end(w)
 	window_cursor_end(w)
 	window_side_stop(w)
 	w.b.quiesce(w.b, w)
@@ -421,6 +422,7 @@ window_health_tick :: proc(w: ^Window) {
 	if w.text_subviews do focus_sync(w)
 	window_side_pump(w)
 	window_replace_step(w)
+	window_full_screen_step(w)
 	if dirty_draw_eligible(w) && !w.in_draw && !replace_pending(w) && w.depth == 0 && !w.startup_frame_guard {
 		w.native_state.retry_ticks += 1
 		if w.native_state.retry_ticks >= RETRY_TICKS {

@@ -35,6 +35,7 @@ Fake_Op :: enum u8 {
 	Clock_Off,
 	Set_Policy,
 	Activate,
+	Toggle_Full_Screen,
 }
 
 Ledger_Entry :: struct {
@@ -99,6 +100,9 @@ Fake :: struct {
 	fail_clock:      bool,
 	clock_id:        int, // the live frame source, zero for none
 	clock_ids:       int, // sources made so far
+	full_screen_facts: Full_Screen_Facts,
+	full_screen_samples: int,
+	toggle_script:   proc(w: ^Window, f: ^Fake),
 	user:            rawptr, // free for the test or replay driver
 }
 
@@ -110,6 +114,7 @@ fake_init :: proc(f: ^Fake) {
 	f.decision = .Draw
 	f.material_supported = true
 	f.visible = true
+	f.full_screen_facts.can = true
 	f.b = fake_backend(f)
 }
 
@@ -302,6 +307,20 @@ fake_backend :: proc(owner: ^Fake) -> Backend {
 		},
 		reduce_motion = proc(b: ^Backend, w: ^Window) -> bool {
 			return fake_of(b).reduced_motion
+		},
+		full_screen = proc(b: ^Backend, w: ^Window) -> Full_Screen_Facts {
+			// lifetime: the fake owner outlives its backend.
+			f := fake_of(b)
+			f.full_screen_samples += 1
+			return f.full_screen_facts
+		},
+		toggle_full_screen = proc(b: ^Backend, w: ^Window) {
+			// lifetime: the fake owner outlives its backend and its synchronous script.
+			f := fake_of(b)
+			fake_note(f, .Toggle_Full_Screen)
+			if f.toggle_script != nil {
+				f.toggle_script(w, f)
+			}
 		},
 		terminate = proc(b: ^Backend, w: ^Window) {
 			f := fake_of(b)

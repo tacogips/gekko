@@ -108,7 +108,7 @@ side_open :: proc(w: ^Window, c: Side_Config, h: Hooks, user: rawptr) -> (^Windo
 		if !finite(f64(n)) || n < 0 || n > 1 do return nil, .Bad_Config, .None
 	}
 	if !w.b.fake && cfg.backend != nil || w.b.fake && (cfg.backend == nil || !cfg.backend.fake) ||
-	   cfg.edge > .Left || cfg.key_mode > .Text_Client || h.close_request != nil || h.unattended_service != nil {
+	   cfg.edge > .Left || cfg.key_mode > .Text_Client || h.close_request != nil || h.full_screen != nil || h.unattended_service != nil {
 		return nil, .Bad_Config, .None
 	}
 	be := cfg.backend if w.b.fake else side_native_backend(w.config.unattended)
