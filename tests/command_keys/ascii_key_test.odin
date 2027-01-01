@@ -1,23 +1,12 @@
-#+test
 #+build darwin
-package gekko_ime
+package command_keys_test
 
 import "base:intrinsics"
 import "base:runtime"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
-import ev "../tests/command_keys/events"
-
-// The input source functions and AppKit events need the main thread, so these tests run only
-// inline: tests/command_keys/check.py builds them that way and test:ime leaves them out.
-// Without ODIN_TEST_INLINE nothing below is compiled; -vet still sees the imports used.
-_ :: intrinsics.type_is_integer
-_ :: runtime.Context
-_ :: testing.T
-_ :: NS.Object
-_ :: ev.Answers
-
-when #config(ODIN_TEST_INLINE, false) {
+import ime "../../ime"
+import ev "events"
 
 @(private = "file")
 ANSI :: u32(40)
@@ -40,7 +29,7 @@ ascii_layouts :: proc(t: ^testing.T) {
 		if !testing.expectf(t, found, "%s missing", row.name) {continue}
 		defer ev.layout_close(&l)
 		for k, i in KEYS {
-			got, ok := layout_key(l.data, k.code, k.shift, ANSI)
+			got, ok := ime.layout_key(l.data, k.code, k.shift, ANSI)
 			testing.expectf(t, ok && got == row.want[i], "%s code %d shift %v: %v, want %v", row.name, k.code, k.shift, got, row.want[i])
 		}
 	}
@@ -53,7 +42,7 @@ ascii_dead_key :: proc(t: ^testing.T) {
 	l, found := ev.layout_open(NS.AT("com.apple.keylayout.French"))
 	if !testing.expect(t, found, "French missing") {return}
 	defer ev.layout_close(&l)
-	key, ok := layout_key(l.data, 33, false, ANSI)
+	key, ok := ime.layout_key(l.data, 33, false, ANSI)
 	testing.expectf(t, ok && key == '^', "circumflex %v %v", key, ok)
 }
 
@@ -67,7 +56,7 @@ ascii_no_value :: proc(t: ^testing.T) {
 		uint(1), NS.Point{}, u64(0), f64(0), int(0), (^NS.Object)(nil), int(0), int(1), f32(0))
 	if !testing.expect(t, object != nil && mouse != nil) {return}
 	for o in ([]^NS.Object{nil, object, mouse}) {
-		key, ok := ascii_key(o)
+		key, ok := ime.ascii_key(o)
 		testing.expect(t, !ok && key == 0)
 	}
 	// Return, Tab, Delete, Escape, F1, arrows, and codes no keyboard sends.
@@ -76,10 +65,10 @@ ascii_no_value :: proc(t: ^testing.T) {
 		// lifetime: a outlives the event in this iteration.
 		e := ev.event(&a)
 		defer ev.dispose(e)
-		key, ok := ascii_key(e)
+		key, ok := ime.ascii_key(e)
 		testing.expectf(t, !ok && key == 0, "code %d gave %v", code, key)
 	}
-	_, ok := layout_key(nil, 38, false, ANSI)
+	_, ok := ime.layout_key(nil, 38, false, ANSI)
 	testing.expect(t, !ok)
 }
 
@@ -105,12 +94,10 @@ ascii_uses_the_ascii_layout :: proc(t: ^testing.T) {
 				saved := context
 				context.allocator = runtime.panic_allocator()
 				context.temp_allocator = runtime.panic_allocator()
-				key, ok := ascii_key(e)
+				key, ok := ime.ascii_key(e)
 				context = saved
 				testing.expectf(t, ok && key == rune(units[0]) && a.asks == 0, "code %d flags %x: %v asks %d", code, flags, key, a.asks)
 			}
 		}
 	}
-}
-
 }

@@ -207,7 +207,8 @@ key that gives no single character, and for control and function characters. Use
 and the arrows. The caller then falls back to the plain character. Use `ascii_key` only while a
 key is a command. Text that is inserted or searched for keeps the character of the event.
 
-The tests translate named layouts without selecting them. No test selects Kana Typing: that
+`layout_key` is the same translation for a layout that the caller holds. The tests use it with named
+layouts, without selecting them. No test selects Kana Typing: that
 the source function returns an ASCII layout there needs a check by hand.
 
 ## Gate

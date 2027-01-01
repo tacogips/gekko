@@ -634,9 +634,8 @@ CLOSURES = {
     "smoke": SCENE_PACKAGES | {"scene_paint/smoke"},
     "bench": SCENE_PACKAGES | {"scene_paint/bench"},
     "replay": SCENE_PACKAGES | {"scene_paint/replay", "vendor/raven/quint-odin"},
-    # odin test enables dependency tests too. Text tests import paths, backdrop tests
-    # import ime, and the tests of ime make their key events with tests/command_keys/events.
-    "test": SCENE_PACKAGES | {"paths", "ime", "tests/command_keys/events"},
+    # odin test enables dependency tests too. Text tests import paths and backdrop tests import ime.
+    "test": SCENE_PACKAGES | {"paths", "ime"},
 }
 
 

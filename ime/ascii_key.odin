@@ -50,8 +50,8 @@ ascii_key :: proc(event: rawptr) -> (key: rune, ok: bool) {
 	return layout_key(CFDataGetBytePtr(data), intrinsics.objc_send(u16, o, "keyCode"), shift, u32(LMGetKbdType()))
 }
 
-// One printable character of `layout`, a UCKeyboardLayout borrowed for the call.
-@(private)
+// One printable character of `layout`, a UCKeyboardLayout borrowed for the call. ascii_key uses it
+// with the layout for ASCII input; with a layout of your own, nothing is selected or changed.
 layout_key :: proc(layout: rawptr, code: u16, shift: bool, keyboard: u32) -> (key: rune, ok: bool) {
 	if layout == nil || code > 127 do return
 	dead: u32
