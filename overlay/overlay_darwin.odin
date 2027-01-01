@@ -896,6 +896,33 @@ is_visible :: proc(o: ^Overlay) -> bool {
 	return intrinsics.objc_send(bool, st.panel, "isVisible")
 }
 
+// Controls whether the overlay panel ignores mouse events (click-through). Main thread only.
+set_ignores_mouse_events :: proc(o: ^Overlay, ignores: bool) {
+	if !on_main() {
+		return
+	}
+	st := state_of(o)
+	if st == nil || st.panel == nil {
+		return
+	}
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	intrinsics.objc_send(nil, st.panel, "setIgnoresMouseEvents:", bool(ignores))
+	intrinsics.objc_send(nil, st.panel, "setAcceptsMouseMovedEvents:", bool(!ignores))
+}
+
+// Reports whether the underlying native panel ignores mouse events (click-through). Main thread only.
+ignores_mouse_events :: proc(o: ^Overlay) -> bool {
+	if !on_main() {
+		return false
+	}
+	st := state_of(o)
+	if st == nil || st.panel == nil {
+		return false
+	}
+	return intrinsics.objc_send(bool, st.panel, "ignoresMouseEvents")
+}
+
 // Unbinds callbacks, hides and releases all native objects, frees internal state and
 // clears `o`. Safe on nil or already destroyed handles. Main thread only.
 destroy :: proc(o: ^Overlay) {
