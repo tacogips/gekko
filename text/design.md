@@ -19,6 +19,7 @@ Proposed calls below omit Odin error return syntax. Constructors initialize empt
 | Call | Contract |
 | --- | --- |
 | `line_init(&line, utf8, family, size_pt, allocator)` | Shape one unwrapped line. Empty family selects the system UI font. Expose the resolved family so substitution is observable. |
+| `font_base(family, size)` | Resolve a borrowed family name with Core Text. Empty selects the system UI font. On success release the returned reference with `CF.Release`. On failure the reference is nil. |
 | `font_match(base, size, weight, italic)` | Borrow a Core Text base font and return a +1 font in its resolved family. Release it with `CF.Release`. Weight must be finite and in 1–1000. The matcher prefers slant, then the nearest weight, and retunes a variable face along its weight axis. |
 | `font_families(allocator)` | Copy the installed family names in Core Text order. Delete each nonempty name and the slice with the supplied allocator. |
 | `font_axes(font)` | Read sorted axes from a borrowed Core Text font into a value record, including each axis's minimum, default and maximum. No borrowed storage is returned. |

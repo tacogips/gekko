@@ -7,6 +7,7 @@ package gekko_text
 import "base:runtime"
 import "core:strings"
 import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 
 // Work counters for the cost tests. Compiled out unless TEXT_COUNT_WORK is set.
@@ -18,7 +19,7 @@ when TEXT_COUNT_WORK {
 }
 
 
-// These counters account for Core Text objects in the numeric font APIs.
+// These counters account for Core Text objects in the base constructor and numeric font APIs.
 // They are thread-local because each call creates and releases synchronously.
 when TEXT_COUNT_WORK {
 	@(private, thread_local) font_cf_creates: int
@@ -43,6 +44,38 @@ font_cf_release :: proc(object: $T) {
 		}
 		CF.Release(CF.TypeRef(object))
 	}
+}
+
+// Resolve a borrowed family name and size through Core Text. An empty family
+// selects the system UI font. The caller owns one reference on .None and
+// releases it with CF.Release. On error the font is nil.
+font_base :: proc(family: string, size: f64) -> (CT.FontRef, Error) {
+	when TEXT_COUNT_WORK {
+		work_fonts += 1
+	}
+	if len(family) == 0 {
+		font := font_cf_made(CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil))
+		return font, .None if font != nil else .Native
+	}
+	fam := font_cf_made(cf_string_from_utf8(family))
+	if fam == nil {
+		return nil, .Native
+	}
+	defer font_cf_release(fam)
+	keys := [1]rawptr{rawptr(CT.kFontFamilyNameAttribute)}
+	vals := [1]rawptr{rawptr(fam)}
+	dict := font_cf_made(font_dictionary(keys[:], vals[:]))
+	if dict == nil {
+		return nil, .Native
+	}
+	defer font_cf_release(dict)
+	desc := font_cf_made(CT.FontDescriptorCreateWithAttributes(dict))
+	if desc == nil {
+		return nil, .Native
+	}
+	defer font_cf_release(desc)
+	font := font_cf_made(CT.FontCreateWithFontDescriptor(desc, CG.Float(size), nil))
+	return font, .None if font != nil else .Native
 }
 
 // One resolved font for many lines. Keep it at a stable address; release with font_destroy.

@@ -250,7 +250,7 @@ run = "out=$(bin/raven home --create) || exit 1; \"$out/bridge-demo\" --smoke"
 depends = ["build:raven"]
 run = [
   "bin/raven builds odin test text -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-  "bin/raven builds odin test text -define:TEXT_COUNT_WORK=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -tests:numeric_font_references_balance,font_families_every_allocation_failure_unwinds,fvar_whole_axes_match_coretext_for_installed_faces",
+  "bin/raven builds odin test text -define:TEXT_COUNT_WORK=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -threads:1 -tests:numeric_font_references_balance,font_families_every_allocation_failure_unwinds,fvar_whole_axes_match_coretext_for_installed_faces,font_base_resolves_families_and_balances_references",
 ]
 
 [tasks."bench:quads"]

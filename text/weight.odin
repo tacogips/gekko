@@ -19,8 +19,8 @@ font_dictionary :: proc(keys, values: []rawptr) -> CF.DictionaryRef {
 
 @(private)
 create_font :: proc(family: string, size: f64, weight: Weight) -> CT.FontRef {
-	base := create_regular_font(family, size) // lifetime: owns +1 until returned or replaced.
-	if base == nil || weight == .Regular {
+	base, err := font_base(family, size) // lifetime: owns +1 until returned or replaced.
+	if err != .None || weight == .Regular {
 		return base
 	}
 	weighted, ok := weighted_font(base, size, weight, family == "")

@@ -202,26 +202,51 @@ numeric_font_rejects_bad_arguments :: proc(tt: ^testing.T) {
 }
 
 when TEXT_COUNT_WORK {
+	@(private = "file")
+	expect_match_references_balance :: proc(tt: ^testing.T, base: CT.FontRef, family: string, weights: []f32) {
+		for weight in weights {
+			for italic in ([?]bool{false, true}) {
+				made, released := font_cf_creates, font_cf_releases
+				font, err := font_match(base, 16, weight, italic)
+				if !testing.expectf(tt, err == .None && font != nil, "%q weight %v italic %v: %v", family, weight, italic, err) {return}
+				testing.expectf(tt, font_cf_creates - made == font_cf_releases - released + 1,
+					"%q weight %v italic %v: created %v, released %v with one font outstanding",
+					family, weight, italic, font_cf_creates - made, font_cf_releases - released)
+				font_cf_release(font)
+				testing.expect_value(tt, font_cf_creates - made, font_cf_releases - released)
+			}
+		}
+	}
+
 	@(test)
 	numeric_font_references_balance :: proc(tt: ^testing.T) {
 		NS.scoped_autoreleasepool()
 		for family in ([?]string{"", "Menlo"}) {
-			base := create_regular_font(family, 16)
-			if !testing.expect(tt, base != nil) {return}
-			defer release(rawptr(base))
+			base, err := font_base(family, 16)
+			if !testing.expect_value(tt, err, Error.None) {return}
+			defer font_cf_release(base)
 			axis := wght_axis(base)
 			testing.expect_value(tt, axis.ok, family == "")
 			font_cf_release(axis.key)
-			for weight in ([?]f32{1, 100, 200, 300, 350, 400, 450, 500, 600, 650, 700, 800, 900, 1000}) {
-				for italic in ([?]bool{false, true}) {
-					made, released := font_cf_creates, font_cf_releases
-					font, err := font_match(base, 16, weight, italic)
-					if !testing.expect_value(tt, err, Error.None) {return}
-					testing.expect_value(tt, font_cf_creates - made, font_cf_releases - released + 1)
-					font_cf_release(font)
-					testing.expect_value(tt, font_cf_creates - made, font_cf_releases - released)
-				}
+			weights := [?]f32{1, 100, 200, 300, 350, 400, 450, 500, 600, 650, 700, 800, 900, 1000}
+			expect_match_references_balance(tt, base, family, weights[:])
+		}
+
+		families, err := font_families()
+		if !testing.expect_value(tt, err, Error.None) {return}
+		defer {
+			for family in families {
+				if len(family) > 0 {delete(family)}
 			}
+			delete(families)
+		}
+		testing.expect(tt, len(families) > 0)
+		weights := [?]f32{100, 400, 650, 900}
+		for family in families {
+			base, status := font_base(family, 16)
+			if !testing.expectf(tt, status == .None && base != nil, "base font for %q: %v", family, status) {return}
+			defer font_cf_release(base)
+			expect_match_references_balance(tt, base, family, weights[:])
 		}
 	}
 }

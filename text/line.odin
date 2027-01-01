@@ -106,41 +106,6 @@ cf_string_from_utf8 :: proc(s: string) -> CF.StringRef {
 	return CF.StringCreateWithBytes(nil, ptr, CF.Index(len(s)), CF.StringEncoding(CF.StringBuiltInEncodings.UTF8), false)
 }
 
-@(private)
-create_regular_font :: proc(family: string, size: f64) -> CT.FontRef {
-	when TEXT_COUNT_WORK {
-		work_fonts += 1
-	}
-	if len(family) == 0 {
-		return CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil)
-	}
-	fam := cf_string_from_utf8(family)
-	if fam == nil {
-		return nil
-	}
-	defer release(rawptr(fam))
-	keys := [1]rawptr{rawptr(CT.kFontFamilyNameAttribute)}
-	vals := [1]rawptr{rawptr(fam)}
-	dict := CF.DictionaryCreate(
-		nil,
-		&keys[0],
-		&vals[0],
-		1,
-		&CF.kTypeDictionaryKeyCallBacks,
-		&CF.kTypeDictionaryValueCallBacks,
-	)
-	if dict == nil {
-		return nil
-	}
-	defer release(rawptr(dict))
-	desc := CT.FontDescriptorCreateWithAttributes(dict)
-	if desc == nil {
-		return nil
-	}
-	defer release(rawptr(desc))
-	return CT.FontCreateWithFontDescriptor(desc, CG.Float(size), nil)
-}
-
 // Shapes one unwrapped line. `line` must be a zero record (or a destroyed one).
 // `text` and `family` are borrowed only during this call. An empty family selects the
 // system UI font; line.family reports what was actually resolved. On error nothing is

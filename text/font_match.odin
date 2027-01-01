@@ -103,8 +103,7 @@ Wght_Axis :: struct {
 	ok:          bool,
 }
 
-// Validate all advertised axes, as face_identity already does. Previously a
-// usable wght entry could be accepted even if a different axis was malformed.
+// All advertised axes must be valid for a font to have a usable weight axis.
 @(private)
 wght_axis :: proc(font: CT.FontRef) -> Wght_Axis {
 	set, ok := font_axes(font)
