@@ -7,6 +7,7 @@ package window
 // Nothing here uses Metal or a window; the replay of the Quint traces is in
 // geometry_startup_replay_test.odin.
 
+import "core:sync"
 import "core:testing"
 import gm "../metal"
 
@@ -128,7 +129,7 @@ Su_Probe :: struct {
 su_effects :: proc(f: ^Fake, w: ^Window, p: ^Su_Probe) -> int {
 	n := f.counts[.Frame_Begin] + f.counts[.Frame_Attach] + f.counts[.Frame_Commit]
 	n += f.counts[.Frame_Abandon] + f.counts[.Release] + f.counts[.Detach]
-	n += f.counts[.Close_Native] + (f.borrows - p.borrow_base) + int(w.gpu.submitted)
+	n += f.counts[.Close_Native] + (f.borrows - p.borrow_base) + int(sync.atomic_load(&w.gpu.submitted))
 	return n
 }
 

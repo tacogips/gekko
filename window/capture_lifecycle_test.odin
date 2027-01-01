@@ -2,6 +2,7 @@
 #+build darwin
 package window
 
+import "core:sync"
 import "core:testing"
 import "core:mem"
 
@@ -10,7 +11,7 @@ capture_lifecycle_publication :: proc(t: ^testing.T) {
  w: Window
  w.capture.info = {id = Capture_ID(1), width = 1, height = 1}
  w.capture.active_id = Capture_ID(1)
- w.capture.phase = u32(Capture_Phase.Staged)
+ sync.atomic_store(&w.capture.phase, u32(Capture_Phase.Staged))
  testing.expect(t, poll_frame_capture(&w, 1) == .Pending)
  testing.expect(t, release_frame_capture(&w, 1) == .Pending)
  capture_abandon(&w, 2)
@@ -19,7 +20,7 @@ capture_lifecycle_publication :: proc(t: ^testing.T) {
  testing.expect(t, poll_frame_capture(&w, 1) == .Stale)
  w.capture.info = {id = Capture_ID(2)}
  w.capture.active_id = Capture_ID(2)
- w.capture.phase = u32(Capture_Phase.Staged)
+ sync.atomic_store(&w.capture.phase, u32(Capture_Phase.Staged))
  capture_submit(&w, 2)
  capture_abandon(&w, 2)
  testing.expect(t, poll_frame_capture(&w, 2) == .Pending)
@@ -38,7 +39,7 @@ capture_take_packs_rows :: proc(t: ^testing.T) {
  w.capture.info = {id = Capture_ID(3), width = 1, height = 2}
  w.capture.row, w.capture.pitch = 4, 6
  w.capture.mapping = &data[0]
- w.capture.phase = u32(Capture_Phase.Ready)
+ sync.atomic_store(&w.capture.phase, u32(Capture_Phase.Ready))
  w.capture.active_id = 3
  capture_abandon(&w, 3)
  testing.expect(t, poll_frame_capture(&w, 3) == .Ready)

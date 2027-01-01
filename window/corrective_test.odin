@@ -3,6 +3,7 @@ package window
 
 // Corrective-pass tests: lifetime, callback gating and reentrancy during fronting.
 
+import "core:sync"
 import "core:testing"
 
 close_in_front :: proc(w: ^Window, f: ^Fake) {
@@ -47,8 +48,8 @@ saturated_submission_counter_never_calls_the_draw_hook :: proc(t: ^testing.T) {
 	p := Probe{}
 	w: Window
 	testing.expect(t, go_live(&w, &f, &p))
-	w.gpu.submitted = max(u32)
-	w.gpu.finished = max(u32)
+	sync.atomic_store(&w.gpu.submitted, max(u32))
+	sync.atomic_store(&w.gpu.finished, max(u32))
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Failed)
 	testing.expect_value(t, w.failure, Failure.Submission)
 	testing.expect_value(t, p.draws, 0)

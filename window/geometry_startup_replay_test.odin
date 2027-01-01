@@ -17,6 +17,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 GR_COLS :: 18
@@ -101,7 +102,7 @@ gr_observe :: proc(g: ^Gr, w: ^Window, idx: int, where_: int) {
 	gr_check(g, idx, "abandons", f.counts[.Frame_Abandon], r.v[GR_ABANDONS])
 	gr_check(g, idx, "draws", g.draws, r.v[GR_DRAWS])
 	gr_check(g, idx, "attaches", f.counts[.Frame_Attach], r.v[GR_ATTACHES])
-	gr_check(g, idx, "submitted", int(w.gpu.submitted), r.v[GR_SUBMITTED])
+	gr_check(g, idx, "submitted", int(sync.atomic_load(&w.gpu.submitted)), r.v[GR_SUBMITTED])
 	// No frame is ever committed before ready, so the model's discard counter stays 0.
 	gr_check(g, idx, "commits (model negative)", f.counts[.Frame_Commit], r.v[GR_NEGATIVE])
 }

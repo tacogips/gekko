@@ -8,6 +8,7 @@ package window
 
 import "base:intrinsics"
 import "core:math"
+import "core:sync"
 import "core:testing"
 import "core:thread"
 import NS "core:sys/darwin/Foundation"
@@ -480,13 +481,13 @@ unattended_model_matches_fake_session :: proc(t: ^testing.T) {
 	model_step(&m, .Turn, TURN_DEFER)
 	testing.expect_value(t, w.frame_deferral == .Waiting, m.waiting)
 	testing.expect_value(t, w.dirty, m.dirty)
-	testing.expect_value(t, int(w.gpu.submitted), m.commits)
+	testing.expect_value(t, int(sync.atomic_load(&w.gpu.submitted)), m.commits)
 
 	window_request_display(w)
 	model_step(&m, .Request, 0)
 	testing.expect_value(t, window_frame_cycle(w), Frame_Outcome.Submitted)
 	model_step(&m, .Turn, TURN_COMMIT)
-	testing.expect_value(t, int(w.gpu.submitted), m.commits)
+	testing.expect_value(t, int(sync.atomic_load(&w.gpu.submitted)), m.commits)
 
 	// Stop with the submission outstanding: both refuse to clean up.
 	window_request_close(w)
