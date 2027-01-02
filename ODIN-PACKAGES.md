@@ -32,7 +32,9 @@ failure cleanup in the renderer. Verify offscreen pixels and frame timings
 after altering the handoff.
 
 The portable `text_index` package owns strict UTF-8 validation and the UTF-8/UTF-16
-index table. It imports no Apple frameworks. The `ime` and `pasteboard` packages
+index table. Its scalar API offers allocation-free counts and conversions for
+one-off offsets. Use checked counts for UTF-8 byte intervals that must reject
+malformed input or a cut through a scalar. It imports no Apple frameworks. The `ime` and `pasteboard` packages
 use it directly. The `text` package aliases its public declarations and owns Core
 Text measurement, caret stops and Metal encoding. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only

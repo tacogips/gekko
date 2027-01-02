@@ -138,7 +138,7 @@ index_table_build :: proc(t: ^Index_Table, text: string, multiline: bool, alloca
 		bytes[k] = i
 		units[k] = u
 		i += w
-		u += 2 if r >= 0x10000 else 1
+		u += int(scalar_width16(r))
 		k += 1
 	}
 	bytes[count] = i
