@@ -7,6 +7,7 @@ package window
 
 import "base:intrinsics"
 import "core:math"
+import "core:sync"
 import "core:testing"
 import gm "../metal"
 import MTK "vendor:darwin/MetalKit"
@@ -778,7 +779,7 @@ close_from_each_callback_stops_delivery :: proc(t: ^testing.T) {
 		case .Draw:
 			testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Abandoned)
 			testing.expect_value(t, f.counts[.Frame_Commit], 0) // close in draw prevents the commit
-			testing.expect_value(t, w.gpu.submitted, u32(0))
+			testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0))
 		case .None, .Init:
 		}
 		testing.expect(t, w.stopped)
@@ -900,7 +901,7 @@ frame_cycle_submits_once_and_does_not_redraw_clean :: proc(t: ^testing.T) {
 	testing.expect(t, go_live(&w, &f, &p))
 	testing.expect(t, w.dirty)
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Submitted)
-	testing.expect_value(t, w.gpu.submitted, u32(1))
+	testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(1))
 	testing.expect_value(t, p.last_frame.sequence, u32(1))
 	testing.expect(t, p.last_frame.metrics.pixel_w == 1600)
 	testing.expect(t, !w.dirty) // consumed
@@ -931,7 +932,7 @@ skipped_frames_retain_the_dirty_request :: proc(t: ^testing.T) {
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Skipped)
 	testing.expect(t, w.dirty)
 	testing.expect_value(t, p.draws, 0)
-	testing.expect_value(t, w.gpu.submitted, u32(0)) // skips never submit
+	testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0)) // skips never submit
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Skipped) // retried
 	f.decision = .Draw
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Submitted)
@@ -972,7 +973,7 @@ contract_violation_fails_the_run_without_submission :: proc(t: ^testing.T) {
 	testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Failed)
 	testing.expect_value(t, w.failure, Failure.Frame_Contract)
 	testing.expect(t, w.stopped)
-	testing.expect_value(t, w.gpu.submitted, u32(0))
+	testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0))
 	testing.expect(t, finish(&w))
 	testing.expect_value(t, p.closes, 1)
 }
@@ -988,7 +989,7 @@ rejected_and_unpresentable_frames_are_abandoned :: proc(t: ^testing.T) {
 		testing.expect(t, go_live(&w, &f, &p))
 		testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Failed)
 		testing.expect_value(t, w.failure, Failure.Draw_Rejected)
-		testing.expect_value(t, w.gpu.submitted, u32(0))
+		testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0))
 		testing.expect_value(t, f.counts[.Frame_Attach], 0)
 		testing.expect(t, f.counts[.Frame_Abandon] >= 1)
 		testing.expect(t, finish(&w))
@@ -1003,7 +1004,7 @@ rejected_and_unpresentable_frames_are_abandoned :: proc(t: ^testing.T) {
 		testing.expect(t, go_live(&w, &f, &p))
 		testing.expect_value(t, window_frame_cycle(&w), Frame_Outcome.Failed)
 		testing.expect_value(t, w.failure, Failure.Command_Buffer)
-		testing.expect_value(t, w.gpu.submitted, u32(0))
+		testing.expect_value(t, sync.atomic_load(&w.gpu.submitted), u32(0))
 		testing.expect_value(t, f.counts[.Frame_Commit], 0)
 		testing.expect(t, finish(&w))
 	}

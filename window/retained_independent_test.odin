@@ -996,7 +996,7 @@ retained_independent_concurrent_worker_last_access :: proc(t: ^testing.T) {
 	fk: Fake
 	p: Ind_Probe
 	p.loop_draws = 1
-	p.worker_gate = 1
+	sync.atomic_store(&p.worker_gate, i64(1))
 	p.guard_reads = true
 	cfg, hooks := ind_setup(&fk, &p)
 	defer fake_destroy(&fk)
@@ -1532,7 +1532,7 @@ retained_independent_concurrent_worker_gpu_error_discharge :: proc(t: ^testing.T
 	fk: Fake
 	p: Ind_Probe
 	p.loop_draws = 1
-	p.worker_gate = 1
+	sync.atomic_store(&p.worker_gate, i64(1))
 	p.guard_reads = true
 	cfg, hooks := ind_setup(&fk, &p)
 	defer fake_destroy(&fk)
