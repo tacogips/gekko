@@ -353,6 +353,18 @@ from the resize hook or later. `current_cursor` reports the window's
 decision, including in unattended runs. For unattended input, use
 `send_synthetic_pinch` and `send_synthetic_button` to target one window.
 
+### Recorded focus and scripted keys
+
+On the main thread, use `window.focus_state(w)` to read a copy of the recorded focus
+and `window.key_lost(w)` to distinguish loss of the key window from a change of
+responder inside it. Windowless host tests can set both facts with
+`window.focus_seed(w, key, responder)` without notifying a hook or requesting a redraw.
+
+`window.send_synthetic_key` accepts an optional repeat flag for key-down.
+`window.send_synthetic_key_equivalent` sends a key-down to the bound view's
+`performKeyEquivalent:` and reports whether the view accepted it. Set
+`fall_through = true` to send the same event to `keyDown:` when declined.
+
 ### Current visibility, reduce motion and the frame clock
 
 `window.current_visibility(w)` samples what can be seen right now.

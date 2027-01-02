@@ -176,6 +176,25 @@ native_window :: proc(w: ^Window) -> ^AK.Window {
 	return w.native_state.window
 }
 
+// Returns a copy of the recorded focus on the main thread. A nil window has no focus.
+focus_state :: proc(w: ^Window) -> Focus_State {
+	if w == nil {return {}}
+	return w.native_state.focus
+}
+
+// On the main thread, tell whether the window itself lost key. An inactive focus
+// hook while the window is still key means another responder took focus, so the
+// host should keep marked text. Only a loss of key can abandon the mark.
+key_lost :: proc "contextless" (w: ^Window) -> bool {
+	return w != nil && !w.native_state.focus.key
+}
+
+// Records focus on the main thread for windowless host tests. Delivers no focus
+// hook and requests no display.
+focus_seed :: proc(w: ^Window, key, responder: bool) {
+	if w != nil {_, _ = focus_update(&w.native_state.focus, key, responder)}
+}
+
 // Returns the live native window's configured minimum content size in logical points.
 // ok is false without a live native window (not yet created, closed or a fake backend).
 content_min_size :: proc(w: ^Window) -> (width, height: f64, ok: bool) {

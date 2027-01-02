@@ -47,6 +47,7 @@ Scenario :: enum {
 	Stall,
 	Service,
 	Service_Dropped,
+	Scripted_Key,
 	Refusal,
 	Load,
 }
@@ -705,6 +706,8 @@ parse_scenario :: proc(name: string) -> (Scenario, bool) {
 		return .Service, true
 	case "service-dropped":
 		return .Service_Dropped, true
+	case "scripted-key":
+		return .Scripted_Key, true
 	case "sequence":
 		return .Sequence, true
 	case "invalid":
@@ -725,7 +728,7 @@ parse_scenario :: proc(name: string) -> (Scenario, bool) {
 
 main :: proc() {
 	if len(os.args) != 3 || os.args[1] != "--scenario" {
-		fmt.eprintfln("usage: %s --scenario sequence|invalid|singleton|failure|stall|service|service-dropped|refusal|load", os.args[0])
+		fmt.eprintfln("usage: %s --scenario sequence|invalid|singleton|failure|stall|service|service-dropped|scripted-key|refusal|load", os.args[0])
 		os.exit(2)
 	}
 	sc, valid := parse_scenario(os.args[2])
@@ -752,6 +755,8 @@ main :: proc() {
 		scenario_service()
 	case .Service_Dropped:
 		scenario_service_dropped()
+	case .Scripted_Key:
+		scenario_scripted_key()
 	case .Refusal:
 		scenario_refusal()
 	case .Load:

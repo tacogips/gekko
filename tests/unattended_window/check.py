@@ -370,7 +370,7 @@ def gate_replay(h, files, rand):
 SESSION = re.compile(r"^SESSION (\S+) frames=(\d+) committed=(\d+) .* path=(\w+) gpu=(\d+)/(\d+)/(\d+) failure=(\w+) closes=(\d+)$",
                      re.M)
 CONSUMER = re.compile(r"^CONSUMER scenario=([\w-]+) ok=(\w+) checks=(\d+) failed=(\d+)$", re.M)
-SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped", "refusal"]
+SCENARIOS = ["sequence", "invalid", "singleton", "failure", "stall", "service", "service-dropped", "refusal", "scripted-key"]
 REFUSED = re.compile(r"^REFUSED exists=true policy=0 active=false running=false key=false windows=\d+ visible=0 "
                      r"classes=\[\]$", re.M)
 REFUSAL = re.compile(r"^REFUSAL exists=true policy=2 active=false running=false key=false windows=\d+ visible=0 "

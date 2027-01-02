@@ -1464,3 +1464,17 @@ capture_config_window_modes :: proc(t: ^testing.T) {
   cfg.activate = false
  }
 }
+
+@(test)
+focus_accessors_preserve_marks_while_window_is_key :: proc(t: ^testing.T) {
+	testing.expect_value(t, focus_state(nil), Focus_State{})
+	testing.expect(t, !key_lost(nil))
+	w: Window
+	for key in ([2]bool{false, true}) {
+		for responder in ([2]bool{false, true}) {
+			focus_seed(&w, key, responder)
+			testing.expect_value(t, focus_state(&w), Focus_State{key, responder, key && responder})
+			testing.expect_value(t, key_lost(&w), !key)
+		}
+	}
+}

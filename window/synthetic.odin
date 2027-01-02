@@ -148,28 +148,59 @@ resize_content_by :: proc(w: ^Window, dw, dh: f64) -> bool {
 	return true
 }
 
+// The caller's autorelease pool owns the returned event through synchronous delivery.
+@(private = "file")
+synthetic_key_event :: proc(ns: ^Native_State, kind: Key_Kind, code: u16, chars: string, flags: u64, repeat: bool) -> ^AK.Event {
+	text := NS.String.alloc()
+	if text == nil {return nil}
+	text = text->initWithBytes(raw_data(chars), NS.UInteger(len(chars)), NS.UTF8StringEncoding)
+	if text == nil {return nil}
+	defer text->release()
+	et := AK.EventType.KeyDown if kind == .Down else AK.EventType.KeyUp
+	return AK.Event.keyEventWithType(et, {}, transmute(AK.EventModifierFlags)flags, 0,
+		ns.window->windowNumber(), nil, text, text, kind == .Down && repeat, code)
+}
+
 // Delivers an NSEvent to the bound view only. The return value reports
 // dispatch, not consumption. The receiver may forward unhandled keys.
-send_synthetic_key :: proc(w: ^Window, kind: Key_Kind, code: u16, chars: string, flags: u64 = 0) -> bool {
+send_synthetic_key :: proc(w: ^Window, kind: Key_Kind, code: u16, chars: string, flags: u64 = 0, repeat := false) -> bool {
 	if w == nil || kind != .Down && kind != .Up {return false}
 	ns := &w.native_state
 	if !ns.bound || ns.view == nil || ns.window == nil {return false}
 	NS.scoped_autoreleasepool()
-	text := NS.String.alloc()->initWithBytes(raw_data(chars),NS.UInteger(len(chars)),NS.UTF8StringEncoding)
-	if text == nil {return false}
-	defer text->release()
-	et := AK.EventType.KeyDown if kind == .Down else AK.EventType.KeyUp
-	ev := AK.Event.keyEventWithType(et,{},transmute(AK.EventModifierFlags)flags,0,ns.window->windowNumber(),nil,text,text,false,code)
+	ev := synthetic_key_event(ns, kind, code, chars, flags, repeat)
 	if ev == nil {return false}
 	prev := ns.synthetic
 	ns.synthetic = ev
 	defer ns.synthetic = prev
 	if kind == .Down {
-		intrinsics.objc_send(nil,ns.view,"keyDown:",ev)
+		intrinsics.objc_send(nil, ns.view, "keyDown:", ev)
 	} else {
-		intrinsics.objc_send(nil,ns.view,"keyUp:",ev)
+		intrinsics.objc_send(nil, ns.view, "keyUp:", ev)
 	}
 	return true
+}
+
+// Sends one scripted key-down to the bound view's performKeyEquivalent:.
+// If it declines and fall_through is set, sends the same event to keyDown:.
+// handled is the result of performKeyEquivalent: alone.
+send_synthetic_key_equivalent :: proc(w: ^Window, code: u16, chars: string, flags: u64 = 0, repeat := false, fall_through := false) -> (sent, handled: bool) {
+	if w == nil {return false, false}
+	ns := &w.native_state
+	if !ns.bound || ns.view == nil || ns.window == nil {return false, false}
+	NS.scoped_autoreleasepool()
+	ev := synthetic_key_event(ns, .Down, code, chars, flags, repeat)
+	if ev == nil {return false, false}
+	// lifetime: the native session owns the view throughout synchronous delivery.
+	view := ns.view
+	prev := ns.synthetic
+	ns.synthetic = ev
+	defer ns.synthetic = prev
+	accepted := intrinsics.objc_send(bool, view, "performKeyEquivalent:", ev)
+	if !accepted && fall_through {
+		intrinsics.objc_send(nil, view, "keyDown:", ev)
+	}
+	return true, accepted
 }
 
 // Exercise a drawable-only change without resizing the AppKit view. Pass the
