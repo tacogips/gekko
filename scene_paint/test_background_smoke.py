@@ -10,6 +10,7 @@ import socket
 import time
 import plistlib
 import os
+import re
 import signal
 import tempfile
 from pathlib import Path
@@ -411,7 +412,8 @@ while True: time.sleep(.1)
                     stub.chmod(0o755)
                     h = SimpleNamespace(evidence=evidence, counter=0, env=dict(os.environ),
                                         commands=[], note_index=lambda _: None)
-                    with mock.patch.object(check, 'PKG', driver):
+                    # The helper needs up to 2 s to stop its launcher and publish.
+                    with mock.patch.multiple(check, PKG=driver, STOP_GRACE=4, REAP_WINDOW=0.5):
                         with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                             check.run_smoke(h, 'unused', mode, timeout=2)
                     record = h.commands[0]
@@ -472,13 +474,13 @@ while True: time.sleep(.05)
                     def watchdog(*_):
                         raise TimeoutError('smoke watchdog expired')
                     previous = signal.signal(signal.SIGALRM, watchdog)
-                    # Reserve the remaining watchdog time for the gate's 1 + 10 + 5 seconds.
+                    # Reserve the remaining watchdog time for the gate's 1 + 2 + 0.5 seconds.
                     startup_deadline = monotonic() + 8
                     signal.alarm(25)
                     try:
-                        with mock.patch.object(check, 'PKG', base), mock.patch.object(
-                            check.time, 'monotonic', gate_clock
-                        ):
+                        with mock.patch.multiple(
+                            check, PKG=base, STOP_GRACE=2, REAP_WINDOW=0.5
+                        ), mock.patch.object(check.time, 'monotonic', gate_clock):
                             with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                                 check.run_smoke(h, mode, mode, timeout=1)
                     finally:
@@ -523,7 +525,7 @@ os.kill(os.getpid(), signal.SIGSTOP)
             previous = signal.signal(signal.SIGALRM, watchdog)
             signal.alarm(25)
             try:
-                with mock.patch.object(check, 'PKG', base):
+                with mock.patch.multiple(check, PKG=base, STOP_GRACE=2, REAP_WINDOW=0.5):
                     with self.assertRaisesRegex(check.Gate, 'gate timeout'):
                         check.run_smoke(h, 'fixture', 'prepare', timeout=1)
             finally:
@@ -692,6 +694,15 @@ s.close()
                 self.assertEqual((root / stream['path']).read_bytes(), b'')
 
 
+class LimitTests(unittest.TestCase):
+    def test_real_smoke_keeps_its_limits(self):
+        # Other tests shorten these for themselves.
+        self.assertEqual((check.STOP_GRACE, check.REAP_WINDOW), (10, 5))
+        self.assertIn('#ifndef CHILD_LIMIT_SECONDS\n#define CHILD_LIMIT_SECONDS 45\n#endif\n',
+                      background_smoke.SOURCE.read_text())
+        self.assertNotIn('CHILD_LIMIT_SECONDS', Path(smoke_bundle.__file__).read_text())
+
+
 class NativeSupervisorTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin supervisor')
     def test_live_disconnect_and_silent_deadline_reap_child(self):
@@ -735,7 +746,8 @@ static pid_t observed_waitpid(pid_t child, int *status, int options) {
 #define waitpid observed_waitpid
 #include %s
 ''' % (json.dumps(str(reap_log)), json.dumps(str(background_smoke.SOURCE.resolve()))))
-            for args in ([str(wrapper), '-o', str(supervisor)],
+            child_limit = 2
+            for args in ([f'-DCHILD_LIMIT_SECONDS={child_limit}', str(wrapper), '-o', str(supervisor)],
                          [str(source), '-o', str(macos / 'smoke')]):
                 subprocess.run(['/usr/bin/clang', *args], check=True, capture_output=True, timeout=30)
             for disconnect, silent in ((True, False), (True, True), (False, False)):
@@ -769,6 +781,7 @@ static pid_t observed_waitpid(pid_t child, int *status, int options) {
                                     chunk = conn.recv(65536)
                                     self.assertTrue(chunk)
                                     decoder.feed(chunk)
+                                started = time.monotonic()
                                 pid, group = map(int, bytes(decoder.stdout).splitlines()[0].split())
                                 self.assertEqual(group, os.getpgrp())
                                 if disconnect:
@@ -788,6 +801,8 @@ static pid_t observed_waitpid(pid_t child, int *status, int options) {
                                             break
                                         decoder.feed(chunk)
                                     self.assertEqual(decoder.finish()[:3], (1, 2, signal.SIGKILL))
+                                    # Not stopped early: the child printed just after the limit began.
+                                    self.assertGreater(time.monotonic() - started, child_limit - 0.5)
                             process.communicate(timeout=8)
                             self.assertEqual(process.returncode, 1 if disconnect else 0)
                             self.assertEqual(reap_log.read_bytes(), struct.pack('=i', pid))
@@ -1667,7 +1682,54 @@ class DiagnosticTests(unittest.TestCase):
             d.append('other', b'x')
 
 
+# These wait for real time limits and hardly compute. Longest first.
+WAITING = (
+    'NativeSupervisorTests.test_live_disconnect_and_silent_deadline_reap_child',
+    'LauncherTests.test_real_helper_timeout',
+    'LauncherTests.test_live_gate_timeout',
+    'LauncherTests.test_forced_preparation_group',
+)
+
+
+def test_ids(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from test_ids(item)
+        else:
+            yield item.id().removeprefix('__main__.').removeprefix('test_check_smoke.')
+
+
+def run_suite():
+    """Every test once: each waiting test in its own process, beside one process with the others.
+
+    Processes, because the tests own signal handlers, alarms and module patches.
+    They stay in this process group, which the gate stops as a whole.
+    """
+    names = list(test_ids(unittest.defaultTestLoader.loadTestsFromModule(sys.modules['__main__'])))
+    missing = set(WAITING) - set(names)
+    if missing or len(set(names)) != len(names):
+        raise SystemExit(f'waiting tests missing {sorted(missing)}, or a test is listed twice')
+    groups = [[name] for name in WAITING] + [[name for name in names if name not in WAITING]]
+
+    def run(group):
+        done = subprocess.run([sys.executable, '-B', __file__, *group], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+        ran = re.findall(r'^Ran (\d+) tests? in ', done.stdout, re.MULTILINE)
+        return done.returncode == 0 and ran == [str(len(group))], done.stdout
+
+    # The gate that started this suite already holds its machine slot.
+    os.environ.setdefault('CHECK_UNDER_RUNNER', '1')
+    results = check.check_runner.parallel([(group[0], lambda group=group: run(group)) for group in groups])
+    for _, output in results:
+        print(output, end='', flush=True)
+    passed = all(ok for ok, _ in results)
+    print(f"{len(names)} tests in {len(groups)} processes: {'OK' if passed else 'FAILED'}", flush=True)
+    return 0 if passed else 1
+
+
 if __name__ == '__main__':
     # Include gate-level evidence and interruption regressions in the prescribed suite.
     from test_check_smoke import SmokeEvidenceTests
-    unittest.main()
+    if len(sys.argv) > 1:
+        unittest.main()
+    sys.exit(run_suite())

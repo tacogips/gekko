@@ -1077,6 +1077,12 @@ def machine_identity(h):
     return ident
 
 
+# Seconds a stopped helper gets before its group is killed, and the native supervisor to reap after
+# its socket closed. Tests shorten them; the real smoke never does.
+STOP_GRACE = 10
+REAP_WINDOW = 5
+
+
 def run_smoke(h, exe, mode, timeout=120):
     """Run the helper in an owned process group and validate its published evidence."""
     import signal
@@ -1119,7 +1125,7 @@ def run_smoke(h, exe, mode, timeout=120):
                     os.kill(proc.pid, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
-                deadline = time.monotonic() + 10
+                deadline = time.monotonic() + STOP_GRACE
                 while time.monotonic() < deadline:
                     # Observe termination without releasing the group leader's PID.
                     os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
@@ -1130,7 +1136,7 @@ def run_smoke(h, exe, mode, timeout=120):
                     pass
                 rc = proc.wait()
                 # The native supervisor owns its own cleanup after socket closure.
-                time.sleep(5)
+                time.sleep(REAP_WINDOW)
             else:
                 # The leader may have exited abruptly while its launcher remains.
                 # Retain its PID until the entire local group has been signaled.
@@ -1141,7 +1147,7 @@ def run_smoke(h, exe, mode, timeout=120):
                 rc = proc.wait()
                 # A disconnected native supervisor independently kills and reaps
                 # its child; do not finalize the gate before its cleanup window.
-                time.sleep(5)
+                time.sleep(REAP_WINDOW)
         except BaseException as exc:
             failure = exc
             if proc is not None and rc is None:
@@ -1162,7 +1168,7 @@ def run_smoke(h, exe, mode, timeout=120):
                     except OSError as cleanup_error:
                         output.write(f"\n--- final wait error: {cleanup_error} ---\n".encode())
                 finally:
-                    time.sleep(5)  # Native supervisor reaps after disconnect.
+                    time.sleep(REAP_WINDOW)  # Native supervisor reaps after disconnect.
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)

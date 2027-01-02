@@ -376,7 +376,7 @@ Do not run `raven verify`, `verify:formal`, `mise run test` or `mise run check` 
    Skip nothing silently: write a driver you could not run into the handoff.
 7. In the same edit of each driver, replace private pools by `check_runner.parallel` and delete `with shared_build.SLOTS`. Do not pass a width.
    `parallel` stops at no error: it finishes the jobs and raises the first one. Keep a driver's collected error list where it has one. Remove `WIDTH` and `SLOTS` from `shared_build.py` last.
-   In `scene_paint/check.py` delete `WIDTH = 2` and run `background-smoke-contract` (144 s) in the first `parallel` beside the random Quint traces and the builds.
+   In `scene_paint/check.py` delete `WIDTH = 2` and run `background-smoke-contract` (then 144 s, since 2027-01-02 about 14 s) in the first `parallel` beside the random Quint traces and the builds.
 8. Change the six `verify.py`, `check_media.py`, their `test_verify.py` and `test_media_gate.py` (4.5). The stubs there accept `formal`.
 9. Take the screen lock in the four places of section 5.3, then change `mise.toml` (5.1 to 5.3) and `check-runner.toml`:
 

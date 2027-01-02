@@ -19,6 +19,11 @@
 #include <time.h>
 #include <unistd.h>
 
+// How long the smoke may run. Only the supervisor test compiles a shorter limit.
+#ifndef CHILD_LIMIT_SECONDS
+#define CHILD_LIMIT_SECONDS 45
+#endif
+
 enum { TOKEN = 32, CHUNK = 65536, OUTPUT_CAP = 8 * 1024 * 1024 };
 enum { COMPLETED, TIMED_OUT, FAILED };
 static const unsigned char magic[] = "GEKKO-SMOKE\x01";
@@ -118,7 +123,7 @@ static int supervise(int fd, char *path, const unsigned char *hello, double cuto
     unsigned char frame[5 + CHUNK];
     size_t offset = 0, length = 0;
     int pending_stream = 0;
-    double deadline = now() + 45;
+    double deadline = now() + CHILD_LIMIT_SECONDS;
     bool cleaning = false, transport = true;
     for (int i = 0; i < 2; ++i) {
         if (pipe(pipes[i]) != 0 || fcntl(pipes[i][0], F_SETFL, O_NONBLOCK) != 0)
@@ -132,7 +137,7 @@ static int supervise(int fd, char *path, const unsigned char *hello, double cuto
     }
     if (!connected(fd) || now() >= cutoff || !spawn_smoke(path, pipes, &child))
         goto finish;
-    deadline = now() + 45;
+    deadline = now() + CHILD_LIMIT_SECONDS;
     for (int i = 0; i < 2; ++i) {
         close(pipes[i][1]);
         pipes[i][1] = -1;
