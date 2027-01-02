@@ -1,5 +1,5 @@
 /-
-  UTF-8 <-> UTF-16 index conversion invariants behind text/index.odin.
+  UTF-8 <-> UTF-16 index conversion invariants behind text_index/index.odin.
 
   A scalar is modelled by its (UTF-8 bytes, UTF-16 units) widths: (1,1), (2,1), (3,1) or
   (4,2). A string is a list of such pairs. `pre f i ws` is the sum of component `f` over

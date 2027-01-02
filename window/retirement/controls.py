@@ -80,7 +80,7 @@ class Controls:
         dest.mkdir(parents=True, exist_ok=True)
         ignore = shutil.ignore_patterns('__pycache__', '*.olean')
         # The native backdrop test exercises IME. Its text tests also import paths.
-        for name in ('window', 'metal', 'gpu', 'ime', 'text', 'paths'):
+        for name in ('window', 'metal', 'gpu', 'ime', 'text', 'text_index', 'paths'):
             shutil.copytree(ROOT / name, dest / name, ignore=ignore)
         qdir = dest / 'vendor' / 'raven' / 'quint-odin'
         qdir.parent.mkdir(parents=True, exist_ok=True)

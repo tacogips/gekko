@@ -78,7 +78,7 @@ def main():
         else:
             base = evidence / name
             shutil.copytree(ROOT / 'text_field', base / 'text_field')
-            for dep in ('text', 'metal', 'pasteboard', 'vendor', 'paths'):
+            for dep in ('text', 'text_index', 'metal', 'pasteboard', 'vendor', 'paths'):
                 (base / dep).symlink_to((ROOT / dep).resolve(), target_is_directory=True)
             shutil.copytree(ROOT / 'ime', base / 'ime')
             mutant = original

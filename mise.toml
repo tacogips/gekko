@@ -204,7 +204,7 @@ run = "python -B tests/svg_image/check.py"
 
 [tasks.test]
 # verify:formal is the longest task; first in the list, it runs beside the native checks.
-depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:overlay", "test:native-menu", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "test:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output", "verify:ime-answers", "verify:command-keys", "verify:full-screen"]
+depends = ["verify:formal", "test:triangles", "verify:packages", "verify:projected-pass", "verify:window-retirement", "verify:window-backdrop", "verify:copy-stalls", "test:status-item", "test:overlay", "test:native-menu", "test:layout", "test:scene-paint", "smoke:scene-paint", "test:metal", "test:shapes", "test:images", "test:surface", "test:atlas", "test:gputest", "test:quad_store", "test:pasteboard", "test:paths", "test:ui", "test:bridge", "test:text", "test:text-index", "test:ime", "test:ime-multiline", "test:window", "verify:resident-window", "verify:text-emphasis", "verify:pixel-buffer", "verify:pass-lifetime", "verify:file-sheet", "verify:unattended-status-item", "verify:unattended-window", "verify:region-blur", "verify:image-codec", "verify:popup", "verify:close-request", "verify:text-field", "verify:draw-helpers", "verify:window-capture", "verify:motion", "smoke:motion", "verify:consumer-gaps", "verify:check-runner", "test:check-runner", "verify:safety", "verify:check-modes", "verify:window-text", "verify:gekko-input", "verify:gekko-ax", "verify:gekko-side", "verify:rest-gekko", "verify:nested-svg", "verify:svg-image", "verify:surface-region", "verify:text-panes", "verify:raven-output", "verify:ime-answers", "verify:command-keys", "verify:full-screen"]
 
 [tasks."verify:window-text"]
 description = "Verify backing scale restoration and native caret boundaries on the same checkout"
@@ -252,6 +252,10 @@ run = [
   "bin/raven builds odin test text -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
   "bin/raven builds odin test text -define:TEXT_COUNT_WORK=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -- -threads:1 -tests:numeric_font_references_balance,font_families_every_allocation_failure_unwinds,fvar_whole_axes_match_coretext_for_installed_faces,font_base_resolves_families_and_balances_references",
 ]
+
+[tasks."test:text-index"]
+depends = ["build:raven"]
+run = "bin/raven builds odin test text_index -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
 
 [tasks."bench:quads"]
 description = "Compare two Metal pipelines on the same device and check every output byte"
@@ -389,7 +393,7 @@ shell = "bin/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
-python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable color --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py . --portable color --portable layout --portable ui --portable image_codec/container --portable image_codec/svg/markup --portable popup --portable accessibility/press --portable accessibility/nodes --portable surface/placement --portable text_index
 python -B tests/command_keys/check_key_reads.py .
 production_deps() {
   python "$deps" "$@" --forbid-tests-under .
@@ -420,14 +424,15 @@ production_deps gputest/frame --require gputest --require gpu --forbid window --
 production_deps atlas --require gpu --forbid window --forbid ui
 production_deps color --forbid accessibility --forbid atlas --forbid bridge --forbid dialogs --forbid gpu --forbid gputest --forbid image_codec --forbid images --forbid ime --forbid layout --forbid metal --forbid pasteboard --forbid paths --forbid pixel_buffer --forbid popup --forbid projected --forbid quad_store --forbid region_blur --forbid scene_paint --forbid shapes --forbid spawn_attrs --forbid status_item --forbid surface --forbid text --forbid text_field --forbid text_panes --forbid ui --forbid window
 production_deps paths --require metal --forbid window
-production_deps text --require metal --forbid window --forbid paths
-production_deps ime --require text --forbid window
+production_deps text_index --forbid text --forbid metal --forbid gpu --forbid window --forbid ime --forbid pasteboard --forbid ui --forbid bridge
+production_deps text --require text_index --require metal --forbid window --forbid paths
+production_deps ime --require text_index --forbid text --forbid metal --forbid window
 production_deps text_panes --require ime --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid text_field --forbid pasteboard --forbid accessibility
 production_deps text_field --require ime --require text --require pasteboard --forbid window --forbid ui --forbid bridge --forbid scene_paint --forbid surface
 production_deps text_field/consumer --require text_field --require window --forbid ui --forbid bridge --forbid scene_paint
 production_deps scene_paint --require bridge --require text --require window --forbid gputest --forbid gpu
 production_deps scene_paint/consumer --require scene_paint --forbid gputest
-production_deps pasteboard --require text --forbid window
+production_deps pasteboard --require text_index --forbid text --forbid metal --forbid window
 production_deps shapes --require gpu --forbid window
 production_deps images --require metal --forbid window
 production_deps surface --require gpu --require metal --require surface/placement --forbid window --forbid images --forbid ui --forbid bridge --forbid text

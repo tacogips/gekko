@@ -6,7 +6,7 @@ package gekko_ime
 
 import "base:intrinsics"
 import NS "core:sys/darwin/Foundation"
-import text "../text"
+import "../text_index"
 
 @(private = "file")
 view_frame :: proc(view: rawptr) -> (v: ^NS.Object, window: ^NS.Object, bounds: NS.Rect, flipped, ok: bool) {
@@ -26,7 +26,7 @@ view_frame :: proc(view: rawptr) -> (v: ^NS.Object, window: ^NS.Object, bounds: 
 
 @(private = "file")
 finite_rect :: proc(x, y, w, h: f64) -> bool {
-	return text.finite(x) && text.finite(y) && text.finite(w) && text.finite(h)
+	return text_index.finite(x) && text_index.finite(y) && text_index.finite(w) && text_index.finite(h)
 }
 
 view_to_screen :: proc(view: rawptr, r: Rect) -> (Rect, bool) {
@@ -48,7 +48,7 @@ view_to_screen :: proc(view: rawptr, r: Rect) -> (Rect, bool) {
 
 screen_to_view :: proc(view: rawptr, p: Point) -> (Point, bool) {
 	v, window, bounds, flipped, ok := view_frame(view)
-	if !ok || !text.finite(p.x) || !text.finite(p.y) {
+	if !ok || !text_index.finite(p.x) || !text_index.finite(p.y) {
 		return {}, false
 	}
 	in_window := intrinsics.objc_send(NS.Point, window, "convertPointFromScreen:", NS.Point{NS.Float(p.x), NS.Float(p.y)})
@@ -57,7 +57,7 @@ screen_to_view :: proc(view: rawptr, p: Point) -> (Point, bool) {
 	if !flipped {
 		out.y = f64(bounds.origin.y) + f64(bounds.size.height) - f64(local.y)
 	}
-	if !text.finite(out.x) || !text.finite(out.y) {
+	if !text_index.finite(out.x) || !text_index.finite(out.y) {
 		return {}, false
 	}
 	return out, true

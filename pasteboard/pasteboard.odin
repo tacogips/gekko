@@ -21,13 +21,13 @@ import "base:runtime"
 import "core:c"
 import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
-import text "../text"
+import "../text_index"
 
 Error :: enum {
 	None,
 	Wrong_Thread, // not the process main thread (or the thread query failed)
 	Invalid_UTF8, // input or native bytes are not strictly valid UTF-8
-	Too_Large, // more than text.MAX_TEXT_BYTES bytes (the bound is inclusive)
+	Too_Large, // more than text_index.MAX_TEXT_BYTES bytes (the bound is inclusive)
 	Allocation, // the supplied allocator is missing or returned unusable storage
 	Native, // AppKit returned nil or false where a value was required
 	Invalid_PNG, // missing PNG signature or header/trailer framing
@@ -80,7 +80,7 @@ write_payload :: proc(value: string, png: bool) -> Error {
 	if !bounded {
 		return .Too_Large
 	}
-	valid := png_framed(value) if png else text.utf8_strict_valid(value)
+	valid := png_framed(value) if png else text_index.utf8_strict_valid(value)
 	if !valid {
 		return .Invalid_PNG if png else .Invalid_UTF8
 	}
@@ -149,7 +149,7 @@ thread_ok :: proc "contextless" (r: c.int) -> bool {
 
 @(private)
 cap_ok :: proc "contextless" (n: u64) -> bool {
-	return n <= u64(text.MAX_TEXT_BYTES)
+	return n <= u64(text_index.MAX_TEXT_BYTES)
 }
 
 @(private)
@@ -338,7 +338,7 @@ read_from :: proc(board: ^NS.Object, allocator: runtime.Allocator) -> (data: []u
 		return nil, false, step_error(s)
 	}
 	intrinsics.mem_copy_non_overlapping(raw_data(buf), bytes, count)
-	if s := copy_step(text.utf8_strict_valid(string(buf))); s != .Go {
+	if s := copy_step(text_index.utf8_strict_valid(string(buf))); s != .Go {
 		runtime.mem_free_with_size(raw_data(buf), len(buf), allocator)
 		return nil, false, step_error(s)
 	}

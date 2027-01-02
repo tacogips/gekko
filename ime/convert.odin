@@ -5,7 +5,7 @@ package gekko_ime
 // are always explicit; nothing here scans for a terminator.
 
 import "base:runtime"
-import text "../text"
+import "../text_index"
 
 @(private)
 utf8_width :: proc "contextless" (cp: u32) -> int {
@@ -40,9 +40,9 @@ decode_unit :: proc "contextless" (units: []u16, i: int) -> (cp: u32, used: int,
 	return u32(u), 1, true
 }
 
-// Checked UTF-8 byte count of `units`, bounded by text.MAX_TEXT_BYTES.
+// Checked UTF-8 byte count of `units`, bounded by text_index.MAX_TEXT_BYTES.
 utf8_len_of_utf16 :: proc(units: []u16) -> (n: int, err: Error) {
-	if len(units) > text.MAX_TEXT_BYTES {
+	if len(units) > text_index.MAX_TEXT_BYTES {
 		return 0, .Too_Large
 	}
 	i := 0
@@ -52,7 +52,7 @@ utf8_len_of_utf16 :: proc(units: []u16) -> (n: int, err: Error) {
 			return 0, .Invalid_UTF8
 		}
 		n += utf8_width(cp)
-		if n > text.MAX_TEXT_BYTES {
+		if n > text_index.MAX_TEXT_BYTES {
 			return 0, .Too_Large
 		}
 		i += used
@@ -104,7 +104,7 @@ utf16_to_utf8 :: proc(units: []u16, allocator: runtime.Allocator) -> (out: []u8,
 
 // UTF-8 -> UTF-16 for validated text (test oracle and fixtures).
 utf8_to_utf16 :: proc(s: string, allocator: runtime.Allocator) -> (out: []u16, err: Error) {
-	if e := text.validate_line_text(s); e != .None {
+	if e := text_index.validate_line_text(s); e != .None {
 		return nil, from_text_error(e)
 	}
 	count := 0

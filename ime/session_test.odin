@@ -8,7 +8,7 @@ package gekko_ime
 import "base:runtime"
 import "core:math"
 import "core:testing"
-import text "../text"
+import "../text_index"
 
 @(private = "file")
 Recorder :: struct {
@@ -392,7 +392,7 @@ test_malformed_and_oversized_payloads :: proc(t: ^testing.T) {
 	testing.expect_value(t, insert_text(&s, "a b", MISSING), Error.Hard_Break)
 	testing.expect_value(t, insert_text(&s, "\xff", MISSING), Error.Invalid_UTF8)
 	testing.expect_value(t, mark_text(&s, "\xed\xa0\x80", MISSING, MISSING), Error.Invalid_UTF8)
-	big := make([]u8, text.MAX_TEXT_BYTES + 1)
+	big := make([]u8, text_index.MAX_TEXT_BYTES + 1)
 	defer delete(big)
 	testing.expect_value(t, insert_text(&s, string(big), MISSING), Error.Too_Large)
 	testing.expect_value(t, mark_text(&s, string(big), MISSING, MISSING), Error.Too_Large)

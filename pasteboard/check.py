@@ -82,7 +82,7 @@ TEMPLATES = {
     "pasteboard/fixture_stage.odin": "pasteboard/fixture/probe.odin.tmpl",
     "pasteboard/consumer/fixture_stage.odin": "pasteboard/fixture/consumer.odin.tmpl",
 }
-LINKS = ["text", "metal", "paths", "ime", "vendor/raven/quint-odin"]
+LINKS = ["text", "text_index", "metal", "paths", "ime", "vendor/raven/quint-odin"]
 
 ACQ_OLD = "\treturn (^NS.Object)(AK.Pasteboard.generalPasteboard())\n"
 ACQ_NEW = "\treturn fixture_lookup()\n"
@@ -99,9 +99,9 @@ STANDARD_EDITS = {
 IMPORTS = {
     "pasteboard/pasteboard.odin": {
         "base:intrinsics", "base:runtime", "core:c", "core:sys/darwin/Foundation",
-        "vendor:darwin/AppKit", "../text",
+        "vendor:darwin/AppKit", "../text_index",
     },
-    "pasteboard/pasteboard_test.odin": {"base:runtime", "core:testing", "core:thread", "../text"},
+    "pasteboard/pasteboard_test.odin": {"base:runtime", "core:testing", "core:thread", "../text_index"},
     "pasteboard/consumer/main.odin": {"core:fmt", "core:os", "core:thread", ".."},
     "pasteboard/native/main.odin": {
         "base:intrinsics", "base:runtime", "core:fmt", "core:mem", "core:os", "core:strings",
@@ -430,12 +430,14 @@ def check_sources(depfile, entry_rel, stage, extras, label):
             continue  # toolchain sources
         dirs.add(str(rel.parent))
         mapped.add(str(rel))
-    allowed = {"pasteboard", entry_rel, "text", "metal"} | set(extras)
+    allowed = {"pasteboard", entry_rel, "text_index"} | set(extras)
+    if "ime" in extras:
+        allowed.update(("text", "metal"))
     if "paths" in dirs:
         if "text/interleave_test.odin" not in mapped:
             raise Gate(f"{label}: paths compiled without text/interleave_test.odin")
         allowed.add("paths")
-    if not dirs <= allowed or entry_rel not in dirs or "text" not in dirs:
+    if not dirs <= allowed or entry_rel not in dirs or "text_index" not in dirs:
         raise Gate(f"{label}: local source dirs {sorted(dirs)} outside allowed {sorted(allowed)}")
     for forbidden in ("window", "bridge", "ui"):
         if forbidden in dirs:
@@ -728,7 +730,7 @@ def gate_normal_builds(h):
     for entry, extra in (("pasteboard", []), ("pasteboard/consumer", ["--require", "pasteboard"])):
         h.run(
             "deps-" + entry.replace("/", "-"),
-            [sys.executable, "-B", DEPS, entry, "--require", "text", "--forbid", "ime", "--forbid", "window",
+            [sys.executable, "-B", DEPS, entry, "--require", "text_index", "--forbid", "text", "--forbid", "metal", "--forbid", "ime", "--forbid", "window",
              "--forbid", "bridge", "--forbid", "ui", *extra],
         )
     # The Raven home can be outside the checkout. Resolve both probes from
@@ -913,7 +915,7 @@ MEASURED_MUTANTS = {
 
 MUTANTS = (
     ("strict-cap", "pasteboard/pasteboard.odin",
-     "return n <= u64(text.MAX_TEXT_BYTES)", "return n < u64(text.MAX_TEXT_BYTES)"),
+     "return n <= u64(text_index.MAX_TEXT_BYTES)", "return n < u64(text_index.MAX_TEXT_BYTES)"),
     ("empty-as-absent", "pasteboard/pasteboard.odin",
      "return .Empty if n == 0 else .Go", "return .Absent if n == 0 else .Go"),
     ("leaked-retain", "pasteboard/pasteboard.odin",

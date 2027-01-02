@@ -117,7 +117,7 @@ CLOSURES = {
     "atlas": {"atlas", "gpu", "metal"},
     "test": {"atlas", "gpu", "metal"},
     "consumer": {"atlas", "atlas/consumer", "gpu", "metal"},
-    "interleave": {"atlas", "atlas/interleave", "gpu", "metal", "paths", "text"},
+    "interleave": {"atlas", "atlas/interleave", "gpu", "metal", "paths", "text", "text_index"},
     "replay": {"atlas", "atlas/replay", "gpu", "metal", "vendor/raven/quint-odin"},
 }
 
@@ -726,7 +726,7 @@ def check_closure(h, depfile, kind, label, test_files_expected=False, root=None)
         # `odin build` lists the *_test.odin files beside imported dependency packages
         # (gpu, metal) although it never compiles them. Test files of the package being
         # built (atlas, consumer, replay) must never appear in a non-test closure.
-        own = [t for t in test_files if str(Path(t).parent) not in ("gpu", "metal", "paths", "text", "vendor/raven/quint-odin")]
+        own = [t for t in test_files if str(Path(t).parent) not in ("gpu", "metal", "paths", "text", "text_index", "vendor/raven/quint-odin")]
         if own:
             raise Gate(f"{label}: test files in closure: {own}")
         h.notes.setdefault("listed_dependency_test_files", {})[label] = sorted(test_files)
@@ -944,7 +944,7 @@ def mutation_copy(h, case):
     root = h.evidence / "mut" / case
     root.mkdir(parents=True)
     shutil.copytree(REPO / "atlas", root / "atlas", ignore=shutil.ignore_patterns("__pycache__", "*.olean"))
-    for name in ("gpu", "metal", "paths", "text", "vendor"):
+    for name in ("gpu", "metal", "paths", "text", "text_index", "vendor"):
         (root / name).symlink_to(REPO / name)
     return root
 

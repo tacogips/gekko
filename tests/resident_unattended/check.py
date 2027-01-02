@@ -697,7 +697,7 @@ def check_closure(h, dep):
 
 # ---- controls --------------------------------------------------------------------------------------------
 
-STAGE_PACKAGES = ("window", "metal", "ime", "text", "paths")
+STAGE_PACKAGES = ("window", "metal", "ime", "text", "text_index", "paths")
 
 
 def stage_replay(h, case):

@@ -247,10 +247,13 @@ def gate_tools_and_contract(r: Runner, before_hashes: dict[str, str]) -> None:
     if not sut_link.is_symlink() or not sut_link.samefile(prod_index):
         raise CheckError(f"expected symlink {sut_link} resolving to {prod_index}")
 
-    # Reject unsafe unchecked reads in text/index.odin.
-    idx_src = prod_index.read_text()
-    if "#no_bounds_check" in idx_src:
-        raise CheckError("text/index.odin must not use #no_bounds_check")
+    leaf = REPO / "text_index"
+    leaf_link = SWEEP_DIR / "replay" / "text_index"
+    if not leaf_link.is_symlink() or not leaf_link.samefile(leaf):
+        raise CheckError(f"expected symlink {leaf_link} resolving to {leaf}")
+    for path in (prod_index, leaf / "index.odin"):
+        if "#no_bounds_check" in path.read_text():
+            raise CheckError(f"{path.relative_to(REPO)} must not use #no_bounds_check")
 
     _, odin_v, _, _ = r.run("odin-version", ["odin", "version"])
     if "dev-2026-12" not in odin_v:
@@ -538,7 +541,7 @@ def gate_advance_bounds_and_alloc(r: Runner) -> None:
 
 def copy_text_workspace(dest_ws: Path) -> None:
     dest_ws.mkdir(parents=True, exist_ok=True)
-    for pkg in ("metal", "text"):
+    for pkg in ("metal", "text", "text_index"):
         shutil.copytree(
             REPO / pkg,
             dest_ws / pkg,
@@ -1004,8 +1007,13 @@ def extract_package_procs(pkg_dir: Path) -> dict[str, tuple[str, str]]:
 def gate_no_shaping_guard(r: Runner) -> None:
     idx_src = (REPO / "text" / "index.odin").read_text()
     idx_imports = set(re.findall(r'^\s*(?:foreign\s+)?import\s+(?:\w+\s+)?"([^"]+)"', idx_src, re.M))
-    if idx_imports != {"base:runtime", "core:math", "core:unicode/utf8"}:
+    if idx_imports != {"base:runtime", "core:unicode/utf8", "../text_index"}:
         raise CheckError(f"text/index.odin imports changed: {sorted(idx_imports)}")
+
+    leaf_src = (REPO / "text_index" / "index.odin").read_text()
+    leaf_imports = set(re.findall(r'^\s*(?:foreign\s+)?import\s+(?:\w+\s+)?"([^"]+)"', leaf_src, re.M))
+    if leaf_imports != {"base:runtime", "core:math", "core:unicode/utf8"}:
+        raise CheckError(f"text_index/index.odin imports changed: {sorted(leaf_imports)}")
 
     b_src = (REPO / "text" / "boundaries.odin").read_text()
     b_imports = set(re.findall(r'^\s*(?:foreign\s+)?import\s+(?:\w+\s+)?"([^"]+)"', b_src, re.M))
@@ -1013,6 +1021,7 @@ def gate_no_shaping_guard(r: Runner) -> None:
         raise CheckError(f"text/boundaries.odin imports changed: {sorted(b_imports)}")
 
     procs = extract_package_procs(REPO / "text")
+    procs.update(extract_package_procs(REPO / "text_index"))
     if "caret_boundaries" not in procs or "caret_stop_units" not in procs:
         raise CheckError("missing caret_boundaries or caret_stop_units in text/*.odin")
     # Verify caret_stop_units no longer calls scalar_for_unit or rank_in.

@@ -14,12 +14,14 @@ line_stops_map_in_one_pass :: proc(t: ^testing.T) {
 		value := strings.repeat("a", n, context.temp_allocator)
 		line: Line
 		mapping_work = {}
+		reset_index_comparisons()
 		if !testing.expect_value(t, line_init(&line, value, "", 16), Error.None) {
 			return
 		}
 		got := mapping_work
-		log.infof("%d characters: %d rank comparisons, %d advances", n, got.comparisons, got.advances)
-		testing.expect_value(t, got.comparisons, 0)
+		comparisons := index_comparisons()
+		log.infof("%d characters: %d rank comparisons, %d advances", n, comparisons, got.advances)
+		testing.expect_value(t, comparisons, 0)
 		testing.expectf(t, got.advances <= n, "%d characters: %d advances", n, got.advances)
 		testing.expectf(t, got.advances >= n - 1, "%d characters: the counter did not count", n)
 		testing.expect_value(t, len(line_stops(&line)), n + 1)

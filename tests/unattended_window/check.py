@@ -515,7 +515,7 @@ MUTATIONS = [
     ("reread", OBSERVE, READ_ACTIVE,
      '\tf.policy = int(intrinsics.objc_send(NS.Integer, app, "activationPolicy"))\n' + READ_ACTIVE, [ONCE]),
 ]
-STAGE_PACKAGES = ("window", "metal", "ime", "text", "paths")
+STAGE_PACKAGES = ("window", "metal", "ime", "text", "text_index", "paths")
 
 
 def mutation_control(h, mutation):

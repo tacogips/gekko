@@ -1,5 +1,8 @@
 # Text package tests
 
+Run the portable validation and index tests with `mise run test:text-index`.
+
+
 On macOS, `odin test text -vet -out:.raven/text-fixed` passed all 55 tests
 with allocation tracking. The GPU checks require a Metal device. Clipping
 uses splits through the measured ink box so both retained and excluded

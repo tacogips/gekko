@@ -31,11 +31,10 @@ reusing storage the GPU still reads. Test retained device references and
 failure cleanup in the renderer. Verify offscreen pixels and frame timings
 after altering the handoff.
 
-Text currently includes CoreText measurement and Metal encoding. The ime
-package imports text. If headless consumers need only range conversion,
-extract just the UTF-8 and UTF-16 index mapping with explicit ownership
-and scalar boundary tests, then prove that consumer no longer imports
-metal. The paths dependency reported for text comes from
+The portable `text_index` package owns strict UTF-8 validation and the UTF-8/UTF-16
+index table. It imports no Apple frameworks. The `ime` and `pasteboard` packages
+use it directly. The `text` package aliases its public declarations and owns Core
+Text measurement, caret stops and Metal encoding. The paths dependency reported for text comes from
 text/interleave_test.odin. Keep this cross-renderer test. A test-only
 import alone does not justify moving the rendering code.
 

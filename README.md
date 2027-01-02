@@ -24,6 +24,7 @@ backend targets macOS with AppKit and Metal on Odin dev-2026-12.
   `mise run test:scene-paint` to verify the painter headlessly (`mise run
   smoke:scene-paint` runs that headless check first, then opens the native window smoke and
   indexes it in `"$(bin/raven home)/scene-paint-smoke.log"`).
+- `text_index` validates UTF-8 and maps UTF-8 byte offsets to UTF-16 units and back.
 - `gpu`, `text`, `paths`, `shapes` and `images` provide drawing operations.
   The Metal implementation lives inside Gekko. Consumers should use
   Gekko operations on borrowed handles and leave native calls to Gekko.

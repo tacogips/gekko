@@ -176,8 +176,8 @@ def gate_closure(h, label):
                                      "text", "--require", "metal", "--forbid", "window", "--forbid", "paths",
                                      "--forbid-tests-under", "."], stdout_only=True)
     dirs = {l.strip() for l in out.splitlines() if l.strip()}
-    if dirs != {"metal", "text"}:
-        raise Gate(f"production source closure is {sorted(dirs)}, expected exactly ['metal', 'text']")
+    if dirs != {"metal", "text", "text_index"}:
+        raise Gate(f"production source closure is {sorted(dirs)}, expected exactly ['metal', 'text', 'text_index']")
     # The object build excludes #+test files; no replay or proof code may be imported.
     src = (REPO / PKG / "emphasis.odin").read_text()
     for banned in ("core:testing", "raven", "quint", "paths", "window", "core:os", "core:fmt"):
@@ -509,7 +509,7 @@ def gate_imports(h):
 
 def copy_tree(h, name):
     root = h.evidence / "mut" / name
-    for pkg in ("text", "metal", "paths"):
+    for pkg in ("text", "text_index", "metal", "paths"):
         shutil.copytree(REPO / pkg, root / pkg, ignore=shutil.ignore_patterns("__pycache__", "*.olean", "emphasis", "bench*"))
     return root
 

@@ -57,8 +57,8 @@ TEST_FLAGS = [
 TEST_PACKAGES = ("ime", "tests/text_field")
 CONSUMER_IMPORTS = {"core:fmt", "core:mem", "core:os", "../../gpu", "../../window", ".."}
 PURE = ("ime/selectors.odin", "ime/ranges.odin", "text_field/history.odin")
-MUTATION_TREE = ("ime", "metal", "pasteboard", "text", "text_field", "tests/text_field", "tests/command_keys/events")
-PINNED_DIRS = ("ime", "text_field", "tests/text_field", "text", "pasteboard", "tests/command_keys/events")
+MUTATION_TREE = ("ime", "metal", "pasteboard", "text", "text_index", "text_field", "tests/text_field", "tests/command_keys/events")
+PINNED_DIRS = ("ime", "text_field", "tests/text_field", "text", "text_index", "pasteboard", "tests/command_keys/events")
 SUFFIXES = (".odin", ".lean", ".qnt", ".py", ".metal")
 
 

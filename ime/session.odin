@@ -4,7 +4,7 @@ package gekko_ime
 // See ime/design.md. Nothing here touches Apple frameworks, so every transition can
 // be tested and replayed (ime/replay) without a view or an event loop.
 //
-// A session owns the document bytes and a matching text.Index_Table. Provisional
+// A session owns the document bytes and a matching text_index.Index_Table. Provisional
 // (marked) text is part of the document. The first mark moves the idle snapshot into
 // rollback storage; cancel moves it back. Every mutation stages fresh storage, then
 // publishes, notifies the host with borrowed old/new views, and only afterwards frees
@@ -14,7 +14,7 @@ package gekko_ime
 // stable while the session is initialized.
 
 import "base:runtime"
-import text "../text"
+import "../text_index"
 
 // Foundation's NSNotFound is the signed maximum, not the unsigned maximum. An unsigned
 // maximum location is therefore an ordinary out-of-bounds location.
@@ -45,7 +45,7 @@ Error :: enum {
 	Invalid_Range, // out of bounds, wrapping, or not on a scalar boundary
 	Invalid_UTF8, // malformed UTF-8 or a lone UTF-16 surrogate
 	Hard_Break, // line break in single-line text
-	Too_Large, // beyond text.MAX_TEXT_BYTES
+	Too_Large, // beyond text_index.MAX_TEXT_BYTES
 	Allocation,
 	Busy, // nested edit, or detach/destroy during delivery or key dispatch
 	Not_Ready, // session not initialized
@@ -56,7 +56,7 @@ Error :: enum {
 }
 
 @(private = "package")
-from_text_error :: proc(e: text.Error) -> Error {
+from_text_error :: proc(e: text_index.Error) -> Error {
 	#partial switch e {
 	case .None:
 		return .None
@@ -112,7 +112,7 @@ Hooks :: struct {
 // An owned document: bytes, table and half-open byte selection.
 Snapshot :: struct {
 	bytes:  []u8,
-	table:  text.Index_Table,
+	table:  text_index.Index_Table,
 	sel_lo: int,
 	sel_hi: int,
 }
@@ -153,29 +153,29 @@ snapshot_free :: proc(snap: ^Snapshot, allocator: runtime.Allocator) {
 	if snap.bytes != nil {
 		delete(snap.bytes, allocator)
 	}
-	text.index_table_destroy(&snap.table)
+	text_index.index_table_destroy(&snap.table)
 	snap^ = {}
 }
 
 @(private = "package")
-boundary_ok :: proc(t: ^text.Index_Table, b: int) -> bool {
+boundary_ok :: proc(t: ^text_index.Index_Table, b: int) -> bool {
 	n := len(t.bytes)
 	if n == 0 || b < 0 || b > t.bytes[n - 1] {
 		return false
 	}
-	return text.table_utf16_to_byte(t, text.table_byte_to_utf16(t, b)) == b
+	return text_index.table_utf16_to_byte(t, text_index.table_byte_to_utf16(t, b)) == b
 }
 
 @(private)
-table_init :: proc(t: ^text.Index_Table, src: string, multiline: bool, allocator: runtime.Allocator) -> text.Error {
-	if multiline {return text.index_table_init_multiline(t, src, allocator)}
-	return text.index_table_init(t, src, allocator)
+table_init :: proc(t: ^text_index.Index_Table, src: string, multiline: bool, allocator: runtime.Allocator) -> text_index.Error {
+	if multiline {return text_index.index_table_init_multiline(t, src, allocator)}
+	return text_index.index_table_init(t, src, allocator)
 }
 
 // Copies `src` (validated) into a fresh snapshot with a table and the given selection.
 @(private = "package")
 snapshot_make :: proc(src: string, lo, hi: int, multiline: bool, allocator: runtime.Allocator) -> (snap: Snapshot, err: Error) {
-	if len(src) > text.MAX_TEXT_BYTES {
+	if len(src) > text_index.MAX_TEXT_BYTES {
 		return {}, .Too_Large
 	}
 	buf, aerr := make([]u8, len(src), allocator)
@@ -204,7 +204,7 @@ snapshot_make :: proc(src: string, lo, hi: int, multiline: bool, allocator: runt
 // Resolves UTF-16 range (location, length) to byte endpoints. Both endpoints must be
 // exact scalar starts, so a surrogate interior is rejected. Subtraction guards keep
 // the sum from wrapping before it is formed.
-resolve_range :: proc(t: ^text.Index_Table, r: Range) -> (lo, hi: int, ok: bool) {
+resolve_range :: proc(t: ^text_index.Index_Table, r: Range) -> (lo, hi: int, ok: bool) {
 	if t == nil || len(t.bytes) != len(t.units) {return 0, 0, false}
 	n := len(t.units)
 	if n == 0 {
@@ -217,11 +217,11 @@ resolve_range :: proc(t: ^text.Index_Table, r: Range) -> (lo, hi: int, ok: bool)
 	if r.length > total - r.location {
 		return 0, 0, false
 	}
-	k0, ok0 := text.scalar_for_unit(t, int(r.location))
+	k0, ok0 := text_index.scalar_for_unit(t, int(r.location))
 	if !ok0 {
 		return 0, 0, false
 	}
-	k1, ok1 := text.scalar_for_unit(t, int(r.location + r.length))
+	k1, ok1 := text_index.scalar_for_unit(t, int(r.location + r.length))
 	if !ok1 {
 		return 0, 0, false
 	}
@@ -229,9 +229,9 @@ resolve_range :: proc(t: ^text.Index_Table, r: Range) -> (lo, hi: int, ok: bool)
 }
 
 @(private = "package")
-units_range :: proc(t: ^text.Index_Table, lo, hi: int) -> Range {
-	ul := text.table_byte_to_utf16(t, lo)
-	uh := text.table_byte_to_utf16(t, hi)
+units_range :: proc(t: ^text_index.Index_Table, lo, hi: int) -> Range {
+	ul := text_index.table_byte_to_utf16(t, lo)
+	uh := text_index.table_byte_to_utf16(t, hi)
 	return Range{uint(ul), uint(uh - ul)}
 }
 
@@ -261,7 +261,7 @@ stage_splice :: proc(s: ^Session, a, b: int, payload: string) -> (next: Snapshot
 	if a < 0 || a > b || b > d {
 		return {}, .Invalid_Range
 	}
-	if p > text.MAX_TEXT_BYTES - (d - (b - a)) {
+	if p > text_index.MAX_TEXT_BYTES - (d - (b - a)) {
 		return {}, .Too_Large
 	}
 	n := d - (b - a) + p
@@ -456,11 +456,11 @@ mark_text_inner :: proc(s: ^Session, payload: string, rel, repl: Range) -> Error
 	if terr != .None {
 		return terr
 	}
-	ptab: text.Index_Table
+	ptab: text_index.Index_Table
 	if e := table_init(&ptab, payload, s.options.multiline, s.allocator); e != .None {
 		return from_text_error(e)
 	}
-	defer text.index_table_destroy(&ptab)
+	defer text_index.index_table_destroy(&ptab)
 
 	ri, rj := len(payload), len(payload)
 	if !is_missing(rel) {
@@ -542,7 +542,7 @@ insert_text_inner :: proc(s: ^Session, payload: string, repl: Range) -> Error {
 	defer s.busy -= 1
 
 	if !s.options.multiline {
-		if e := text.validate_line_text(payload); e != .None {return from_text_error(e)}
+		if e := text_index.validate_line_text(payload); e != .None {return from_text_error(e)}
 	}
 	a, b, terr := resolve_target(s, repl)
 	if terr != .None {
@@ -697,16 +697,16 @@ substring :: proc(s: ^Session, r: Range) -> (str: string, actual: Range, ok: boo
 	total := uint(table.units[len(table.units) - 1])
 	if r.location >= total do return "", MISSING, false
 	end := r.location + min(r.length, total - r.location)
-	lo := text.table_utf16_to_byte(table, int(r.location))
-	hi := text.table_utf16_to_byte(table, int(end))
-	if text.table_byte_to_utf16(table, hi) != int(end) {
-		hi = text.table_utf16_to_byte(table, int(end) + 1)
+	lo := text_index.table_utf16_to_byte(table, int(r.location))
+	hi := text_index.table_utf16_to_byte(table, int(end))
+	if text_index.table_byte_to_utf16(table, hi) != int(end) {
+		hi = text_index.table_utf16_to_byte(table, int(end) + 1)
 	}
 	return string(s.live.bytes[lo:hi]), units_range(table, lo, hi), true
 }
 
 rect_valid :: proc(r: Rect) -> bool {
-	return text.finite(r.x) && text.finite(r.y) && text.finite(r.w) && text.finite(r.h) && r.w >= 0 && r.h >= 0
+	return text_index.finite(r.x) && text_index.finite(r.y) && text_index.finite(r.w) && text_index.finite(r.h) && r.w >= 0 && r.h >= 0
 }
 
 // Caret geometry from the host hook, validated: finite components, nonnegative sizes
@@ -736,7 +736,7 @@ first_rect :: proc(s: ^Session, r: Range) -> (rect: Rect, actual: Range, ok: boo
 
 // Exact UTF-16 offset for a screen point, or NOT_FOUND.
 index_for_point :: proc(s: ^Session, p: Point) -> uint {
-	if s == nil || !s.inited || s.busy > 0 || s.hooks.hit == nil || !text.finite(p.x) || !text.finite(p.y) {
+	if s == nil || !s.inited || s.busy > 0 || s.hooks.hit == nil || !text_index.finite(p.x) || !text_index.finite(p.y) {
 		return NOT_FOUND
 	}
 	s.busy += 1
@@ -745,5 +745,5 @@ index_for_point :: proc(s: ^Session, p: Point) -> uint {
 	if !ok || !boundary_ok(&s.live.table, off) {
 		return NOT_FOUND
 	}
-	return uint(text.table_byte_to_utf16(&s.live.table, off))
+	return uint(text_index.table_byte_to_utf16(&s.live.table, off))
 }

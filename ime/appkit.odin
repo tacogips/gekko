@@ -16,7 +16,7 @@ import "base:intrinsics"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
-import text "../text"
+import "../text_index"
 
 IVAR_NAME: cstring : "gekko_ime_session"
 PROTOCOL_NAME: cstring : "NSTextInputClient"
@@ -244,7 +244,7 @@ ns_to_utf8 :: proc(obj: rawptr, allocator: runtime.Allocator) -> (out: []u8, err
 		return nil, .Bad_Input
 	}
 	n := uint(intrinsics.objc_send(NS.UInteger, str, "length"))
-	if n > uint(text.MAX_TEXT_BYTES) {
+	if n > uint(text_index.MAX_TEXT_BYTES) {
 		return nil, .Too_Large
 	}
 	if n == 0 {
@@ -603,7 +603,7 @@ imp_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) -> NS.UIn
 	if !allowed do return NS.UInteger(NOT_FOUND)
 	v, checked := checked_answer(s)
 	point := Point{f64(p.x), f64(p.y)}
-	if !checked || !text.finite(point.x) || !text.finite(point.y) do return NS.UInteger(NOT_FOUND)
+	if !checked || !text_index.finite(point.x) || !text_index.finite(point.y) do return NS.UInteger(NOT_FOUND)
 	generation := s.generation
 	index: uint
 	if s.route.snapshot != nil {

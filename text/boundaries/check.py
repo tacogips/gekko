@@ -423,7 +423,7 @@ def gate_semantic_mutation(r: Runner) -> None:
     mut_root = r.evidence / "mut"
     ws = mut_root / "workspace"
     ws.mkdir()
-    for pkg in ("metal", "text"):
+    for pkg in ("metal", "text", "text_index"):
         shutil.copytree(
             REPO / pkg,
             ws / pkg,
@@ -626,7 +626,7 @@ def gate_regression_mutations(r: Runner) -> None:
     mut_root = r.evidence / "mut2"
     ws = mut_root / "workspace"
     ws.mkdir()
-    for pkg in ("metal", "text"):
+    for pkg in ("metal", "text", "text_index"):
         shutil.copytree(
             REPO / pkg,
             ws / pkg,
@@ -651,7 +651,7 @@ def gate_regression_mutations(r: Runner) -> None:
         return r.run(f"regmut-{tag}-run", [str(mut_bin)], expect_fail=expect_fail)
 
     boundaries_copy = ws / "text" / "boundaries.odin"
-    index_copy = ws / "text" / "index.odin"
+    index_copy = ws / "text_index" / "index.odin"
     orig_boundaries = boundaries_copy.read_text()
     orig_index = index_copy.read_text()
 
@@ -666,7 +666,7 @@ def gate_regression_mutations(r: Runner) -> None:
     hard_break_anchor = HARD_BREAK_ANCHOR
     if orig_index.count(hard_break_anchor) != 1:
         raise CheckError(
-            f"regression mutation anchor occurred {orig_index.count(hard_break_anchor)} times in index.odin"
+            f"regression mutation anchor occurred {orig_index.count(hard_break_anchor)} times in text_index/index.odin"
         )
 
     mutants = [
@@ -872,6 +872,7 @@ def gate_no_shaping_guard(r: Runner, bench_bin: Path) -> None:
 
     # 2. Static transitive call-graph inspection across text/*.odin.
     procs = extract_package_procs(REPO / "text")
+    procs.update(extract_package_procs(REPO / "text_index"))
     if "caret_boundaries" not in procs:
         raise CheckError("caret_boundaries not found in text/*.odin")
 
@@ -1137,7 +1138,7 @@ def main() -> int:
 
         fault_controls.gate("verify:window-text", len(r.report["regression"]), [
             fault_controls.Anchor("semantic and regression", "text/boundaries.odin", RETURN_ANCHOR),
-            fault_controls.Anchor("hard break", "text/index.odin", HARD_BREAK_ANCHOR),
+            fault_controls.Anchor("hard break", "text_index/index.odin", HARD_BREAK_ANCHOR),
             fault_controls.Anchor("staged consumer", "text/boundaries/consumer/main.odin", IMPORT_ANCHOR),
         ], controls, root=REPO)
         bench_bin = gate_benchmark(r)

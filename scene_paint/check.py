@@ -626,7 +626,7 @@ def odin_root(h):
 
 
 # Window composition and in-flight frame retirement are mandatory in every build.
-SCENE_PACKAGES = {"scene_paint", "metal", "ui", "bridge", "text", "window",
+SCENE_PACKAGES = {"scene_paint", "metal", "ui", "bridge", "text", "text_index", "window",
                   "window/backdrop", "window/retirement"}
 CLOSURES = {
     "package": SCENE_PACKAGES,
@@ -1375,7 +1375,7 @@ def mutation_copy(h, case):
     root.mkdir(parents=True)
     shutil.copytree(REPO / PKG, root / PKG, ignore=shutil.ignore_patterns("__pycache__", "*.olean"))
     # text/interleave_test.odin imports "../paths", so the sibling must resolve inside the copy too.
-    for name in ("bridge", "ime", "metal", "paths", "text", "ui", "window", "vendor", "scripts"):
+    for name in ("bridge", "ime", "metal", "paths", "text", "text_index", "ui", "window", "vendor", "scripts"):
         if (REPO / name).exists():
             (root / name).symlink_to(REPO / name)
     return root

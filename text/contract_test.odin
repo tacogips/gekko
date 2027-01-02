@@ -456,23 +456,6 @@ boundary_empty_and_destroyed_tables_are_total :: proc(t: ^testing.T) {
 }
 
 @(test)
-boundary_rank_function :: proc(t: ^testing.T) {
-	col := [?]int{0, 1, 3, 4}
-	testing.expect_value(t, rank_in(col[:], min(int)), 0)
-	testing.expect_value(t, rank_in(col[:], -1), 0)
-	testing.expect_value(t, rank_in(col[:], 0), 0)
-	testing.expect_value(t, rank_in(col[:], 1), 1)
-	testing.expect_value(t, rank_in(col[:], 2), 1)
-	testing.expect_value(t, rank_in(col[:], 3), 2)
-	testing.expect_value(t, rank_in(col[:], 4), 3)
-	testing.expect_value(t, rank_in(col[:], 5), 3)
-	testing.expect_value(t, rank_in(col[:], max(int)), 3)
-	one := [?]int{0}
-	testing.expect_value(t, rank_in(one[:], 10), 0)
-	testing.expect_value(t, rank_in(nil, 10), 0)
-}
-
-@(test)
 boundary_glue_runs_and_edges :: proc(t: ^testing.T) {
 	// Regional-indicator runs pair from the start of each run, and a separator resets it.
 	expect_ri :: proc(t: ^testing.T, s: string, want: []int) {

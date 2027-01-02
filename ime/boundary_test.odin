@@ -16,7 +16,7 @@ import "base:runtime"
 import "core:math"
 import "core:testing"
 import "core:unicode/utf8"
-import text "../text"
+import "../text_index"
 
 @(private = "file")
 BT_MAX :: 64
@@ -621,16 +621,16 @@ test_utf16_conversion_boundaries :: proc(t: ^testing.T) {
 	delete(out, alloc)
 
 	// Length bound is checked before any scan or allocation.
-	big := make([]u16, text.MAX_TEXT_BYTES + 1, alloc)
+	big := make([]u16, text_index.MAX_TEXT_BYTES + 1, alloc)
 	defer delete(big, alloc)
 	_, err = utf16_to_utf8(big, alloc)
 	testing.expect_value(t, err, Error.Too_Large)
 	// Exactly at the cap succeeds for ASCII; one supplementary scalar crossing it fails.
-	_, lerr := utf8_len_of_utf16(big[:text.MAX_TEXT_BYTES])
+	_, lerr := utf8_len_of_utf16(big[:text_index.MAX_TEXT_BYTES])
 	testing.expect_value(t, lerr, Error.None)
-	big[text.MAX_TEXT_BYTES - 2] = 0xD83D
-	big[text.MAX_TEXT_BYTES - 1] = 0xDE00 // 4 bytes for 2 units: total cap + 2
-	_, lerr = utf8_len_of_utf16(big[:text.MAX_TEXT_BYTES])
+	big[text_index.MAX_TEXT_BYTES - 2] = 0xD83D
+	big[text_index.MAX_TEXT_BYTES - 1] = 0xDE00 // 4 bytes for 2 units: total cap + 2
+	_, lerr = utf8_len_of_utf16(big[:text_index.MAX_TEXT_BYTES])
 	testing.expect_value(t, lerr, Error.Too_Large)
 }
 

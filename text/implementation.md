@@ -6,7 +6,7 @@ See the [design](design.md) and [test results](tests.md).
 
 | File | Contents |
 | --- | --- |
-| `index.odin` | `Error`, strict UTF-8 validation, hard-break rejection, `Index_Table` prefix pairs, total binary-search conversions, caret-stop glue rules (`glue_allowed`, `caret_stop_units`). Pure CPU, no Apple imports. |
+| `index.odin` | Caret-stop glue rules (`glue_allowed`, `caret_stop_units`) and public aliases for the portable `text_index` package, which owns validation and prefix tables. |
 | `line.odin` | `Line`, `line_init` and `line_destroy`, `Metrics`, `Stop`, `Caret`, `Affinity`, `caret_at`, `hit_test`, `byte_to_utf16` and `utf16_to_byte`, placement helpers (`baseline_y`, `centered_pen_x`, `label_height`, `scale_for_target`). Uses CT, CF and CG. |
 | `raster.odin` | `Bitmap`, `rasterize` and `bitmap_destroy`: scratch-context ink measurement unioned with the typographic box, one device pixel of padding, grayscale antialiasing, one `CT.LineDraw`, opacity applied once to all four premultiplied channels. |
 | `painter.odin`, `sprite.metal` | `Painter`, `Sprite`, `Draw`, `painter_init`, `upload`, `plan_draw`, `encode`, `painter_destroy`, `sprite_destroy`. The embedded shader reads the texel at floor(fragment position) minus the sprite origin. The blend is Add with One and OneMinusSourceAlpha for RGB and alpha. |

@@ -16,7 +16,7 @@ import raven_output
 ROOT = Path(__file__).resolve().parents[1]
 gate = runpy.run_path(str(ROOT / "scene_paint/check.py"))
 PROD = ["bridge/bridge.odin", "metal/renderer.odin", "scene_paint/decide.odin",
-        "text/composite.odin", "ui/scene.odin", "window/session.odin",
+        "text/composite.odin", "text_index/index.odin", "ui/scene.odin", "window/session.odin",
         "window/backdrop/backdrop.odin", "window/retirement/retirement.odin"]
 IMPORTED = ["bridge/boundary_test.odin", "text/interleave_test.odin", "paths/geometry.odin", "ime/session.odin"]
 

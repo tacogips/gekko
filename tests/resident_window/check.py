@@ -948,7 +948,7 @@ def mutate(root, rel, old, new):
 
 
 # Window backdrop tests also compile the IME adapter and its text and path dependencies.
-REPLAY_PACKAGES = ("window", "metal", "ime", "text", "paths")
+REPLAY_PACKAGES = ("window", "metal", "ime", "text", "text_index", "paths")
 
 
 def stage_replay(h, case):

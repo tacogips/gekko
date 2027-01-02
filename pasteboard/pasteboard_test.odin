@@ -11,7 +11,7 @@ package pasteboard
 import "base:runtime"
 import "core:testing"
 import "core:thread"
-import text "../text"
+import "../text_index"
 
 CAP :: u64(1 << 24)
 
@@ -152,12 +152,12 @@ error_numbering_matches_the_proof_tables :: proc(t: ^testing.T) {
 write_gate_inputs_follow_strict_utf8 :: proc(t: ^testing.T) {
 	good := [?]string{"", "\x00", "a\x00b\x00", "日本語", "\U0001F600\U0010FFFF", "é", "\r\n\xEF\xBB\xBF"}
 	for s in good {
-		testing.expectf(t, text.utf8_strict_valid(s), "%q must pass the write gate", s)
+		testing.expectf(t, text_index.utf8_strict_valid(s), "%q must pass the write gate", s)
 		testing.expectf(t, cap_ok(u64(len(s))), "%q must be within the cap", s)
 	}
 	bad := [?]string{"ok\x00\xff", "\xc0\x80", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe3\x81"}
 	for s in bad {
-		testing.expectf(t, !text.utf8_strict_valid(s), "%q must be rejected before any clear", s)
+		testing.expectf(t, !text_index.utf8_strict_valid(s), "%q must be rejected before any clear", s)
 	}
 	testing.expect_value(t, Error(0), Error.None)
 }
